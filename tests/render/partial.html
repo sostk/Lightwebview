@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Partial updates</title>
+<style>
+  .row { display: block; width: 100px; height: 10px; }
+  .row.big { width: 300px; }
+  .row.big + .row { width: 150px; }       /* the next sibling depends on its neighbour's class */
+  .row.big ~ .tail { height: 33px; }      /* and the later ones */
+  [data-on] .inner { width: 44px; }       /* a data- attribute that a selector tests */
+  .inner { display: block; width: 20px; height: 5px; }
+  li:last-child { height: 17px; }         /* structural: depends on the siblings */
+  li { display: block; height: 9px; }
+  #word { display: inline-block; }
+</style>
+</head>
+<body>
+<div id="a" class="row"></div>
+<div id="b" class="row"></div>
+<div id="c" class="row tail"></div>
+<div id="wrap"><span class="inner" id="inner"></span></div>
+<ul id="list"><li id="l1"></li><li id="l2"></li></ul>
+<div id="text" style="font: 10px monospace; width: 400px"><span id="word">ab</span></div>
+<div id="styled" style="width: 10px; height: 10px"></div>
+<script>
+// Each step changes one thing and waits for the next layout: the engine restyles only the touched
+// subtrees (and the siblings after an attribute selectors test), so each result must be what a full
+// build gives.
+const $ = (id) => document.getElementById(id);
+const w = (id) => $(id).getBoundingClientRect().width;
+const h = (id) => $(id).getBoundingClientRect().height;
+const steps = [
+  () => { $('a').classList.add('big'); },
+  () => console.log('partial class: a ' + w('a') + ' b ' + w('b') + ' c ' + h('c')),
+  () => { $('wrap').setAttribute('data-on', ''); },
+  () => console.log('partial data: ' + w('inner')),
+  () => { const li = document.createElement('li'); li.id = 'l3'; $('list').appendChild(li); },
+  () => console.log('partial append: l2 ' + h('l2') + ' l3 ' + h('l3')),
+  () => { $('word').textContent = 'abcdefgh'; },
+  () => console.log('partial text: ' + w('word')),
+  () => { $('styled').style.width = '61px'; $('wrap').setAttribute('aria-label', 'x'); },
+  () => console.log('partial style: ' + w('styled') + ' ' + w('inner')),
+  () => { $('a').classList.remove('big'); $('l3').remove(); },
+  () => console.log('partial undo: a ' + w('a') + ' b ' + w('b') + ' c ' + h('c') + ' l2 ' + h('l2')),
+];
+let i = 0;
+const next = () => { if (i < steps.length) { steps[i++](); setTimeout(next, 250); } };
+setTimeout(next, 1200);
+</script>
+</body>
+</html>

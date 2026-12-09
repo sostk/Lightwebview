@@ -246,7 +246,11 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
         same = old != nullptr && len == s.size() && std::memcmp(old, s.data(), len) == 0;
         if (old != nullptr) lxb_dom_document_destroy_text(n->owner_document, old);
     }
-    if (!same && is_connected(n)) f->browser->dom_changed(f);
+    if (!same && is_connected(n)) {
+        if (magic == G_TEXT || magic == G_VALUE || magic == G_INNER) f->browser->node_changed(f, n);
+        else if (magic == G_OUTER) f->browser->node_changed(f, n->parent);
+        else f->browser->dom_changed(f);
+    }
     if (same) return JS_UNDEFINED;
     switch (magic) {
         case G_TEXT:
@@ -387,17 +391,32 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             const std::string value = arg(1);
             size_t len = 0;
             const lxb_char_t *old = lxb_dom_element_get_attribute(el, u(name), name.size(), &len);
-            if (old == nullptr || len != value.size() || std::memcmp(old, value.data(), len) != 0) b->dom_changed(f);
+            if (old == nullptr || len != value.size() || std::memcmp(old, value.data(), len) != 0) b->attr_changed(f, n, name);
             break;
         }
         case M_APPEND: case M_INSERT_BEFORE: case M_REPLACE_CHILD: {
             // Into the document, or a node taken out of it.
             lxb_dom_node_t *child = node_arg(0);
-            if (is_connected(n) || (child != nullptr && is_connected(child))) b->dom_changed(f);
+            // The parent, and where a moved child comes from.
+            if (is_connected(n)) b->node_changed(f, n);
+            if (child != nullptr && child->parent != nullptr && is_connected(child)) b->node_changed(f, child->parent);
             break;
         }
-        case M_REMOVE_ATTR: case M_REMOVE_CHILD: case M_REMOVE: case M_INSERT_ADJACENT_HTML:
-            if (is_connected(n)) b->dom_changed(f);
+        case M_REMOVE_ATTR:
+            if (is_connected(n)) {
+                std::string name = arg(0);
+                for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                b->attr_changed(f, n, name);
+            }
+            break;
+        case M_REMOVE_CHILD:
+            if (is_connected(n)) b->node_changed(f, n);
+            break;
+        case M_REMOVE: case M_INSERT_ADJACENT_HTML:
+            if (is_connected(n)) {
+                b->node_changed(f, n);
+                if (n->parent != nullptr) b->node_changed(f, n->parent);
+            }
             break;
         case M_WRITE:
             b->dom_changed(f);
@@ -619,7 +638,7 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             if (root == nullptr) return JS_ThrowOutOfMemory(ctx);
             f->shadow_roots[n] = root;
             shadow_hosts()[root] = n;
-            f->browser->dom_changed(f);
+            f->browser->node_changed(f, n);  // the host shows its shadow tree now
             return maybe(ctx, root);
         }
         case M_ADOPTED_CSS: {
@@ -770,6 +789,7 @@ std::string serialize(lxb_dom_node_t *node, bool outer) {
 }
 
 void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
+    if (!frame->changes.empty()) frame->changes.erase(node);  // a removed node: its parent is listed
     auto it = frame->wrappers.find(node);
     if (it == frame->wrappers.end()) return;
     JS_SetOpaque(it->second, nullptr);  // the JavaScript object stays; it no longer reaches the node

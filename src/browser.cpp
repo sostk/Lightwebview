@@ -1334,8 +1334,34 @@ void Browser::Impl::work(std::function<void()> fn) {
 }
 
 void Browser::Impl::dom_changed(Frame *frame) {
-    if (frame != nullptr) ++frame->dom_version;
+    if (frame != nullptr) {
+        ++frame->dom_version;
+        frame->changes_all = true;
+        frame->changes.clear();
+    }
     ++dom_version;
+}
+
+namespace {
+constexpr size_t kMaxChanges = 4096;  // more: build everything
+}
+
+void Browser::Impl::node_changed(Frame *frame, lxb_dom_node_t *node) {
+    if (frame == nullptr) return;
+    if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
+    ++frame->dom_version;
+    ++dom_version;
+    if (!frame->changes_all) frame->changes[node].subtree = true;
+}
+
+void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name) {
+    if (frame == nullptr) return;
+    if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
+    ++frame->dom_version;
+    ++dom_version;
+    if (frame->changes_all) return;
+    auto &attrs = frame->changes[node].attrs;
+    if (std::find(attrs.begin(), attrs.end(), name) == attrs.end()) attrs.push_back(name);
 }
 
 int Browser::Impl::media_id(Frame *f, lxb_dom_node_t *node) {
@@ -1385,7 +1411,7 @@ void Browser::Impl::media_report(int id, const MediaState &st) {
     if (f->ctx == nullptr || f->generation != m.generation) return;
     const bool resized = st.video_width != m.state.video_width || st.video_height != m.state.video_height;
     m.state = st;
-    if (resized) dom_changed(f);
+    if (resized) node_changed(f, m.node);
     JSValue el = wrap(f, m.node);
     JSValue o = JS_NewObject(f->ctx);
     static const char *const kPhase[] = {"idle", "opening", "ready", "playing", "paused", "seeking", "ended", "error"};

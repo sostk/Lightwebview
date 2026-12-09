@@ -245,9 +245,10 @@ class Engine {
                 }
                 if (prof && now - prof_at >= std::chrono::seconds(1)) {
                     const render::Page::Stats st = page_->stats();
-                    WNK_LOGI(kCat, "prof: loop+scripts %.0f ms, update %.0f ms (%llu lists, %llu builds %.0f ms, %llu layouts %.0f ms, record %.0f ms), ui draws %d %.0f ms",
+                    WNK_LOGI(kCat, "prof: loop+scripts %.0f ms, update %.0f ms (%llu lists, %llu builds %.0f ms, %llu partial %.0f ms, %llu layouts %.0f ms, record %.0f ms), ui draws %d %.0f ms",
                              script_ms, update_ms, static_cast<unsigned long long>(st.updates - seen.updates),
                              static_cast<unsigned long long>(st.builds - seen.builds), st.build_ms - seen.build_ms,
+                             static_cast<unsigned long long>(st.updates_partial - seen.updates_partial), st.partial_ms - seen.partial_ms,
                              static_cast<unsigned long long>(st.layouts - seen.layouts), st.layout_ms - seen.layout_ms,
                              st.record_ms - seen.record_ms, draws.exchange(0), draw_us.exchange(0) / 1000.0);
                     seen = st;

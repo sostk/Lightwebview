@@ -74,6 +74,10 @@ CASES = [
     # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.
     ("cache.html", "wait@3800,wait@10",
      [r"cache step 1: 300x40", r"cache step 2: 500x40", r"cache step 3: 500x77", r"cache step 4: 222x11"]),
+    # Partial updates: only the changed subtrees are styled again, and each result matches a full build.
+    ("partial.html", "wait@4800,wait@10",
+     [r"partial class: a 300 b 150 c 33", r"partial data: 44", r"partial append: l2 9 l3 17", r"partial text: 4\d",
+      r"partial style: 61 44", r"partial undo: a 100 b 100 c 10 l2 17"]),
 ]
 
 

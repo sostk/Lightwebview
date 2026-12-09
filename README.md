@@ -96,7 +96,16 @@ The viewer (host build; needs SDL2 and ffmpeg for the test media):
 
 `tools/fetch-deps.sh` checks out the commits in `deps.lock` and applies
 `patches/<name>/*.patch` (litehtml: parsed stylesheets reused between builds,
-selectors indexed by class and tag).
+selectors indexed by class, id, required attribute and tag, part of a document
+styled again).
+
+A DOM change restyles only the subtrees it touched: the parent of changed
+children or text; an element whose `style` or other drawn attribute changed;
+for an attribute some selector tests, the element and its later siblings.
+`aria-*`, `data-*` and similar attributes no selector tests change nothing.
+`:has()` widens an update to the ancestors it could apply to. A change to the
+stylesheets, or one that covers more than a third of the page, builds
+everything again, as does `LWV_FULL_BUILDS=1` (to compare the two).
 
 The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
 
@@ -142,6 +151,13 @@ to 6 s on the TV, which holds up its scripts, so playback buffered once, 4 s
 in, and the page's clock and the text below the player lag behind. Time to
 first picture about 25 s; while playing about 1.1 cores (mostly rebuilds) and
 270 to 330 MB.
+
+Since then (not yet measured on the TV): the selector index sends YouTube's
+6,300 selectors that have no class or tag in their last compound to buckets by
+id and attribute, so styling an element tests 130 selectors instead of 6,300.
+Full builds of the watch page take 0.1 to 0.5 s on a PC (were 0.7 to 2 s),
+small changes are applied in 2 to 7 ms, and while the video plays nothing is
+built again.
 
 ## Licences
 

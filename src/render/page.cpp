@@ -34,6 +34,15 @@ namespace lwv::render {
 
 namespace {
 
+// LWV_FULL_BUILDS=1: build the whole tree on every change (to compare with partial updates).
+bool full_builds() {
+    static const bool on = [] {
+        const char *v = std::getenv("LWV_FULL_BUILDS");
+        return v != nullptr && *v != '\0' && *v != '0';
+    }();
+    return on;
+}
+
 constexpr float kDefaultReplacedW = 300, kDefaultReplacedH = 150;
 constexpr float kSvgDensity = 2;      // SVG pixels per CSS pixel
 constexpr size_t kMaxSvgs = 4096;     // distinct inline <svg> markups a page keeps
@@ -133,9 +142,19 @@ class View : public litehtml::document_container {
         }
         if (!doc_ || built_version_ != frame_->dom_version || built_doc_ != frame_->doc || built_gen_ != frame_->generation) {
             const auto t0 = std::chrono::steady_clock::now();
-            build();
-            page_.stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            ++page_.stats.builds;
+            const bool whole = !doc_ || built_doc_ != frame_->doc || built_gen_ != frame_->generation || frame_->changes_all ||
+                               full_builds();
+            if (whole || !update()) {
+                build();
+                ++page_.stats.builds;
+                page_.stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            } else {
+                ++page_.stats.updates_partial;
+                page_.stats.partial_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            }
+            built_version_ = frame_->dom_version;
+            frame_->changes.clear();
+            frame_->changes_all = false;
             redo = true;
         }
         if (!doc_) return redo;
@@ -675,6 +694,18 @@ class View : public litehtml::document_container {
 
     void build();
     void add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre);
+    litehtml::element::ptr make_element(lxb_dom_node_t *node, bool in_pre);  // with its subtree; null if not shown
+    // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
+    bool update();
+    void forget(const litehtml::element::ptr &el);  // drops a subtree from node_of_ and el_of_
+    std::set<std::string> selector_attrs_;  // attribute names selectors test, from the last build
+    uint64_t style_signature() const;        // of everything the page's styles come from
+    uint64_t style_sig_ = 0;                 // at the last build
+    std::set<std::string> has_subjects_;     // what elements :has() is tested on look like (litehtml)
+    bool has_subject(lxb_dom_node_t *n) const;
+    std::set<std::string> has_inner_;        // what :has() on any element looks for
+    bool has_inner_in(const litehtml::element::ptr &el) const;  // an element of the subtree is one
+    size_t nodes_ = 0;                      // elements in the last build
     std::vector<lxb_dom_node_t *> flat_children(lxb_dom_node_t *parent) const;
 
     Page::Impl &page_;
@@ -740,6 +771,255 @@ void View::build() {
         css += text;
     }
     doc_->finalize_from_external_root(top, litehtml::master_css, css);
+    selector_attrs_.clear();
+    has_subjects_.clear();
+    has_inner_.clear();
+    doc_->selector_attributes(selector_attrs_, has_subjects_, has_inner_);
+    // Pseudo-classes that read attributes.
+    for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir"}) {
+        selector_attrs_.insert(a);
+    }
+    nodes_ = el_of_.size();
+    style_sig_ = style_signature();
+}
+
+// FNV-1a over the <style> texts, the stylesheet <link>s and the adopted style sheets, in document order
+// (shadow trees included): a change anywhere else leaves the parsed styles as they are.
+uint64_t View::style_signature() const {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const std::string &v) {
+        for (unsigned char c : v) h = (h ^ c) * 1099511628211ull;
+        h = (h ^ 0xFF) * 1099511628211ull;
+    };
+    std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
+    while (!stack.empty()) {
+        lxb_dom_node_t *n = stack.back();
+        stack.pop_back();
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            const std::string t = tag_name(n);
+            if (t == "style") {
+                mix("style");
+                mix(attr(n, "media"));
+                mix(text_content(n));
+            } else if (t == "link") {
+                std::string rel = attr(n, "rel");
+                for (char &c : rel) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (rel.find("stylesheet") != std::string::npos) {
+                    mix("link");
+                    mix(attr(n, "href"));
+                    mix(attr(n, "media"));
+                    mix(rel);
+                }
+            }
+            auto sr = frame_->shadow_roots.find(n);
+            if (sr != frame_->shadow_roots.end()) stack.push_back(sr->second);
+        }
+        // Children pushed last first, so they come out in order.
+        std::vector<lxb_dom_node_t *> kids;
+        for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) kids.push_back(c);
+        for (auto it = kids.rbegin(); it != kids.rend(); ++it) stack.push_back(*it);
+    }
+    for (const auto &[node, text] : frame_->adopted_css) {
+        (void)node;
+        mix(text);
+    }
+    return h;
+}
+
+void View::forget(const litehtml::element::ptr &el) {
+    auto it = node_of_.find(el.get());
+    if (it != node_of_.end()) {
+        auto e = el_of_.find(it->second);
+        if (e != el_of_.end() && e->second == el) el_of_.erase(e);
+        node_of_.erase(it);
+    }
+    for (const auto &c : el->children()) forget(c);
+}
+
+namespace {
+
+// Attributes no selector of the page tests that change nothing drawn either.
+bool inert_attr(const std::string &a) {
+    if (a.rfind("aria-", 0) == 0 || a.rfind("data-", 0) == 0 || a.rfind("on", 0) == 0) return true;
+    static const std::set<std::string> kInert = {"tabindex", "title", "role", "nonce", "draggable", "spellcheck", "translate",
+                                                 "autocomplete", "jsaction", "jscontroller", "jsname", "jsmodel", "jsdata",
+                                                 "jslog", "slot", "part", "is", "itemprop", "itemscope", "itemtype", "rel",
+                                                 "target", "download", "referrerpolicy", "crossorigin", "loading", "decoding",
+                                                 "fetchpriority", "autoplay", "muted", "playsinline", "preload", "controlslist",
+                                                 "x-webkit-airplay", "allow", "allowfullscreen", "sandbox", "name", "for",
+                                                 "form", "inputmode", "enterkeyhint", "elementtiming", "importance"};
+    return kInert.count(a) != 0;
+}
+
+bool is_style_node(lxb_dom_node_t *n) {
+    const std::string t = tag_name(n);
+    return t == "style" || t == "link" || t == "head" || t == "title" || t == "base" || t == "meta";
+}
+
+// The parent in the flat tree the layout follows: a shadow root's parent is its host.
+lxb_dom_node_t *flat_parent(lxb_dom_node_t *n) {
+    if (n->parent != nullptr) return n->parent;
+    return shadow_host(n);
+}
+
+}  // namespace
+
+bool View::has_subject(lxb_dom_node_t *n) const {
+    if (has_subjects_.count(tag_name(n))) return true;
+    const std::string id = attr(n, "id");
+    if (!id.empty() && has_subjects_.count("#" + id)) return true;
+    for (auto it = has_subjects_.lower_bound("["); it != has_subjects_.end() && (*it)[0] == '['; ++it) {
+        if (lxb_dom_element_has_attribute(lxb_dom_interface_element(n), reinterpret_cast<const lxb_char_t *>(it->c_str() + 1),
+                                          it->size() - 1)) {
+            return true;
+        }
+    }
+    const std::string cls = attr(n, "class");
+    for (size_t i = 0; i < cls.size();) {
+        while (i < cls.size() && std::isspace(static_cast<unsigned char>(cls[i]))) ++i;
+        size_t j = i;
+        while (j < cls.size() && !std::isspace(static_cast<unsigned char>(cls[j]))) ++j;
+        if (j > i && has_subjects_.count("." + cls.substr(i, j - i))) return true;
+        i = j;
+    }
+    return false;
+}
+
+namespace {
+
+bool key_matches(const std::set<std::string> &keys, const litehtml::element &el) {
+    if (keys.count("*")) return true;
+    if (keys.count(litehtml::_s(el.tag()))) return true;
+    const char *id = el.get_attr("id");
+    if (id != nullptr && keys.count(std::string("#") + id)) return true;
+    for (auto it = keys.lower_bound("["); it != keys.end() && (*it)[0] == '['; ++it) {
+        if (el.get_attr(it->c_str() + 1) != nullptr) return true;
+    }
+    const char *cls = el.get_attr("class");
+    if (cls == nullptr) return false;
+    const std::string c = cls;
+    for (size_t i = 0; i < c.size();) {
+        while (i < c.size() && std::isspace(static_cast<unsigned char>(c[i]))) ++i;
+        size_t j = i;
+        while (j < c.size() && !std::isspace(static_cast<unsigned char>(c[j]))) ++j;
+        if (j > i && keys.count("." + c.substr(i, j - i))) return true;
+        i = j;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool View::has_inner_in(const litehtml::element::ptr &el) const {
+    if (el->is_text()) return false;
+    if (key_matches(has_inner_, *el)) return true;
+    for (const auto &c : el->children()) {
+        if (has_inner_in(c)) return true;
+    }
+    return false;
+}
+
+bool View::update() {
+    if (frame_->changes.empty()) return true;  // only versions moved (nothing drawn changed)
+    // What to build again: nodes, mapped to the nearest one that has an element of its own.
+    std::vector<lxb_dom_node_t *> wanted;
+    for (const auto &[node, change] : frame_->changes) {
+        if (change.subtree) wanted.push_back(node);
+        for (const std::string &a : change.attrs) {
+            if (selector_attrs_.count(a)) {
+                // Selectors may test it on this element (and its descendants) and, through + and ~, on the
+                // siblings after it.
+                wanted.push_back(node);
+                for (lxb_dom_node_t *s = node->next; s != nullptr; s = s->next) {
+                    if (s->type == LXB_DOM_NODE_TYPE_ELEMENT) wanted.push_back(s);
+                }
+            } else if (!inert_attr(a)) {
+                wanted.push_back(node);  // style, src, width, ...: this element's own look
+            }
+        }
+    }
+    std::set<litehtml::element *> seen;
+    std::vector<std::pair<lxb_dom_node_t *, litehtml::element::ptr>> anchors;
+    bool styles_touched = false;  // a change in <head>, a <style> or a <link>: the styles may differ
+    for (lxb_dom_node_t *n : wanted) {
+        bool head = false;
+        for (lxb_dom_node_t *p = n; p != nullptr && !head; p = p->parent) head = p->type == LXB_DOM_NODE_TYPE_ELEMENT && is_style_node(p);
+        if (head) {
+            styles_touched = true;
+            continue;
+        }
+        lxb_dom_node_t *a = n;
+        while (a != nullptr && el_of_.find(a) == el_of_.end()) {
+            if (a->type == LXB_DOM_NODE_TYPE_ELEMENT && is_style_node(a)) return false;  // style sheets: build everything
+            a = flat_parent(a);
+        }
+        if (a == nullptr) continue;  // not in the drawn tree (display: none ancestors are still mapped)
+        // :has(): an ancestor's style may depend on what changed under it; it is styled again with its subtree.
+        if (!has_subjects_.empty()) {
+            for (lxb_dom_node_t *p = a; p != nullptr; p = flat_parent(p)) {
+                if (p->type == LXB_DOM_NODE_TYPE_ELEMENT && el_of_.count(p) && has_subject(p)) a = p;
+            }
+        }
+        if (is_style_node(a)) return false;
+        litehtml::element::ptr el = el_of_[a];
+        if (!el->parent()) return false;  // the root
+        if (seen.insert(el.get()).second) anchors.emplace_back(a, el);
+    }
+    // Only the outermost of nested anchors.
+    std::vector<std::pair<lxb_dom_node_t *, litehtml::element::ptr>> outer;
+    for (const auto &[node, el] : anchors) {
+        bool inside = false;
+        for (auto p = el->parent(); p && !inside; p = p->parent()) inside = seen.count(p.get()) != 0;
+        if (!inside) outer.emplace_back(node, el);
+    }
+    // Too much (or a style sheet among it): build everything, which is as fast and surely right.
+    size_t count = 0;
+    for (const auto &[node, el] : outer) {
+        for (lxb_dom_node_t *n = node; n != nullptr;) {
+            if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+                if (++count > nodes_ / 3 + 50) return false;
+                const std::string t = tag_name(n);
+                if (t == "style" || t == "link") styles_touched = true;
+            }
+            if (n->first_child != nullptr) {
+                n = n->first_child;
+                continue;
+            }
+            while (n != node && n->next == nullptr) n = n->parent;
+            if (n == node) break;
+            n = n->next;
+        }
+        // Shadow trees under it count too, roughly: their hosts' subtrees are walked when built.
+    }
+    if (styles_touched) {
+        if (style_signature() != style_sig_) return false;
+        // The title may have changed (it is not drawn).
+        lxb_dom_node_t *t = nullptr;
+        std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
+        while (!stack.empty() && t == nullptr) {
+            lxb_dom_node_t *n = stack.back();
+            stack.pop_back();
+            if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && tag_name(n) == "title") t = n;
+            if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && tag_name(n) == "body") continue;
+            for (lxb_dom_node_t *c = n->last_child; c != nullptr; c = c->prev) stack.push_back(c);
+        }
+        if (t != nullptr) title_ = text_content(t);
+    }
+    for (const auto &[node, old] : outer) {
+        bool in_pre = false;
+        for (lxb_dom_node_t *p = flat_parent(node); p != nullptr && !in_pre; p = flat_parent(p)) in_pre = tag_name(p) == "pre";
+        auto parent = old->parent();
+        // A :has() on any element looks for what was or is now here: any ancestor's style may change.
+        if (!has_inner_.empty() && has_inner_in(old)) return false;
+        forget(old);
+        auto el = make_element(node, in_pre);
+        if (!el) return false;
+        if (!has_inner_.empty() && has_inner_in(el)) return false;
+        if (!parent->replaceChild(old, el)) return false;
+        doc_->style_subtree(el);
+    }
+    doc_->finish_updates();
+    return true;
 }
 
 namespace {
@@ -825,12 +1105,18 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             continue;
         }
         if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
-        const std::string tag = tag_name(c);
-        if (tag.empty() || tag == "noscript" || tag == "template") continue;
-        if (tag == "slot") {  // no box of its own (display: contents)
+        if (tag_name(c) == "slot") {  // no box of its own (display: contents)
             add_children(c, into, in_pre);
             continue;
         }
+        if (auto e = make_element(c, in_pre)) into->appendChild(e);
+    }
+}
+
+litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
+    {
+        const std::string tag = tag_name(c);
+        if (tag.empty() || tag == "noscript" || tag == "template" || tag == "slot") return nullptr;
         litehtml::string_map attrs;
         lxb_dom_element_t *el = lxb_dom_interface_element(c);
         for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(el); a != nullptr; a = lxb_dom_element_next_attribute(a)) {
@@ -857,16 +1143,16 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             attrs["src"] = first.substr(0, first.find_first_of(" \t\n,"));
         }
         auto e = doc_->create_element(tag.c_str(), attrs);
-        if (!e) continue;
+        if (!e) return nullptr;
         node_of_[e.get()] = c;
         el_of_[c] = e;
-        into->appendChild(e);
         if (tag == "svg") {  // drawn whole from its markup (svg_load), not as boxes
             e->set_svg_source(serialize(c, true));
-            continue;
+            return e;
         }
-        if (tag == "video" || tag == "iframe" || tag == "frame" || tag == "embed") continue;  // replaced: no children shown
+        if (tag == "video" || tag == "iframe" || tag == "frame" || tag == "embed") return e;  // replaced: no children shown
         add_children(c, e, in_pre || tag == "pre");
+        return e;
     }
 }
 

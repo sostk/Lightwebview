@@ -101,6 +101,8 @@ class Page {
         uint64_t builds = 0;    // style trees built again because the DOM changed
         uint64_t layouts = 0;   // layouts (including those of child frames)
         double build_ms = 0, layout_ms = 0, record_ms = 0;
+        uint64_t updates_partial = 0;  // DOM changes applied to the parts they touched, not built again
+        double partial_ms = 0;
     };
     Stats stats() const;
 

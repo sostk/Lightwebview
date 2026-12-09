@@ -23,6 +23,14 @@ grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
     git -C "$dest" fetch -q origin "$commit" 2>/dev/null || git -C "$dest" fetch -q --tags origin
     git -C "$dest" -c advice.detachedHead=false checkout -q "$commit"
     # Local changes to the pinned source, in order (patches/<name>/*.patch); one already applied is kept.
+    # A stamp names the series last applied whole: later patches may change an earlier one's lines, so
+    # that one alone no longer reverses.
+    stamp="$dest/.git/lwv-patches"
+    series=$(cat "$root/patches/$name"/*.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$commit $series" ]; then
+        echo "$name at $tag ($commit)"
+        continue
+    fi
     for patch in "$root/patches/$name"/*.patch; do
         [ -f "$patch" ] || continue
         if git -C "$dest" apply --reverse --check "$patch" 2>/dev/null; then
@@ -31,5 +39,6 @@ grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
         git -C "$dest" apply "$patch"
         echo "  patched: $(basename "$patch")"
     done
+    echo "$commit $series" > "$stamp"
     echo "$name at $tag ($commit)"
 done
