@@ -29,3 +29,32 @@ endif ()
 add_custom_command(TARGET lwv-view POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${WNK_FONT_DIR}" "$<TARGET_FILE_DIR:lwv-view>/fonts"
         VERBATIM)
+
+if (WNK_WEBOS)
+    # The kit computes WNK_FFMPEG_RUNTIME_LIBS inside its own directory scope, where an app that includes
+    # WnkApp.cmake cannot see it: the same list, from the FFmpeg the kit built into this build tree.
+    set(LWV_FFMPEG_LIBS ${WNK_FFMPEG_RUNTIME_LIBS})
+    if (NOT LWV_FFMPEG_LIBS)
+        foreach (_lib avformat avcodec swresample avutil)
+            file(GLOB _so "${CMAKE_BINARY_DIR}/ffmpeg/lib/lib${_lib}-wnk.so.[0-9]*")
+            list(FILTER _so INCLUDE REGEX "lib${_lib}-wnk\\.so\\.[0-9]+$")
+            list(APPEND LWV_FFMPEG_LIBS ${_so})
+        endforeach ()
+    endif ()
+    list(LENGTH LWV_FFMPEG_LIBS _n)
+    if (NOT _n EQUAL 4)
+        message(FATAL_ERROR "lwv-view: expected the kit's 4 FFmpeg libraries, found: ${LWV_FFMPEG_LIBS}")
+    endif ()
+    wnk_add_webos_package(
+            TARGET lwv-view
+            APPID org.lwv.view
+            TITLE "Lightwebview"
+            VERSION 0.1.0
+            VENDOR "Lightwebview"
+            ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.png"
+            LARGE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/largeIcon.png"
+            ICON_COLOR "#2b4c7e"
+            EXTRA_DIRS "${WNK_FONT_DIR}"
+            EXPECTED_NEEDED "${CMAKE_CURRENT_SOURCE_DIR}/expected-needed.txt"
+            BUNDLED_LIBS ${LWV_FFMPEG_LIBS})
+endif ()

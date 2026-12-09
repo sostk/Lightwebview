@@ -1,0 +1,13 @@
+libGLESv2.so.2
+libSDL2-2.0.so.0
+libavformat-wnk.so.63
+libavcodec-wnk.so.63
+libswresample-wnk.so.7
+libavutil-wnk.so.61
+libgcc_s.so.1
+librt.so.1
+libpthread.so.0
+libdl.so.2
+libm.so.6
+libc.so.6
+ld-linux.so.3
