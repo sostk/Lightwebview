@@ -158,6 +158,20 @@
   const nodeProto = native.nodeProto;
   Object.setPrototypeOf(nodeProto, EventTarget.prototype);
   function illegal() { throw new TypeError('Illegal constructor'); }
+  // TimeRanges: players check `buffered instanceof TimeRanges`.
+  function TimeRanges() { illegal(); }
+  const timeRangesOf = (list) => {
+    const r = Object.create(TimeRanges.prototype);
+    Object.defineProperty(r, '_list', { value: list });
+    return r;
+  };
+  Object.defineProperty(TimeRanges.prototype, 'length', { get() { return this._list.length; }, configurable: true });
+  const rangeAt = (r, i) => {
+    if (!(i >= 0 && i < r._list.length)) throw new DOMException('Index ' + i + ' is out of range', 'IndexSizeError');
+    return r._list[i];
+  };
+  TimeRanges.prototype.start = function (i) { return rangeAt(this, i)[0]; };
+  TimeRanges.prototype.end = function (i) { return rangeAt(this, i)[1]; };
   function iface(name, proto) {
     const C = function () { illegal(); };
     Object.defineProperty(C, 'name', { value: name });
@@ -511,7 +525,18 @@
     value(p, 'toBlob', function (cb) { cb(new Blob([], { type: 'image/png' })); });
   });
   html('HTMLSourceElement', ['source'], (p) => { reflect(p, 'src', 'src', 'url'); reflect(p, 'type'); reflect(p, 'srcset'); reflect(p, 'media'); });
-  html('HTMLTrackElement', ['track'], (p) => { reflect(p, 'src', 'src', 'url'); reflect(p, 'kind'); reflect(p, 'label'); reflect(p, 'srclang'); });
+  html('HTMLTrackElement', ['track'], (p) => {
+    reflect(p, 'src', 'src', 'url'); reflect(p, 'kind'); reflect(p, 'label'); reflect(p, 'srclang');
+    define(p, 'default', function () { return this.hasAttribute('default'); }, function (v) { if (v) this.setAttribute('default', ''); else this.removeAttribute('default'); });
+    define(p, 'track', function () {
+      const t = trackFor(this);
+      const m = this.parentNode;
+      if (m && /^(VIDEO|AUDIO)$/.test(m.tagName)) { const l = m.textTracks; if (!l._tracks.includes(t)) l._add(t); }
+      return t;
+    });
+    define(p, 'readyState', function () { return trackFor(this)._ready; });
+    for (const [k, v] of [['NONE', 0], ['LOADING', 1], ['LOADED', 2], ['ERROR', 3]]) value(p, k, v);
+  });
   // Media: nothing plays, but players see a capable element; the URLs they give it are what we sniff.
   const media = (p) => {
     reflect(p, 'preload'); reflect(p, 'crossOrigin', 'crossorigin');
@@ -547,13 +572,20 @@
     define(p, 'muted', function () { return state(this).muted; }, function (v) { state(this).muted = !!v; volume(this); });
     define(p, 'playbackRate', function () { return state(this).rate; }, function (v) { state(this).rate = +v; later(this, 'ratechange'); });
     define(p, 'defaultPlaybackRate', () => 1, () => {});
-    const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
+    const ranges = (end) => timeRangesOf(end > 0 ? [[0, end]] : []);
     define(p, 'buffered', function () { return ranges(host ? state(this).time : 0); });
     define(p, 'played', function () { return ranges(host ? state(this).time : 0); });
     define(p, 'seekable', function () { const d = state(this).duration; return ranges(isFinite(d) ? d : 0); });
-    define(p, 'textTracks', () => listOf([]));
-    define(p, 'audioTracks', () => listOf([]));
-    define(p, 'videoTracks', () => listOf([]));
+    // Chrome has no audioTracks or videoTracks (behind a flag), and players test for them.
+    const tracksOf = (el) => {
+      const st = state(el);
+      if (!st.textTracks) {
+        st.textTracks = makeTextTrackList();
+        for (const t of el.querySelectorAll('track')) st.textTracks._add(trackFor(t));
+      }
+      return st.textTracks;
+    };
+    define(p, 'textTracks', function () { return tracksOf(this); });
     value(p, 'canPlayType', (t) => (/mpegurl|dash\+xml|mp4|webm|mp2t|aac|mpeg|ogg|matroska/i.test(t) ? 'maybe' : ''));
     value(p, 'load', function () {
       const s = this.currentSrc;
@@ -577,7 +609,12 @@
       if (host) native.mediaCommand(this, 'pause');
       if (!st.paused) { st.paused = true; later(this, 'pause'); }
     });
-    value(p, 'addTextTrack', () => ({ cues: [], addCue() {}, removeCue() {}, mode: 'hidden' }));
+    value(p, 'addTextTrack', function (kind, label, language) {
+      if (!/^(subtitles|captions|descriptions|chapters|metadata)$/.test(kind)) throw new TypeError("The provided value '" + kind + "' is not a valid TextTrackKind.");
+      const t = makeTextTrack(kind, label, language, '', 'hidden');
+      tracksOf(this)._add(t);
+      return t;
+    });
     value(p, 'fastSeek', function (t) { this.currentTime = t; });
     // What the host reports (Browser::media_state), as the events a page listens for.
     mediaReport = (el, s) => {
@@ -715,6 +752,117 @@
   let readyState = 'loading';
   let document = null;
   Object.setPrototypeOf(G, EventTarget.prototype);
+
+  // --- text tracks (players check `video.textTracks instanceof TextTrackList`) --------------------
+  // Tracks and cues are kept and their events fired; captions are not drawn yet.
+  class TextTrackCueList {
+    constructor() { illegal(); }
+    getCueById(id) { for (let i = 0; i < this.length; i++) if (this[i].id === id) return this[i]; return null; }
+  }
+  const cueListOf = (arr) => {
+    const l = Object.create(TextTrackCueList.prototype);
+    Object.defineProperty(l, 'length', { get: () => arr.length });
+    for (let i = 0; i < 64; i++) Object.defineProperty(l, i, { get: () => arr[i], enumerable: false });
+    l[Symbol.iterator] = function* () { yield* arr; };
+    return l;
+  };
+  class TextTrackCue extends EventTarget {
+    constructor(startTime, endTime) { super(); this.id = ''; this.startTime = +startTime || 0; this.endTime = +endTime || 0; this.pauseOnExit = false; this.track = null; }
+  }
+  class VTTCue extends TextTrackCue {
+    constructor(startTime, endTime, text) {
+      super(startTime, endTime);
+      Object.assign(this, { text: toStr(text), vertical: '', snapToLines: true, line: 'auto', lineAlign: 'start', position: 'auto', positionAlign: 'auto', size: 100, align: 'center', region: null });
+    }
+    getCueAsHTML() { const f = document.createDocumentFragment(); f.appendChild(document.createTextNode(this.text)); return f; }
+  }
+  class TextTrack extends EventTarget {
+    constructor() { super(); illegal(); }
+    get cues() { return this._mode === 'disabled' ? null : cueListOf(this._cues); }
+    get activeCues() { return this._mode === 'disabled' ? null : cueListOf([]); }
+    get mode() { return this._mode; }
+    set mode(v) {
+      if (!/^(disabled|hidden|showing)$/.test(v) || v === this._mode) return;
+      this._mode = v;
+      if (v !== 'disabled') loadTrack(this);
+      if (this._list) this._list._fire('change');
+    }
+    addCue(c) { if (c.track && c.track !== this) c.track.removeCue(c); c.track = this; this._cues.push(c); this._cues.sort((a, b) => a.startTime - b.startTime || b.endTime - a.endTime); }
+    removeCue(c) { const i = this._cues.indexOf(c); if (i < 0) throw new DOMException('The cue is not in this track.', 'NotFoundError'); this._cues.splice(i, 1); c.track = null; }
+  }
+  const makeTextTrack = (kind, label, language, id, mode) => {
+    const t = Object.create(TextTrack.prototype);
+    Object.defineProperties(t, {
+      kind: { value: kind || 'subtitles', enumerable: true }, label: { value: toStr(label), enumerable: true },
+      language: { value: toStr(language), enumerable: true }, id: { value: toStr(id), enumerable: true },
+      inBandMetadataTrackDispatchType: { value: '' },
+      _cues: { value: [] }, _mode: { value: mode || 'disabled', writable: true }, _list: { value: null, writable: true },
+      _el: { value: null, writable: true }, _ready: { value: 0, writable: true },
+    });
+    return t;
+  };
+  class TextTrackList extends EventTarget {
+    constructor() { super(); illegal(); }
+    get length() { return this._tracks.length; }
+    getTrackById(id) { return this._tracks.find((t) => t.id === id) || null; }
+    [Symbol.iterator]() { return this._tracks[Symbol.iterator](); }
+    _fire(type, track) {
+      const run = () => { const e = new Event(type); if (track) e.track = track; this.dispatchEvent(e); };
+      setTimeout(run, 0);
+    }
+    _add(t) {
+      t._list = this;
+      const i = this._tracks.length;
+      this._tracks.push(t);
+      Object.defineProperty(this, i, { get: () => this._tracks[i], configurable: true });
+      this._fire('addtrack', t);
+    }
+  }
+  // <track>: one TextTrack per element; its WebVTT file is loaded once the track is not disabled.
+  const elementTracks = new WeakMap();
+  const trackFor = (el) => {
+    let t = elementTracks.get(el);
+    if (!t) {
+      t = makeTextTrack(el.getAttribute('kind') || 'subtitles', el.getAttribute('label'), el.getAttribute('srclang'), el.id,
+                        el.hasAttribute('default') ? 'showing' : 'disabled');
+      t._el = el;
+      elementTracks.set(el, t);
+      if (t._mode !== 'disabled') loadTrack(t);
+    }
+    return t;
+  };
+  const vttTime = (s) => {
+    const p = s.trim().split(':').map(parseFloat);
+    return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+  };
+  const parseVtt = (text) => {
+    const cues = [];
+    for (const block of text.replace(/\r\n?/g, '\n').split(/\n\n+/)) {
+      const lines = block.split('\n');
+      const at = lines.findIndex((l) => l.includes('-->'));
+      if (at < 0) continue;
+      const [from, rest] = lines[at].split('-->');
+      const c = new VTTCue(vttTime(from), vttTime(rest.trim().split(/\s+/)[0]), lines.slice(at + 1).join('\n'));
+      if (at > 0) c.id = lines[at - 1].trim();
+      cues.push(c);
+    }
+    return cues;
+  };
+  const loadTrack = (t) => {
+    const el = t._el;
+    if (!el || t._ready !== 0 || !el.src) return;
+    t._ready = 1;
+    fetch(el.src).then((r) => (r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))).then((text) => {
+      for (const c of parseVtt(text)) t.addCue(c);
+      t._ready = 2;
+      el.dispatchEvent(new Event('load'));
+    }, () => { t._ready = 3; el.dispatchEvent(new Event('error')); });
+  };
+  const makeTextTrackList = () => {
+    const l = Object.create(TextTrackList.prototype);
+    Object.defineProperty(l, '_tracks', { value: [] });
+    return l;
+  };
   const W = (name, v) => value(G, name, v);
   W('window', G); W('self', G); W('frames', G); W('globalThis', G);
   define(G, 'parent', () => native.parentWindow());
@@ -722,6 +870,8 @@
   define(G, 'frameElement', () => native.frameElement());
   define(G, 'length', () => (document ? document.querySelectorAll('iframe').length : 0));
   W('opener', null); W('name', ''); W('closed', false); W('status', '');
+  W('TextTrackList', TextTrackList); W('TextTrack', TextTrack); W('TextTrackCue', TextTrackCue); W('VTTCue', VTTCue);
+  W('TextTrackCueList', TextTrackCueList);
   W('Event', Event); W('CustomEvent', CustomEvent); W('MessageEvent', MessageEvent); W('ProgressEvent', ProgressEvent);
   W('ErrorEvent', ErrorEvent); W('UIEvent', UIEvent); W('MouseEvent', MouseEvent); W('KeyboardEvent', KeyboardEvent);
   W('PointerEvent', MouseEvent); W('FocusEvent', UIEvent); W('TouchEvent', UIEvent); W('PopStateEvent', Event);
@@ -1372,7 +1522,7 @@
 
   // MediaSource: players such as hls.js and dash.js require it. Data appended is accepted and dropped;
   // what matters here is that the player goes on to request its playlist and segments.
-  const emptyRanges = () => ({ length: 0, start() { throw new DOMException('IndexSizeError', 'IndexSizeError'); }, end() { throw new DOMException('IndexSizeError', 'IndexSizeError'); } });
+  const emptyRanges = () => timeRangesOf([]);
   class SourceBuffer extends EventTarget {
     constructor(type, source) {
       super();
@@ -1422,7 +1572,7 @@
   if (!native.mediaHost) {
     W('MediaSource', MediaSource); W('WebKitMediaSource', MediaSource); W('SourceBuffer', SourceBuffer);
     W('SourceBufferList', Array);
-  } W('TimeRanges', function TimeRanges() { illegal(); });
+  } W('TimeRanges', TimeRanges);
 
   // --- hooks for the C++ side ------------------------------------------------------------------
   const protoFor = (type, tag) => {

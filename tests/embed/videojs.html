@@ -1,0 +1,13 @@
+<!doctype html><html><head>
+<link href="https://cdn.jsdelivr.net/npm/video.js@8.21.0/dist/video-js.min.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/video.js@8.21.0/dist/video.min.js"></script>
+</head><body style="margin:0;background:#000">
+<video id="p" class="video-js" width="560" height="315" muted autoplay playsinline>
+  <source src="https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" type="application/x-mpegURL">
+</video>
+<script>
+var player = videojs('p');
+player.on('playing', function () { console.log('videojs playing; tech=' + player.techName_ + ' src=' + player.currentSrc()); });
+player.on('error', function () { console.log('videojs error ' + JSON.stringify(player.error())); });
+setTimeout(function () { console.log('videojs at 6s: time ' + player.currentTime().toFixed(1) + ' paused ' + player.paused()); }, 6000);
+</script></body></html>

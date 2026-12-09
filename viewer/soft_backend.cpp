@@ -18,6 +18,12 @@ using wnk::media::kNoTime;
 namespace {
 constexpr size_t kMaxFrames = 6;               // decoded pictures waiting
 constexpr int64_t kMaxAudioQueueUs = 1000000;  // PCM queued in SDL
+// SDL's audio subsystem is not safe to start, or to open and close devices on, from several threads
+// at once; every player's backend runs on its own playback thread.
+std::mutex &sdl_audio_mutex() {
+    static std::mutex m;
+    return m;
+}
 }  // namespace
 
 SoftBackend::SoftBackend() = default;
@@ -65,6 +71,7 @@ bool SoftBackend::load(const wnk::media::StreamFormat &format, std::string *erro
         has_video_ = true;
     }
     if (format.audio && format.audio->codec == CodecId::PcmS16) {
+        std::lock_guard<std::mutex> audio_lock(sdl_audio_mutex());
         if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
         SDL_AudioSpec want{}, got{};
         want.freq = format.audio->sample_rate > 0 ? format.audio->sample_rate : 48000;
@@ -88,7 +95,10 @@ void SoftBackend::unload() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (decoder_ != nullptr) lwv_softdec_close(decoder_);
     decoder_ = nullptr;
-    if (audio_ != 0) SDL_CloseAudioDevice(audio_);
+    if (audio_ != 0) {
+        std::lock_guard<std::mutex> audio_lock(sdl_audio_mutex());
+        SDL_CloseAudioDevice(audio_);
+    }
     audio_ = 0;
     frames_.clear();
     has_audio_ = has_video_ = false;
@@ -104,6 +114,7 @@ int64_t SoftBackend::queued_audio_us() const {
 }
 
 wnk::media::MediaBackend::Feed SoftBackend::feed(const wnk::media::Packet &p) {
+    bool first_audio = false;
     if (p.type == wnk::media::TrackType::Audio) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!has_audio_) return Feed::Accepted;
@@ -118,12 +129,10 @@ wnk::media::MediaBackend::Feed SoftBackend::feed(const wnk::media::Packet &p) {
         const int64_t dur = static_cast<int64_t>(pcm.size()) * 1000000 / (static_cast<int64_t>(audio_rate_) * audio_channels_);
         if (p.pts_us != kNoTime) audio_end_us_ = p.pts_us + dur;
         else audio_end_us_ = (audio_end_us_ != kNoTime ? audio_end_us_ : 0) + dur;  // untimed stream: count samples
-        if (!has_video_ && !playing_sent_) {
-            playing_sent_ = true;
-            mutex_.unlock();
-            emit(BackendEvent::Playing);
-            mutex_.lock();
-        }
+        if (!has_video_ && !playing_sent_) playing_sent_ = first_audio = true;
+    }
+    if (first_audio) {
+        emit(BackendEvent::Playing);
         return Feed::Accepted;
     }
     if (p.type != wnk::media::TrackType::Video) return Feed::Accepted;

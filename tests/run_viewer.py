@@ -48,6 +48,8 @@ CASES = [
      [r"(a|h) playing", r"at 2s: a 1\.\d+, h 1\.\d+", r"a ended at 3\.00"]),
     ("page.html", "wait@2000,move@488:167,click@488:167,wait@1500,wait@10",
      [r"other page loaded"]),
+    # Six players opening their audio on six threads at once (crashed before SDL audio set-up was serialized).
+    ("many.html", "wait@2500,wait@10", [r"all 6 playing"]),
 ]
 
 

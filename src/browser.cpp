@@ -550,6 +550,18 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     JS_SetMaxStackSize(rt, 1024 * 1024);
     JS_SetInterruptHandler(rt, interrupt, this);
     JS_SetModuleLoaderFunc(rt, module_normalize, module_load, this);
+    // A rejected promise nobody handles is the usual way a modern page fails: report it as an error.
+    JS_SetHostPromiseRejectionTracker(
+        rt,
+        [](JSContext *ctx, JSValueConst, JSValueConst reason, bool is_handled, void *opaque) {
+            if (is_handled) return;
+            auto *b = static_cast<Browser::Impl *>(opaque);
+            Frame *f = frame_of_ctx(ctx);
+            if (f == nullptr) return;
+            JS_Throw(ctx, JS_DupValue(ctx, reason));
+            b->report_exception(f, "Uncaught (in promise) ");
+        },
+        this);
     JS_NewClassID(rt, &node_class);
     JSClassDef def{};
     def.class_name = "Node";
@@ -876,9 +888,9 @@ void Browser::Impl::run_jobs() {
     }
 }
 
-void Browser::Impl::report_exception(Frame *f) {
+void Browser::Impl::report_exception(Frame *f, const char *prefix) {
     JSValue e = JS_GetException(f->ctx);
-    std::string text = js_string(f->ctx, e);
+    std::string text = prefix + js_string(f->ctx, e);
     if (JS_IsObject(e)) {
         JSValue stack = JS_GetPropertyStr(f->ctx, e, "stack");
         if (JS_IsString(stack)) text += "\n" + js_string(f->ctx, stack);

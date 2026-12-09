@@ -156,7 +156,7 @@ struct Browser::Impl {
     // JavaScript.
     bool eval(Frame *frame, const std::string &code, const std::string &filename, JSValue *out = nullptr);
     void run_jobs();
-    void report_exception(Frame *frame);
+    void report_exception(Frame *frame, const char *prefix = "");
     void fire(Frame *frame, JSValue target, const char *type);
     JSValue wrap(Frame *frame, lxb_dom_node_t *node);
     void post(Frame *frame, std::function<void()> fn);

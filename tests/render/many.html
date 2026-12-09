@@ -1,0 +1,11 @@
+<!doctype html><html><body style="margin:8px;background:#222">
+<script>
+// Six players starting at once: their audio outputs open on six playback threads together.
+var n = 0;
+for (var i = 0; i < 6; i++) {
+  var v = document.createElement('video');
+  v.src = 'clip.mp4?' + i; v.width = 400; v.height = 225; v.autoplay = true;
+  v.addEventListener('playing', function () { if (++n === 6) console.log('all 6 playing'); });
+  document.body.appendChild(v);
+}
+</script></body></html>

@@ -1,0 +1,11 @@
+<!doctype html><html><head>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+</head><body style="margin:0;background:#000">
+<video id="v" width="560" height="315" muted autoplay playsinline></video>
+<script>
+var v = document.getElementById('v'), src = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+if (Hls.isSupported()) { var h = new Hls(); h.loadSource(src); h.attachMedia(v); console.log('hls.js: MSE path'); }
+else if (v.canPlayType('application/vnd.apple.mpegurl')) { v.src = src; console.log('hls.js not supported: native HLS'); }
+v.addEventListener('playing', function () { console.log('hlsjs page playing ' + v.videoWidth + 'x' + v.videoHeight); });
+setTimeout(function () { console.log('hlsjs at 6s: time ' + v.currentTime.toFixed(1) + ' paused ' + v.paused); }, 6000);
+</script></body></html>

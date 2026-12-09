@@ -137,9 +137,9 @@ class KitDecoder : public render::ImageDecoder {
 
 wnk::render::Color kit_color(const render::Color &c) { return {c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f}; }
 
-std::string url_from(const std::string &params_json) {
-    // {"url": "..."}: enough of JSON for one string value.
-    const size_t k = params_json.find("\"url\"");
+std::string param(const std::string &params_json, const char *name) {
+    // {"url": "...", "ua": "..."}: enough of JSON for flat string values.
+    const size_t k = params_json.find("\"" + std::string(name) + "\"");
     if (k == std::string::npos) return {};
     const size_t q = params_json.find('"', params_json.find(':', k) + 1);
     if (q == std::string::npos) return {};
@@ -340,15 +340,20 @@ class Viewer : public wnk::app::Delegate {
             ctx.quit("no fonts");
             return;
         }
-        std::string url = url_from(ctx.launch().params_json);
+        std::string url = param(ctx.launch().params_json, "url");
         if (url.empty()) url = "https://example.com/";
         media_ = std::make_shared<KitMediaHost>(ctx);
         Options opt;
         opt.media = media_;
         opt.viewport_width = 1280;
         opt.viewport_height = 720;
+        // Pages pick their player by browser: a current desktop Chrome plays HLS natively (Chrome 142
+        // and later), which is what the kit gives a page with no MediaSource.
+        opt.user_agent = param(ctx.launch().params_json, "ua");
+        if (opt.user_agent.empty())
+            opt.user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
         opt.on_console = [](const std::string &level, const std::string &text) {
-            WNK_LOGI("console", "%s: %.300s", level.c_str(), text.c_str());
+            WNK_LOGI("console", "%s: %.2000s", level.c_str(), text.c_str());
         };
         engine_ = std::make_unique<Engine>(ctx, fonts_, media_, opt);
         engine_->start(url);
