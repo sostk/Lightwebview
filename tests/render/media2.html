@@ -1,0 +1,15 @@
+<!doctype html><html><body style="font-family:sans-serif;margin:24px">
+<h2>HLS and audio</h2>
+<video id="h" src="hls/index.m3u8" width="640" height="360" autoplay muted></video>
+<audio id="a" src="tone.mp3" autoplay controls></audio>
+<p id="s">-</p>
+<script>
+var s = document.getElementById('s');
+['h','a'].forEach(function (id) {
+  var m = document.getElementById(id);
+  ['playing','ended','error'].forEach(function (t) { m.addEventListener(t, function () {
+    console.log(id + ' ' + t + ' at ' + m.currentTime.toFixed(2) + ' duration ' + m.duration);
+    s.textContent += ' ' + id + ':' + t; }); });
+});
+setTimeout(function(){ console.log("at 2s: a " + document.getElementById("a").currentTime.toFixed(2) + ", h " + document.getElementById("h").currentTime.toFixed(2)); }, 2000);
+</script></body></html>

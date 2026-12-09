@@ -1,0 +1,985 @@
+// SPDX-License-Identifier: MIT
+// lwv::render::Page: each frame's DOM (lexbor) is turned into a litehtml element tree, laid out, and
+// drawn into a display list. litehtml calls back into View (its document_container) for fonts, images,
+// style sheets and every drawing primitive.
+//
+// The tree is built again from the DOM whenever the frame's DOM changed (Frame::dom_version); images
+// and style sheets that arrive later only lay the page out again (or rebuild it, for style sheets).
+// <video> and <iframe> become litehtml image boxes with a private src ("lwv-media:<id>",
+// "lwv-frame:<n>"), so litehtml sizes and places them as replaced elements; drawing such an "image"
+// emits a Video op, or the child frame's own drawing clipped to the box.
+#include "lightwebview_render.hpp"
+
+#include <litehtml.h>
+#include <litehtml/el_image.h>
+#include <litehtml/el_space.h>
+#include <litehtml/el_text.h>
+#include <litehtml/render_item.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
+#include <unordered_map>
+
+#include "impl.hpp"
+
+namespace lwv::render {
+
+namespace {
+
+constexpr float kDefaultReplacedW = 300, kDefaultReplacedH = 150;
+
+// Extra rules on top of litehtml's master style sheet: what browsers show for elements it does not know.
+const char *const kUserCss = R"css(
+video, iframe, frame, embed, object { display: inline-block; }
+iframe { border: 2px inset #eee; }
+video { background: #000; }
+audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
+audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
+)css";
+
+Color color_of(const litehtml::web_color &c, float opacity) {
+    return Color{c.red, c.green, c.blue, static_cast<uint8_t>(std::lround(c.alpha * opacity))};
+}
+
+Box box_of(const litehtml::position &p) { return Box{p.x, p.y, p.width, p.height}; }
+
+bool intersect(Box &a, const Box &b) {
+    const float x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
+    const float x1 = std::min(a.x + a.w, b.x + b.w), y1 = std::min(a.y + a.h, b.y + b.h);
+    a = Box{x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
+    return a.w > 0 && a.h > 0;
+}
+
+}  // namespace
+
+class View;
+
+struct Page::Impl {
+    Impl(Browser &br, Fonts &f, ImageDecoder &d) : browser(br), b(br.impl()), fonts(f), decoder(d) {}
+
+    Browser &browser;
+    Browser::Impl &b;
+    Fonts &fonts;
+    ImageDecoder &decoder;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+    mutable std::mutex list_mutex;
+    std::shared_ptr<const DisplayList> list = std::make_shared<DisplayList>();
+    std::atomic<float> sx{0}, sy{0};
+    std::atomic<float> doc_height{0}, doc_width{0};
+
+    uint64_t seen_dom = ~0ull, seen_epoch = ~0ull;
+    bool relayout = false;  // an image arrived
+    uint64_t version = 0;
+    std::map<Frame *, std::unique_ptr<View>> views;
+
+    // Images (and media and frame boxes), by litehtml image id = index + 1.
+    struct ImageEntry {
+        enum class Kind { Url, Media, Frame } kind = Kind::Url;
+        std::string url;
+        bool loading = false;
+        std::shared_ptr<const Image> image;
+        int media = 0;
+        Frame *frame = nullptr;
+    };
+    std::vector<ImageEntry> images;
+    std::map<std::string, size_t> image_index;
+    // Style sheets by URL (empty while loading).
+    std::map<std::string, std::string> css;
+    std::set<std::string> css_loading;
+
+    struct FontEntry {
+        int handle;
+        FontInfo info;
+        int decoration;
+        float size;
+    };
+    std::vector<FontEntry> font_entries;
+    std::map<std::string, size_t> font_index;
+
+    View *view(Frame *f);
+    size_t image_id(Frame *f, const std::string &src, const std::string &base);
+    void publish(DisplayList dl);
+};
+
+class View : public litehtml::document_container {
+ public:
+    View(Page::Impl &page, Frame *frame) : page_(page), frame_(frame) {}
+
+    Frame *frame() const { return frame_; }
+    std::shared_ptr<litehtml::document> doc() const { return doc_; }
+
+    // Builds the tree again if the DOM changed and lays it out at `width`. True if anything was redone.
+    bool ensure(float width, float viewport_height) {
+        bool redo = false;
+        if (frame_->doc == nullptr) {
+            doc_.reset();
+            return false;
+        }
+        if (!doc_ || built_version_ != frame_->dom_version || built_doc_ != frame_->doc || built_gen_ != frame_->generation) {
+            build();
+            redo = true;
+        }
+        if (!doc_) return redo;
+        if (redo || page_.relayout || width != width_ || viewport_height != vh_) {
+            width_ = width;
+            vh_ = viewport_height;
+            if (page_.relayout) doc_->invalidate_layout_cache();
+            doc_->render(width);
+            redo = true;
+        }
+        return redo;
+    }
+
+    // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
+    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity) {
+        if (!doc_) return;
+        out_ = &ops;
+        opacity_ = {opacity};
+        litehtml::position c(clip.x, clip.y, clip.w, clip.h);
+        doc_->draw(0, x, y, &c);
+        out_ = nullptr;
+    }
+
+    float height() const { return doc_ ? static_cast<float>(doc_->height()) : 0; }
+    float width() const { return doc_ ? static_cast<float>(doc_->width()) : 0; }
+    Color background() const { return background_; }
+    const std::string &title() const { return title_; }
+
+    // The DOM node under a document point, or the child frame and its local point.
+    lxb_dom_node_t *hit(float x, float y, float cx, float cy, Frame **child, float *lx, float *ly) {
+        *child = nullptr;
+        if (!doc_ || !doc_->root_render()) return nullptr;
+        auto el = doc_->root_render()->get_element_by_point(x, y, cx, cy, x, y, nullptr);
+        for (; el; el = el->parent()) {
+            auto it = node_of_.find(el.get());
+            if (it == node_of_.end()) continue;
+            const std::string tag = tag_name(it->second);
+            if (tag == "iframe" || tag == "frame") {
+                auto ch = frame_->children.find(it->second);
+                if (ch != frame_->children.end() && ch->second->doc != nullptr) {
+                    const litehtml::position p = content_box(el);
+                    *child = ch->second;
+                    *lx = x - p.x;
+                    *ly = y - p.y;
+                }
+            }
+            return it->second;
+        }
+        return nullptr;
+    }
+
+    // The node's border box in this document's coordinates.
+    bool rect_of(lxb_dom_node_t *node, double out[4]) {
+        auto it = el_of_.find(node);
+        if (it == el_of_.end()) return false;
+        const litehtml::position p = it->second->get_placement();
+        out[0] = p.x;
+        out[1] = p.y;
+        out[2] = p.width;
+        out[3] = p.height;
+        return true;
+    }
+
+    // --- document_container -------------------------------------------------------------------------
+    litehtml::uint_ptr create_font(const litehtml::font_description &d, const litehtml::document *,
+                                   litehtml::font_metrics *fm) override {
+        const bool italic = d.style == litehtml::font_style_italic;
+        const std::string key = d.family + "|" + std::to_string(static_cast<float>(d.size)) + "|" + std::to_string(d.weight) +
+                                (italic ? "|i" : "") + "|" + std::to_string(d.decoration_line);
+        auto it = page_.font_index.find(key);
+        size_t index;
+        if (it != page_.font_index.end()) {
+            index = it->second;
+        } else {
+            Page::Impl::FontEntry e{};
+            e.size = d.size;
+            e.decoration = d.decoration_line;
+            e.handle = page_.fonts.open(d.family, d.size, d.weight, italic, &e.info);
+            index = page_.font_entries.size();
+            page_.font_entries.push_back(e);
+            page_.font_index[key] = index;
+        }
+        const auto &e = page_.font_entries[index];
+        if (fm != nullptr) {
+            fm->font_size = d.size;
+            fm->ascent = e.info.ascent;
+            fm->descent = e.info.descent;
+            fm->height = e.info.height;
+            fm->x_height = e.info.x_height;
+            fm->ch_width = page_.fonts.width(e.handle, "0");
+            fm->draw_spaces = e.decoration != 0;  // underlines run under the spaces too
+            fm->sub_shift = d.size / 5;
+            fm->super_shift = d.size / 3;
+        }
+        return index + 1;
+    }
+    void delete_font(litehtml::uint_ptr) override {}
+    litehtml::pixel_t text_width(const char *text, litehtml::uint_ptr font) override {
+        if (font == 0 || font > page_.font_entries.size()) return 0;
+        return page_.fonts.width(page_.font_entries[font - 1].handle, text);
+    }
+    void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color color,
+                   const litehtml::position &pos, const litehtml::clipping *clip) override {
+        if (font == 0 || font > page_.font_entries.size()) return;
+        const auto &e = page_.font_entries[font - 1];
+        Op op;
+        op.kind = Op::Kind::Text;
+        op.font = e.handle;
+        op.text = text;
+        const float baseline = pos.y + e.info.ascent;
+        op.box = Box{pos.x, baseline, pos.width, pos.height};
+        op.color = color_of(color, opacity());
+        push(op, clip);
+        const float thick = std::max(1.0f, e.size / 14);
+        auto line = [&](float y) {
+            Op l;
+            l.kind = Op::Kind::Fill;
+            l.box = Box{pos.x, y, pos.width, thick};
+            l.color = op.color;
+            push(l, clip);
+        };
+        if (e.decoration & litehtml::text_decoration_line_underline) line(baseline + std::max(1.0f, e.info.descent / 3));
+        if (e.decoration & litehtml::text_decoration_line_line_through) line(baseline - e.info.x_height / 2);
+        if (e.decoration & litehtml::text_decoration_line_overline) line(pos.y);
+    }
+    litehtml::pixel_t pt_to_px(float pt) const override { return pt * 96 / 72; }
+    litehtml::pixel_t get_default_font_size() const override { return 16; }
+    const char *get_default_font_name() const override { return "sans-serif"; }
+
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker &m, const litehtml::clipping *clip) override {
+        if (m.image_id) {
+            draw_image_id(*m.image_id, box_of(m.pos), clip);
+            return;
+        }
+        Op op;
+        op.color = color_of(m.color, opacity());
+        switch (m.marker_type) {
+            case litehtml::list_style_type_circle:
+                op.kind = Op::Kind::Border;
+                op.box = box_of(m.pos);
+                op.width = 1;
+                op.radius = m.pos.width / 2;
+                push(op, clip);
+                return;
+            case litehtml::list_style_type_disc:
+            case litehtml::list_style_type_square:
+                op.kind = Op::Kind::Fill;
+                op.box = box_of(m.pos);
+                op.radius = m.marker_type == litehtml::list_style_type_disc ? static_cast<float>(m.pos.width) / 2 : 0.0f;
+                push(op, clip);
+                return;
+            case litehtml::list_style_type_none: return;
+            default:
+                if (m.font != 0 && m.font <= page_.font_entries.size()) {
+                    const auto &e = page_.font_entries[m.font - 1];
+                    op.kind = Op::Kind::Text;
+                    op.font = e.handle;
+                    op.text = std::to_string(m.index) + ".";
+                    const float w = page_.fonts.width(e.handle, op.text);
+                    op.box = Box{m.pos.x + m.pos.width - w, m.pos.y + e.info.ascent, w, m.pos.height};
+                    push(op, clip);
+                }
+                return;
+        }
+    }
+
+    litehtml::uint_ptr load_image(const std::string &src, const std::string &baseurl, bool) override {
+        const size_t id = page_.image_id(frame_, src, baseurl);
+        return id == 0 ? 0 : id;
+    }
+    void get_image_size(litehtml::uint_ptr id, litehtml::size &sz) override {
+        sz = {};
+        if (id == 0 || id > page_.images.size()) return;
+        const auto &e = page_.images[id - 1];
+        switch (e.kind) {
+            case Page::Impl::ImageEntry::Kind::Url:
+                if (e.image) sz = {static_cast<float>(e.image->width), static_cast<float>(e.image->height)};
+                return;
+            case Page::Impl::ImageEntry::Kind::Media: {
+                auto it = page_.b.media.find(e.media);
+                if (it != page_.b.media.end() && it->second.state.video_width > 0) {
+                    sz = {static_cast<float>(it->second.state.video_width), static_cast<float>(it->second.state.video_height)};
+                } else {
+                    sz = {kDefaultReplacedW, kDefaultReplacedH};
+                }
+                return;
+            }
+            case Page::Impl::ImageEntry::Kind::Frame: sz = {kDefaultReplacedW, kDefaultReplacedH}; return;
+        }
+    }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, litehtml::uint_ptr id,
+                    const litehtml::clipping *clip) override {
+        if (id == 0 || id > page_.images.size()) return;
+        const auto kind = page_.images[id - 1].kind;
+        if (kind != Page::Impl::ImageEntry::Kind::Url || layer.repeat == litehtml::background_repeat_no_repeat) {
+            draw_image_id(id, box_of(layer.origin_box), clip, &layer.clip_box);
+            return;
+        }
+        // Tiled backgrounds, within the clip box.
+        const auto &img = page_.images[id - 1].image;
+        if (!img) return;
+        const Box o = box_of(layer.origin_box);
+        Box area = box_of(layer.clip_box);
+        if (o.w <= 0 || o.h <= 0) return;
+        const bool rx = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_x;
+        const bool ry = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_y;
+        float x0 = o.x, y0 = o.y;
+        if (rx) x0 -= std::ceil((o.x - area.x) / o.w) * o.w;
+        if (ry) y0 -= std::ceil((o.y - area.y) / o.h) * o.h;
+        int tiles = 0;
+        for (float y = y0; y < (ry ? area.y + area.h : y0 + 1); y += o.h) {
+            for (float x = x0; x < (rx ? area.x + area.w : x0 + 1); x += o.w) {
+                if (++tiles > 400) return;
+                draw_image_id(id, Box{x, y, o.w, o.h}, clip, &layer.clip_box);
+            }
+        }
+    }
+    void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::web_color &color,
+                         const litehtml::clipping *clip) override {
+        if (layer.is_root) background_ = color_of(color, 1);
+        Op op;
+        op.kind = Op::Kind::Fill;
+        op.box = box_of(layer.border_box);
+        op.radius = layer.border_radius.top_left_x;
+        op.color = color_of(color, opacity());
+        push(op, clip, &layer.clip_box);
+    }
+    void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
+                              const litehtml::background_layer::linear_gradient &g, const litehtml::clipping *clip) override {
+        if (g.color_points.empty()) return;
+        // Bands across the box, each the gradient's colour where the band's centre projects onto it.
+        const Box b = box_of(layer.border_box);
+        const float dx = g.end.x - g.start.x, dy = g.end.y - g.start.y;
+        const float len2 = dx * dx + dy * dy;
+        const bool vertical = std::fabs(dy) >= std::fabs(dx);
+        const int bands = std::clamp(static_cast<int>((vertical ? b.h : b.w) / 3), 2, 512);
+        for (int i = 0; i < bands; ++i) {
+            Box band = vertical ? Box{b.x, b.y + b.h * i / bands, b.w, b.h / bands + 1} : Box{b.x + b.w * i / bands, b.y, b.w / bands + 1, b.h};
+            // start and end are document coordinates, like the band.
+            const float px = band.x + band.w / 2, py = band.y + band.h / 2;
+            const float t = len2 > 0 ? std::clamp(((px - g.start.x) * dx + (py - g.start.y) * dy) / len2, 0.0f, 1.0f) : 0.0f;
+            Op op;
+            op.kind = Op::Kind::Fill;
+            op.box = band;
+            op.color = gradient_at(g, t);
+            push(op, clip, &layer.clip_box);
+        }
+    }
+    void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
+                              const litehtml::background_layer::radial_gradient &g, const litehtml::clipping *clip) override {
+        if (g.color_points.empty()) return;
+        Op op;
+        op.kind = Op::Kind::Fill;
+        op.box = box_of(layer.border_box);
+        op.radius = layer.border_radius.top_left_x;
+        op.color = gradient_at(g, 0.5f);
+        push(op, clip, &layer.clip_box);
+    }
+    void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
+                             const litehtml::background_layer::conic_gradient &g, const litehtml::clipping *clip) override {
+        if (g.color_points.empty()) return;
+        Op op;
+        op.kind = Op::Kind::Fill;
+        op.box = box_of(layer.border_box);
+        op.color = gradient_at(g, 0.5f);
+        push(op, clip, &layer.clip_box);
+    }
+    void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &pos, bool,
+                      const litehtml::clipping *clip) override {
+        auto visible = [](const litehtml::border &b) {
+            return static_cast<float>(b.width) > 0 && b.style != litehtml::border_style_none && b.style != litehtml::border_style_hidden && b.color.alpha > 0;
+        };
+        auto same = [](const litehtml::border &a, const litehtml::border &b) {
+            return a.width == b.width && a.style == b.style && a.color.red == b.color.red && a.color.green == b.color.green &&
+                   a.color.blue == b.color.blue && a.color.alpha == b.color.alpha;
+        };
+        const Box p = box_of(pos);
+        if (visible(bd.top) && same(bd.top, bd.left) && same(bd.top, bd.right) && same(bd.top, bd.bottom)) {
+            Op op;
+            op.kind = Op::Kind::Border;
+            op.box = p;
+            op.width = bd.top.width;
+            op.radius = bd.radius.top_left_x;
+            op.color = color_of(bd.top.color, opacity());
+            push(op, clip);
+            return;
+        }
+        auto side = [&](const litehtml::border &b, Box r) {
+            if (!visible(b)) return;
+            Op op;
+            op.kind = Op::Kind::Fill;
+            op.box = r;
+            op.color = color_of(b.color, opacity());
+            push(op, clip);
+        };
+        side(bd.top, Box{p.x, p.y, p.w, static_cast<float>(bd.top.width)});
+        side(bd.bottom, Box{p.x, p.y + p.h - bd.bottom.width, p.w, static_cast<float>(bd.bottom.width)});
+        side(bd.left, Box{p.x, p.y, static_cast<float>(bd.left.width), p.h});
+        side(bd.right, Box{p.x + p.w - bd.right.width, p.y, static_cast<float>(bd.right.width), p.h});
+    }
+    void push_opacity(litehtml::uint_ptr, float o) override { opacity_.push_back(opacity() * o); }
+    void pop_opacity(litehtml::uint_ptr) override {
+        if (opacity_.size() > 1) opacity_.pop_back();
+    }
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
+                              const litehtml::clipping *clip) override {
+        Op op;
+        op.kind = Op::Kind::Fill;
+        op.box = Box{pos.x + pos.width / 4, pos.y + pos.height / 3, pos.width / 2, pos.height / 3};
+        op.color = color_of(color, opacity());
+        push(op, clip);
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
+                              const litehtml::clipping *clip) override {
+        Op op;
+        op.kind = Op::Kind::Fill;
+        op.box = Box{pos.x + pos.width / 4, pos.y + pos.height / 4, pos.width / 2, pos.height / 2};
+        op.color = color_of(color, opacity());
+        push(op, clip);
+    }
+    void set_caption(const char *caption) override { title_ = caption != nullptr ? caption : ""; }
+    void set_base_url(const char *) override {}
+    void link(const std::shared_ptr<litehtml::document> &, const litehtml::element::ptr &) override {}
+    void on_anchor_click(const char *, const litehtml::element::ptr &) override {}
+    void on_mouse_event(const litehtml::element::ptr &, litehtml::mouse_event) override {}
+    void set_cursor(const char *) override {}
+    void transform_text(std::string &text, litehtml::text_transform tt) override {
+        if (tt == litehtml::text_transform_uppercase) {
+            for (char &c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        } else if (tt == litehtml::text_transform_lowercase) {
+            for (char &c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        } else if (tt == litehtml::text_transform_capitalize && !text.empty()) {
+            text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+        }
+    }
+    void import_css(std::string &text, const std::string &url, std::string &baseurl) override {
+        const std::string full = resolve_url(url, baseurl.empty() ? frame_->base_url : baseurl);
+        if (full.empty()) return;
+        auto it = page_.css.find(full);
+        if (it != page_.css.end()) {
+            text = it->second;
+            baseurl = full;
+            return;
+        }
+        if (!page_.css_loading.insert(full).second) return;
+        HttpRequest req;
+        req.url = full;
+        req.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
+        if (frame_->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", frame_->url);
+        Page::Impl *page = &page_;
+        std::weak_ptr<bool> alive = page_.alive;
+        Frame *f = frame_;
+        page_.b.fetch_async(frame_, RequestKind::Other, req, [page, alive, full, f](HttpResponse &r) {
+            if (alive.expired()) return;
+            page->css[full] = r.status >= 200 && r.status < 300 ? r.body : std::string();
+            page->css_loading.erase(full);
+            page->b.dom_changed(f);  // the tree is built again, with the sheet
+        });
+    }
+    void get_viewport(litehtml::position &viewport) const override {
+        viewport = litehtml::position(0, 0, width_ > 0 ? width_ : page_.b.opt.viewport_width, vh_ > 0 ? vh_ : page_.b.opt.viewport_height);
+    }
+    litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &,
+                                          const std::shared_ptr<litehtml::document> &doc) override {
+        if (!std::strcmp(tag, "video") || !std::strcmp(tag, "iframe") || !std::strcmp(tag, "frame") || !std::strcmp(tag, "embed")) {
+            return std::make_shared<litehtml::el_image>(doc);
+        }
+        return nullptr;
+    }
+    void get_media_features(litehtml::media_features &m) const override {
+        m.type = litehtml::media_type_screen;
+        m.width = width_ > 0 ? width_ : page_.b.opt.viewport_width;
+        m.height = vh_ > 0 ? vh_ : page_.b.opt.viewport_height;
+        m.device_width = page_.b.opt.viewport_width;
+        m.device_height = page_.b.opt.viewport_height;
+        m.color = 8;
+        m.color_index = 256;
+        m.monochrome = 0;
+        m.resolution = 96;
+    }
+    void get_language(std::string &language, std::string &culture) const override {
+        language = "en";
+        culture = "US";
+    }
+
+ private:
+    float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
+
+    static Color gradient_at(const litehtml::background_layer::gradient_base &g, float t) {
+        const auto &pts = g.color_points;
+        if (t <= pts.front().offset) return color_of(pts.front().color, 1);
+        for (size_t i = 1; i < pts.size(); ++i) {
+            if (t <= pts[i].offset) {
+                const float span = pts[i].offset - pts[i - 1].offset;
+                const float k = span > 0 ? (t - pts[i - 1].offset) / span : 1;
+                auto mix = [k](uint8_t a, uint8_t b) { return static_cast<uint8_t>(std::lround(a + (b - a) * k)); };
+                const auto &a = pts[i - 1].color, &b = pts[i].color;
+                return Color{mix(a.red, b.red), mix(a.green, b.green), mix(a.blue, b.blue), mix(a.alpha, b.alpha)};
+            }
+        }
+        return color_of(pts.back().color, 1);
+    }
+
+    void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
+        if (out_ == nullptr) return;
+        if (op.color.a == 0 && op.kind != Op::Kind::Image && op.kind != Op::Kind::Video) return;
+        bool clipped = false;
+        Box c{-1e9f, -1e9f, 2e9f, 2e9f};
+        litehtml::clipping::apply(clip, [&](const litehtml::clipping &cl) {
+            Box r = box_of(cl.pos());
+            if (!cl.clips_x()) {
+                r.x = -1e9f;
+                r.w = 2e9f;
+            }
+            if (!cl.clips_y()) {
+                r.y = -1e9f;
+                r.h = 2e9f;
+            }
+            intersect(c, r);
+            clipped = true;
+        });
+        if (extra != nullptr && static_cast<float>(extra->width) > 0 && static_cast<float>(extra->height) > 0) {
+            intersect(c, box_of(*extra));
+            clipped = true;
+        }
+        if (clipped) {
+            if (c.w <= 0 || c.h <= 0) return;
+            Box visible = op.box;
+            if (op.kind != Op::Kind::Text && !intersect(visible, c)) return;
+            op.clipped = true;
+            op.clip = c;
+        }
+        out_->push_back(std::move(op));
+    }
+
+    void draw_image_id(size_t id, const Box &box, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
+        const auto &e = page_.images[id - 1];
+        Op op;
+        op.box = box;
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        switch (e.kind) {
+            case Page::Impl::ImageEntry::Kind::Url:
+                if (!e.image) return;
+                op.kind = Op::Kind::Image;
+                op.image = e.image;
+                push(op, clip, extra);
+                return;
+            case Page::Impl::ImageEntry::Kind::Media:
+                op.kind = Op::Kind::Video;
+                op.media = e.media;
+                push(op, clip, extra);
+                return;
+            case Page::Impl::ImageEntry::Kind::Frame: {
+                View *child = e.frame != nullptr ? page_.view(e.frame) : nullptr;
+                if (child == nullptr || out_ == nullptr) return;
+                child->ensure(box.w, box.h);
+                if (child->background().a > 0) {
+                    Op bg;
+                    bg.kind = Op::Kind::Fill;
+                    bg.box = box;
+                    bg.color = child->background();
+                    push(bg, clip, extra);
+                }
+                Box c = box;
+                litehtml::clipping::apply(clip, [&](const litehtml::clipping &cl) { intersect(c, box_of(cl.pos())); });
+                if (c.w <= 0 || c.h <= 0) return;
+                std::vector<Op> &ops = *out_;
+                const float op_opacity = opacity();
+                auto saved = opacity_;
+                child->record(ops, box.x, box.y, c, op_opacity);
+                out_ = &ops;
+                opacity_ = saved;
+                // Everything the child drew stays inside the iframe's box.
+                return;
+            }
+        }
+    }
+
+    litehtml::position content_box(const litehtml::element::ptr &el) const {
+        litehtml::position p = el->get_placement();
+        // get_placement is the border box; the frame's document starts inside border and padding.
+        const auto &css = el->css();
+        const float l = css.get_borders().left.width.val() + css.get_padding().left.val();
+        const float t = css.get_borders().top.width.val() + css.get_padding().top.val();
+        p.x += l;
+        p.y += t;
+        return p;
+    }
+
+    void build();
+    void add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre);
+
+    Page::Impl &page_;
+    Frame *frame_;
+    std::shared_ptr<litehtml::document> doc_;
+    uint64_t built_version_ = ~0ull, built_gen_ = ~0ull;
+    lxb_html_document_t *built_doc_ = nullptr;
+    float width_ = 0, vh_ = 0;
+    std::vector<Op> *out_ = nullptr;
+    std::vector<float> opacity_{1};
+    Color background_{255, 255, 255, 255};
+    std::string title_;
+    std::unordered_map<const litehtml::element *, lxb_dom_node_t *> node_of_;
+    std::unordered_map<lxb_dom_node_t *, litehtml::element::ptr> el_of_;
+
+    static std::string resolve_url(const std::string &url, const std::string &base);
+};
+
+std::string View::resolve_url(const std::string &url, const std::string &base) {
+    Frame tmp;
+    tmp.base_url = base;
+    return tmp.resolve(url);
+}
+
+void View::build() {
+    built_version_ = frame_->dom_version;
+    built_doc_ = frame_->doc;
+    built_gen_ = frame_->generation;
+    node_of_.clear();
+    el_of_.clear();
+    background_ = Color{255, 255, 255, 255};
+    doc_ = std::make_shared<litehtml::document>(this);
+    lxb_dom_node_t *root = lxb_dom_interface_node(frame_->doc);
+    // A doctype means standards mode, as browsers decide it (closely enough).
+    bool doctype = false;
+    lxb_dom_node_t *html = nullptr;
+    for (lxb_dom_node_t *c = root->first_child; c != nullptr; c = c->next) {
+        if (c->type == LXB_DOM_NODE_TYPE_DOCUMENT_TYPE) doctype = true;
+        if (c->type == LXB_DOM_NODE_TYPE_ELEMENT) html = c;
+    }
+    doc_->set_document_mode(doctype ? litehtml::no_quirks_mode : litehtml::quirks_mode);
+    if (html == nullptr) {
+        doc_.reset();
+        return;
+    }
+    litehtml::string_map attrs;
+    lxb_dom_element_t *el = lxb_dom_interface_element(html);
+    for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(el); a != nullptr; a = lxb_dom_element_next_attribute(a)) {
+        size_t nl = 0, vl = 0;
+        const lxb_char_t *n = lxb_dom_attr_qualified_name(a, &nl);
+        const lxb_char_t *v = lxb_dom_attr_value(a, &vl);
+        attrs[std::string(reinterpret_cast<const char *>(n), nl)] = v != nullptr ? std::string(reinterpret_cast<const char *>(v), vl) : "";
+    }
+    auto top = doc_->create_element("html", attrs);
+    node_of_[top.get()] = html;
+    el_of_[html] = top;
+    add_children(html, top, false);
+    doc_->finalize_from_external_root(top, litehtml::master_css, kUserCss);
+}
+
+void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre) {
+    const std::string ptag = tag_name(parent);
+    const bool raw = ptag == "script" || ptag == "style" || ptag == "textarea" || ptag == "title";
+    for (lxb_dom_node_t *c = parent->first_child; c != nullptr; c = c->next) {
+        if (c->type == LXB_DOM_NODE_TYPE_TEXT || c->type == LXB_DOM_NODE_TYPE_CDATA_SECTION) {
+            const std::string text = text_content(c);
+            if (text.empty()) continue;
+            auto doc = doc_;
+            if (raw) {
+                auto t = std::make_shared<litehtml::el_text>(text.c_str(), doc);
+                into->appendChild(t);
+                continue;
+            }
+            split_text(
+                text.c_str(),
+                [&](const char *word) {
+                    auto t = std::make_shared<litehtml::el_text>(word, doc);
+                    node_of_[t.get()] = parent;
+                    into->appendChild(t);
+                },
+                [&](const char *space) {
+                    auto t = std::make_shared<litehtml::el_space>(space, doc);
+                    node_of_[t.get()] = parent;
+                    into->appendChild(t);
+                });
+            continue;
+        }
+        if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+        const std::string tag = tag_name(c);
+        if (tag.empty() || tag == "noscript" || tag == "template") continue;
+        litehtml::string_map attrs;
+        lxb_dom_element_t *el = lxb_dom_interface_element(c);
+        for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(el); a != nullptr; a = lxb_dom_element_next_attribute(a)) {
+            size_t nl = 0, vl = 0;
+            const lxb_char_t *n = lxb_dom_attr_qualified_name(a, &nl);
+            const lxb_char_t *v = lxb_dom_attr_value(a, &vl);
+            attrs[std::string(reinterpret_cast<const char *>(n), nl)] =
+                v != nullptr ? std::string(reinterpret_cast<const char *>(v), vl) : "";
+        }
+        if (tag == "video") {
+            auto it = frame_->media_ids.find(c);
+            attrs["src"] = "lwv-media:" + std::to_string(it != frame_->media_ids.end() ? it->second : 0);
+        } else if (tag == "iframe" || tag == "frame") {
+            auto it = frame_->children.find(c);
+            char key[48];
+            std::snprintf(key, sizeof key, "lwv-frame:%p", it != frame_->children.end() ? static_cast<void *>(it->second) : nullptr);
+            attrs["src"] = key;
+        } else if (tag == "embed" || tag == "object") {
+            attrs.erase("src");
+        } else if (tag == "img" && attrs.count("src") == 0 && attrs.count("srcset") != 0) {
+            // The first candidate of srcset when there is no src.
+            std::string first = attrs["srcset"];
+            first = first.substr(first.find_first_not_of(" \t\n"));
+            attrs["src"] = first.substr(0, first.find_first_of(" \t\n,"));
+        }
+        auto e = doc_->create_element(tag.c_str(), attrs);
+        if (!e) continue;
+        node_of_[e.get()] = c;
+        el_of_[c] = e;
+        into->appendChild(e);
+        if (tag == "video" || tag == "iframe" || tag == "frame" || tag == "embed") continue;  // replaced: no children shown
+        add_children(c, e, in_pre || tag == "pre");
+    }
+}
+
+// --- Page::Impl --------------------------------------------------------------------------------------
+
+View *Page::Impl::view(Frame *f) {
+    auto it = views.find(f);
+    if (it != views.end()) return it->second.get();
+    auto v = std::make_unique<View>(*this, f);
+    View *raw = v.get();
+    views[f] = std::move(v);
+    return raw;
+}
+
+size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string &base) {
+    std::string key;
+    ImageEntry e;
+    if (src.rfind("lwv-media:", 0) == 0) {
+        e.kind = ImageEntry::Kind::Media;
+        e.media = std::atoi(src.c_str() + 10);
+        key = src;
+    } else if (src.rfind("lwv-frame:", 0) == 0) {
+        e.kind = ImageEntry::Kind::Frame;
+        void *p = nullptr;
+        std::sscanf(src.c_str() + 10, "%p", &p);
+        for (auto &fr : b.frames) {
+            if (fr.get() == p) e.frame = fr.get();
+        }
+        key = src;
+    } else {
+        Frame tmp;
+        tmp.base_url = base.empty() ? f->base_url : base;
+        key = src.rfind("data:", 0) == 0 ? src : tmp.resolve(src);
+        if (key.empty()) return 0;
+        e.url = key;
+    }
+    auto it = image_index.find(key);
+    if (it != image_index.end()) {
+        ImageEntry &old = images[it->second];
+        if (old.kind == ImageEntry::Kind::Frame) old.frame = e.frame;
+        return it->second + 1;
+    }
+    const size_t index = images.size();
+    images.push_back(e);
+    image_index[key] = index;
+    if (e.kind != ImageEntry::Kind::Url) return index + 1;
+
+    // Fetch (or decode a data: URL) on a worker; the page is laid out again when it is ready.
+    std::weak_ptr<bool> live = alive;
+    Page::Impl *self = this;
+    auto decoded = [self, live, index](std::shared_ptr<const Image> img) {
+        self->b.enqueue([self, live, index, img] {
+            if (live.expired() || index >= self->images.size()) return;
+            self->images[index].image = img;
+            self->images[index].loading = false;
+            if (img) self->relayout = true;
+        });
+    };
+    images[index].loading = true;
+    if (key.rfind("data:", 0) == 0) {
+        const size_t comma = key.find(',');
+        if (comma == std::string::npos) return index + 1;
+        const bool base64 = key.substr(0, comma).find(";base64") != std::string::npos;
+        std::string payload = key.substr(comma + 1);
+        b.work([this, payload, base64, decoded] {
+            std::string bytes;
+            if (base64) {
+                static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                int val = 0, bits = -8;
+                for (char ch : payload) {
+                    const size_t p = chars.find(ch);
+                    if (p == std::string::npos) continue;
+                    val = (val << 6) + static_cast<int>(p);
+                    bits += 6;
+                    if (bits >= 0) {
+                        bytes.push_back(static_cast<char>((val >> bits) & 0xFF));
+                        bits -= 8;
+                    }
+                }
+            } else {
+                bytes = payload;  // percent-encoded SVG and the like: not decodable anyway
+            }
+            decoded(decoder.decode(bytes));
+        });
+        return index + 1;
+    }
+    HttpRequest req;
+    req.url = key;
+    req.headers.emplace_back("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+    if (f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
+    b.fetch_async(f, RequestKind::Image, req, [this, decoded](HttpResponse &r) {
+        if (r.status < 200 || r.status >= 300) return;
+        auto body = std::make_shared<std::string>(std::move(r.body));
+        b.work([this, body, decoded] { decoded(decoder.decode(*body)); });
+    });
+    return index + 1;
+}
+
+void Page::Impl::publish(DisplayList dl) {
+    dl.version = ++version;
+    auto p = std::make_shared<const DisplayList>(std::move(dl));
+    std::lock_guard<std::mutex> lock(list_mutex);
+    list = std::move(p);
+}
+
+// --- Page --------------------------------------------------------------------------------------------
+
+Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::make_unique<Impl>(browser, fonts, images)) {
+    Impl *p = impl_.get();
+    p->b.layout_rect = [p](Frame *f, lxb_dom_node_t *n, double out[4]) {
+        auto it = p->views.find(f);
+        if (it == p->views.end() || !it->second->rect_of(n, out)) return false;
+        if (f == p->b.main) {
+            out[0] -= p->sx.load();
+            out[1] -= p->sy.load();
+        }
+        return true;
+    };
+    p->b.scroll_to = [this](Frame *f, double x, double y) {
+        if (f == impl_->b.main) scroll_to(static_cast<float>(x), static_cast<float>(y));
+    };
+    p->b.scroll_position = [p](Frame *f) {
+        return f == p->b.main ? std::pair<double, double>{p->sx.load(), p->sy.load()} : std::pair<double, double>{0, 0};
+    };
+}
+
+Page::~Page() {
+    impl_->b.layout_rect = nullptr;
+    impl_->b.scroll_to = nullptr;
+    impl_->b.scroll_position = nullptr;
+}
+
+bool Page::update() {
+    Impl &p = *impl_;
+    if (p.seen_epoch != p.b.epoch) {
+        p.seen_epoch = p.b.epoch;
+        p.views.clear();
+        p.images.clear();
+        p.image_index.clear();
+        p.css.clear();
+        p.css_loading.clear();
+        p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
+        p.sx = 0;
+        p.sy = 0;
+        p.seen_dom = ~0ull;
+    }
+    if (p.seen_dom == p.b.dom_version && !p.relayout) return false;
+    p.seen_dom = p.b.dom_version;
+    // Views of frames that are gone.
+    for (auto it = p.views.begin(); it != p.views.end();) {
+        bool live = false;
+        for (auto &f : p.b.frames) live = live || f.get() == it->first;
+        it = live && it->first->doc != nullptr ? std::next(it) : p.views.erase(it);
+    }
+    DisplayList dl;
+    Frame *main = p.b.main;
+    if (main != nullptr && main->doc != nullptr) {
+        const float vw = static_cast<float>(p.b.opt.viewport_width), vh = static_cast<float>(p.b.opt.viewport_height);
+        View *v = p.view(main);
+        v->ensure(vw, vh);
+        p.relayout = false;
+        dl.width = std::max(vw, v->width());
+        dl.height = std::max(vh, v->height());
+        dl.ops.reserve(1024);
+        v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);
+        dl.background = v->background();
+        dl.title = v->title();
+    }
+    p.relayout = false;
+    p.doc_width = dl.width;
+    p.doc_height = dl.height;
+    scroll_to(scroll_x(), scroll_y());  // clamp to the new size
+    p.publish(std::move(dl));
+    return true;
+}
+
+std::shared_ptr<const DisplayList> Page::display_list() const {
+    std::lock_guard<std::mutex> lock(impl_->list_mutex);
+    return impl_->list;
+}
+
+void Page::scroll_to(float x, float y) {
+    Impl &p = *impl_;
+    const float maxx = std::max(0.0f, p.doc_width.load() - p.b.opt.viewport_width);
+    const float maxy = std::max(0.0f, p.doc_height.load() - p.b.opt.viewport_height);
+    p.sx = std::clamp(x, 0.0f, maxx);
+    p.sy = std::clamp(y, 0.0f, maxy);
+}
+
+void Page::scroll_by(float dx, float dy) { scroll_to(scroll_x() + dx, scroll_y() + dy); }
+float Page::scroll_x() const { return impl_->sx.load(); }
+float Page::scroll_y() const { return impl_->sy.load(); }
+
+static lxb_dom_node_t *hit_test(Page::Impl &p, float x, float y, Frame **frame, float *fx, float *fy) {
+    Frame *f = p.b.main;
+    float dx = x + p.sx.load(), dy = y + p.sy.load(), cx = x, cy = y;
+    lxb_dom_node_t *node = nullptr;
+    for (int depth = 0; depth < 8 && f != nullptr; ++depth) {
+        auto it = p.views.find(f);
+        if (it == p.views.end()) break;
+        Frame *child = nullptr;
+        float lx = 0, ly = 0;
+        lxb_dom_node_t *n = it->second->hit(dx, dy, cx, cy, &child, &lx, &ly);
+        if (n == nullptr) break;
+        node = n;
+        *frame = f;
+        *fx = cx;
+        *fy = cy;
+        if (child == nullptr) break;
+        f = child;
+        dx = cx = lx;
+        dy = cy = ly;
+    }
+    return node;
+}
+
+void Page::click(float x, float y) {
+    update();  // hit-test the page as it is now
+    Impl &p = *impl_;
+    Frame *f = nullptr;
+    float fx = 0, fy = 0;
+    lxb_dom_node_t *node = hit_test(p, x, y, &f, &fx, &fy);
+    if (node == nullptr || f == nullptr || f->ctx == nullptr) return;
+    JSValue el = p.b.wrap(f, node);
+    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "click");
+    JSValue args[3] = {el, JS_NewFloat64(f->ctx, fx), JS_NewFloat64(f->ctx, fy)};
+    p.b.active = f;
+    JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 3, args);
+    if (JS_IsException(r)) p.b.report_exception(f);
+    JS_FreeValue(f->ctx, r);
+    JS_FreeValue(f->ctx, fn);
+    JS_FreeValue(f->ctx, el);
+    p.b.run_jobs();
+}
+
+std::string Page::hit_kind(float x, float y) {
+    Impl &p = *impl_;
+    Frame *f = nullptr;
+    float fx = 0, fy = 0;
+    for (lxb_dom_node_t *n = hit_test(p, x, y, &f, &fx, &fy); n != nullptr; n = n->parent) {
+        const std::string tag = tag_name(n);
+        if ((tag == "a" && has_attr(n, "href")) || tag == "button" || tag == "summary" || tag == "label" || tag == "select") return "link";
+        if (tag == "input" || tag == "textarea") return "text";
+    }
+    return "";
+}
+
+}  // namespace lwv::render

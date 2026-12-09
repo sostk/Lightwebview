@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+// Drawing a page: layout with litehtml, built from the engine's DOM (lexbor stays the only copy of the
+// page). The result is a display list in CSS pixels that any 2D renderer can draw. Fonts and image
+// decoding come from the app, so the text is measured with the fonts it is drawn with.
+//
+// Threads: Page lives on the engine thread (the one that runs Browser::run_for); display_list() and the
+// scroll position may be read and set from any thread (the UI thread draws while scripts run).
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "lightwebview.hpp"
+
+namespace lwv::render {
+
+struct Color {
+    uint8_t r = 0, g = 0, b = 0, a = 255;
+};
+
+struct Box {
+    float x = 0, y = 0, w = 0, h = 0;
+};
+
+// A decoded image: width*height*4 bytes of RGBA, straight alpha.
+struct Image {
+    int width = 0, height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+struct FontInfo {
+    float ascent = 0, descent = 0, height = 0, x_height = 0;
+};
+
+// Provided by the app; called on the engine thread.
+class Fonts {
+ public:
+    virtual ~Fonts() = default;
+    // A font for a CSS font-family list, a size in CSS pixels, a weight (100-900) and style. Returns a
+    // handle > 0 that Op::font carries back to the app.
+    virtual int open(const std::string &families, float size, int weight, bool italic, FontInfo *info) = 0;
+    virtual float width(int font, std::string_view utf8) = 0;
+};
+
+// Provided by the app; called on network worker threads (several at once).
+class ImageDecoder {
+ public:
+    virtual ~ImageDecoder() = default;
+    virtual std::shared_ptr<const Image> decode(const std::string &bytes) = 0;  // null if it cannot
+};
+
+struct Op {
+    enum class Kind : uint8_t {
+        Fill,    // box, colour, radius
+        Border,  // box outline: width, colour, radius (other borders are drawn as Fills)
+        Text,    // text with font at box.x, baseline box.y; box.w is its advance
+        Image,   // image scaled into box
+        Video,   // the picture of media element `media` (MediaHost id) goes in box
+    };
+    Kind kind = Kind::Fill;
+    Box box;
+    Color color;
+    float radius = 0;
+    float width = 0;
+    int font = 0;
+    std::string text;
+    std::shared_ptr<const Image> image;
+    int media = 0;
+    bool clipped = false;  // draw only inside clip
+    Box clip;
+};
+
+// Everything in document coordinates (CSS pixels); the app offsets it by the scroll position.
+struct DisplayList {
+    std::vector<Op> ops;
+    float width = 0, height = 0;  // of the document
+    Color background{255, 255, 255, 255};
+    std::string title;
+    uint64_t version = 0;
+};
+
+class Page {
+ public:
+    Page(Browser &browser, Fonts &fonts, ImageDecoder &images);
+    ~Page();
+    Page(const Page &) = delete;
+    Page &operator=(const Page &) = delete;
+
+    // Engine thread: lays the page out again if its DOM, styles or images changed since the last call.
+    // True when a new display list was made.
+    bool update();
+    std::shared_ptr<const DisplayList> display_list() const;
+
+    // The main document's scroll position in CSS pixels (clamped to the document).
+    void scroll_to(float x, float y);
+    void scroll_by(float dx, float dy);
+    float scroll_x() const;
+    float scroll_y() const;
+
+    // Engine thread: a click at viewport CSS pixels, as a pointer would make it (mousedown, mouseup,
+    // click, then the default action: links navigate, buttons submit, checkboxes toggle).
+    void click(float x, float y);
+    // Engine thread: the element under a point, for a hover cursor: "link", "text" or "".
+    std::string hit_kind(float x, float y);
+
+    struct Impl;
+
+ private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace lwv::render

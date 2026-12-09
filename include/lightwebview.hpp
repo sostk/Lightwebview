@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Lightwebview: a small headless web engine for apps that need a WebView only to load a page, run its
-// scripts and see what it requests (e.g. the stream a player page loads). HTML and the DOM are lexbor,
-// JavaScript is QuickJS-ng, HTTP is the system libcurl. Nothing is drawn; the DOM is kept so a renderer
-// can be added later.
+// Lightwebview: a small web engine. HTML and the DOM are lexbor, JavaScript is QuickJS-ng, HTTP is the
+// system libcurl. Used headless (load(): run a page and see what it requests, e.g. the stream a player
+// page loads) or interactive (open() + run_for(): a page that stays alive, drawn by lwv::render::Page
+// and playing media through a MediaHost the app provides).
 #pragma once
 
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,17 +25,51 @@ struct RequestInfo {
     long status = 0;        // 0 for media and images (recorded, not fetched)
 };
 
+// What a media element's player reports (MediaHost implementations send it with Browser::media_state).
+struct MediaState {
+    enum class Phase { Idle, Opening, Ready, Playing, Paused, Seeking, Ended, Error };
+    Phase phase = Phase::Idle;
+    double position = 0;       // seconds
+    double duration = NAN;     // seconds; NAN unknown, INFINITY live
+    int video_width = 0, video_height = 0;
+    bool buffering = false;
+    std::string error;
+};
+
+// Plays the media of <video> and <audio> elements. Called on the engine thread (the thread that calls
+// open() and run_for()); ids are unique for a Browser. Without one, media elements take URLs and
+// report them as requests but never play.
+class MediaHost {
+ public:
+    virtual ~MediaHost() = default;
+    // A media element got a source (or a new one). headers: Referer, User-Agent and Cookie as the
+    // page's own requests would carry them. autoplay: start once it can.
+    virtual void load(int id, bool video, const std::string &url,
+                      const std::vector<std::pair<std::string, std::string>> &headers, bool autoplay) = 0;
+    virtual void play(int id) = 0;
+    virtual void pause(int id) = 0;
+    virtual void seek(int id, double seconds) = 0;
+    virtual void set_volume(int id, double volume, bool muted) = 0;
+    // The element's document went away (navigation, closed frame) or its source was removed.
+    virtual void unload(int id) = 0;
+};
+
 struct Options {
     std::string user_agent =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
     std::vector<std::pair<std::string, std::string>> headers;  // extra headers for the first document
-    int timeout_ms = 20000;         // whole load, scripts and timers included
+    int timeout_ms = 20000;         // load(): whole load, scripts and timers included; open(): the first document
+    int script_timeout_ms = 10000;  // open(): longest a single script, task or timer may run
     int max_frames = 8;             // iframes loaded, nested included
     size_t memory_limit = 256u << 20;
     std::string block_regex;        // requests whose URL matches are not made (ads, analytics)
     // Called for every request, before it is made; return false to block it.
     std::function<bool(const RequestInfo &)> on_request;
     std::function<void(const std::string &level, const std::string &text)> on_console;
+    // Interactive use: plays media; when set, MediaSource is not offered, so players fall back to giving
+    // the element their HLS or DASH URL (which the host plays).
+    std::shared_ptr<MediaHost> media;
+    int viewport_width = 1280, viewport_height = 720;  // CSS pixels: innerWidth, layout width
 };
 
 struct LoadResult {
@@ -63,7 +98,22 @@ class Browser {
     // Ends the current load as soon as the running script returns. Safe from on_request.
     void stop();
 
+    // Interactive use, all on one thread (the engine thread) except post() and media_state().
+    // Loads url and runs its parser scripts; the page then lives until the next open().
+    void open(const std::string &url);
+    // Runs tasks, timers and finished requests for up to max_ms, sleeping while there is nothing to do
+    // (post() wakes it). True if anything ran.
+    bool run_for(int max_ms);
+    // Any thread: fn runs on the engine thread during run_for().
+    void post(std::function<void()> fn);
+    // Any thread: what a MediaHost player reports; the element's events fire from it.
+    void media_state(int id, const MediaState &state);
+    // The main document's URL; history back (false when there is none).
+    std::string url() const;
+    bool back();
+
     struct Impl;
+    Impl &impl() { return *impl_; }
 
  private:
     std::unique_ptr<Impl> impl_;

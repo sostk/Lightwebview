@@ -6,6 +6,7 @@
 #include <lexbor/url/url.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <random>
 #include <thread>
@@ -106,7 +107,8 @@ RequestKind media_kind(const std::string &tag) {
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
-    N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW
+    N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION
 };
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
@@ -199,19 +201,22 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             if (argc < 6 || !JS_IsFunction(ctx, argv[5])) return JS_ThrowTypeError(ctx, "request: no callback");
             auto cb = std::make_shared<Held>(ctx, argv[5]);
-            b->post(f, [b, f, req, kind, cb] {
-                HttpResponse r;
-                if (req.url.empty()) {
-                    r.error = "invalid URL";
-                } else {
-                    r = b->fetch(f, kind, req);
-                }
+            auto deliver = [b, f, cb](HttpResponse &r) {
                 JSValue o = response_object(f->ctx, r);
                 JSValue ret = JS_Call(f->ctx, cb->v, JS_UNDEFINED, 1, &o);
                 if (JS_IsException(ret)) b->report_exception(f);
                 JS_FreeValue(f->ctx, ret);
                 JS_FreeValue(f->ctx, o);
-            });
+            };
+            if (req.url.empty()) {
+                b->post(f, [deliver] {
+                    HttpResponse r;
+                    r.error = "invalid URL";
+                    deliver(r);
+                });
+            } else {
+                b->fetch_async(f, kind, req, deliver);
+            }
             return JS_UNDEFINED;
         }
         case N_SET_TIMER: {  // (fn, ms, repeat, args)
@@ -354,6 +359,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string url = f->resolve(arg(0));
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
             if (url.rfind("javascript:", 0) == 0) return JS_UNDEFINED;
+            if (f == b->main && b->interactive) b->history.push_back(f->url);
             b->navigate(f, url);
             return JS_UNDEFINED;
         }
@@ -403,6 +409,56 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string u = b->active != nullptr ? b->active->url : f->url;
             return JS_NewStringLen(ctx, u.data(), u.size());
         }
+        case N_MEDIA_COMMAND: {  // (element, command, a, b)
+            if (!b->opt.media || argc < 2) return JS_FALSE;
+            lxb_dom_node_t *n = node_of(b, argv[0]);
+            if (n == nullptr) return JS_FALSE;
+            const std::string cmd = arg(1);
+            double x = 0, y = 0;
+            if (argc > 2) JS_ToFloat64(ctx, &x, argv[2]);
+            if (argc > 3) y = JS_ToBool(ctx, argv[3]) ? 1 : 0;
+            const auto known = f->media_ids.find(n);
+            const bool loaded = known != f->media_ids.end() && b->media[known->second].state.phase != MediaState::Phase::Idle;
+            MediaHost &host = *b->opt.media;
+            if (cmd == "load") {
+                b->media_load(f, n, false);
+            } else if (cmd == "play") {
+                if (!loaded) {
+                    b->media_load(f, n, true);
+                } else {
+                    host.play(known->second);
+                }
+            } else if (loaded && cmd == "pause") {
+                host.pause(known->second);
+            } else if (loaded && cmd == "seek") {
+                host.seek(known->second, x);
+            } else if (cmd == "volume") {
+                host.set_volume(b->media_id(f, n), x, y != 0);
+            }
+            return JS_TRUE;
+        }
+        case N_LAYOUT_RECT: {
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            double r[4];
+            if (n == nullptr || !b->layout_rect || !b->layout_rect(f, n, r)) return JS_NULL;
+            JSValue a = JS_NewArray(ctx);
+            for (int i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, r[i]));
+            return a;
+        }
+        case N_SCROLL_TO: {
+            double x = 0, y = 0;
+            if (argc > 0) JS_ToFloat64(ctx, &x, argv[0]);
+            if (argc > 1) JS_ToFloat64(ctx, &y, argv[1]);
+            if (b->scroll_to && std::isfinite(x) && std::isfinite(y)) b->scroll_to(f, x, y);
+            return JS_UNDEFINED;
+        }
+        case N_SCROLL_POSITION: {
+            const auto p = b->scroll_position ? b->scroll_position(f) : std::pair<double, double>{0, 0};
+            JSValue a = JS_NewArray(ctx);
+            JS_SetPropertyUint32(ctx, a, 0, JS_NewFloat64(ctx, p.first));
+            JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, p.second));
+            return a;
+        }
         case N_ACTIVE_WINDOW:
             return b->active != nullptr && b->active->ctx != nullptr ? JS_GetGlobalObject(b->active->ctx) : JS_NULL;
         default: return JS_UNDEFINED;
@@ -436,6 +492,10 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("media", 2, native, N_MEDIA),
     JS_CFUNC_MAGIC_DEF("activeUrl", 0, native, N_ACTIVE_URL),
     JS_CFUNC_MAGIC_DEF("activeWindow", 0, native, N_ACTIVE_WINDOW),
+    JS_CFUNC_MAGIC_DEF("mediaCommand", 4, native, N_MEDIA_COMMAND),
+    JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
+    JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
+    JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
 };
 
 // Modules: import specifiers resolve against the importing module's URL and load through the network.
@@ -500,6 +560,10 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
 }
 
 Browser::Impl::~Impl() {
+    quitting = true;
+    jobs_cv.notify_all();
+    for (auto &w : workers) w.join();
+    inbox.clear();
     tasks.clear();
     for (auto &f : frames) teardown(f.get());
     timers.clear();
@@ -516,7 +580,10 @@ bool Browser::Impl::allow(Frame *frame, RequestKind kind, const std::string &met
     bool ok = !(block && std::regex_search(url, *block));
     if (ok && opt.on_request && !opt.on_request(info)) ok = false;
     if (!ok) info.status = -1;
-    if (result != nullptr) result->requests.push_back(info);
+    if (result != nullptr) {
+        if (interactive && result->requests.size() >= 5000) result->requests.erase(result->requests.begin(), result->requests.begin() + 2500);
+        result->requests.push_back(info);
+    }
     last_activity_ms = now_ms();
     return ok;
 }
@@ -560,6 +627,13 @@ void Browser::Impl::teardown(Frame *f) {
     if (f->doc == nullptr && f->ctx == nullptr) return;
     if (active == f) active = nullptr;
     ++f->generation;
+    for (auto &[node, id] : f->media_ids) {
+        (void)node;
+        if (opt.media) opt.media->unload(id);
+        media.erase(id);
+    }
+    f->media_ids.clear();
+    ++dom_version;
     for (auto &[el, child] : f->children) {
         (void)el;
         teardown(child);
@@ -668,6 +742,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
             if (n != nullptr) n = n->next;
         }
     }
+    dom_changed(f);
     setup_context(f);
     if (f->ctx == nullptr) return;
 
@@ -705,6 +780,9 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyFunctionList(f->ctx, nat, kNative, sizeof(kNative) / sizeof(kNative[0]));
     JS_SetPropertyStr(f->ctx, nat, "userAgent", JS_NewString(f->ctx, opt.user_agent.c_str()));
     JS_SetPropertyStr(f->ctx, nat, "isTop", JS_NewBool(f->ctx, f->parent == nullptr));
+    JS_SetPropertyStr(f->ctx, nat, "mediaHost", JS_NewBool(f->ctx, opt.media != nullptr));
+    JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
+    JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, opt.viewport_height));
     install_dom(this, f, nat);
     JSValue fn = JS_Eval(f->ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(fn)) {
@@ -808,6 +886,7 @@ void Browser::Impl::report_exception(Frame *f) {
     }
     JS_FreeValue(f->ctx, e);
     if (result != nullptr && result->script_errors.size() < 200) result->script_errors.push_back(f->url + ": " + text);
+    if (interactive && result != nullptr && result->script_errors.size() >= 200) result->script_errors.erase(result->script_errors.begin());
     if (opt.on_console) opt.on_console("error", text);
 }
 
@@ -894,6 +973,12 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
             post(f, [this, f, n] { run_script(f, n, true); });
         } else if (tag == "iframe" || tag == "frame") {
             attribute_changed(f, n, "src");
+        } else if (opt.media && (tag == "video" || tag == "audio")) {
+            if (!f->media_ids.count(n)) media_load(f, n, false);
+        } else if (opt.media && tag == "source" && n->parent != nullptr &&
+                   (tag_name(n->parent) == "video" || tag_name(n->parent) == "audio") && !has_attr(n->parent, "src")) {
+            auto it = f->media_ids.find(n->parent);
+            if (it == f->media_ids.end() || media[it->second].state.phase == MediaState::Phase::Idle) media_load(f, n->parent, false);
         } else if (has_attr(n, "src")) {
             const RequestKind k = media_kind(tag);
             if (k != RequestKind::Other) record_media(f, n, f->resolve(attr(n, "src")), k);
@@ -947,73 +1032,302 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
         });
         return;
     }
+    if (opt.media && name == "src" && (tag == "video" || tag == "audio")) {
+        media_load(f, n, false);
+        return;
+    }
     if (name == "src" || (tag == "object" && name == "data")) {
         const RequestKind k = media_kind(tag);
         if (k != RequestKind::Other) record_media(f, n, f->resolve(attr(n, name.c_str())), k);
     }
 }
 
+// --- threads, media, the event loop -------------------------------------------------------------
+
+void Browser::Impl::enqueue(std::function<void()> fn) {
+    {
+        std::lock_guard<std::mutex> lock(inbox_mutex);
+        inbox.push_back(std::move(fn));
+    }
+    inbox_cv.notify_all();
+}
+
+void Browser::Impl::wait_inbox(int64_t ms) {
+    if (ms <= 0) return;
+    std::unique_lock<std::mutex> lock(inbox_mutex);
+    inbox_cv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return !inbox.empty(); });
+}
+
+void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done) {
+    if (!allow(frame, kind, request.method, request.url)) {
+        post(frame, [done] {
+            HttpResponse r;
+            r.error = "blocked";
+            done(r);
+        });
+        return;
+    }
+    const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
+    LoadResult *log_to = result;
+    ensure_workers();
+    ++pending_requests;
+    request.cancel = &quitting;
+    const uint64_t gen = frame != nullptr ? frame->generation : 0;
+    const uint64_t ep = epoch;
+    const std::string ua = opt.user_agent;
+    auto job = [this, frame, gen, ep, request, done, index, log_to, ua] {
+        auto r = std::make_shared<HttpResponse>(Http::perform(request, &jar, ua));
+        const std::string asked = request.url;
+        enqueue([this, frame, gen, ep, r, done, index, log_to, asked] {
+            --pending_requests;
+            if (ep != epoch) return;  // an older page
+            if (log_to != nullptr && log_to == result && index < result->requests.size() &&
+                result->requests[index].url == asked) {
+                result->requests[index].status = r->status;
+            } else if (log_to != nullptr && log_to == result) {
+                for (size_t i = result->requests.size(); i-- > 0;) {
+                    if (result->requests[i].status == 0 && result->requests[i].url == asked) {
+                        result->requests[i].status = r->status;
+                        break;
+                    }
+                }
+            }
+            last_activity_ms = now_ms();
+            if (frame != nullptr && (frame->ctx == nullptr || frame->generation != gen)) return;
+            active = frame;
+            done(*r);
+            run_jobs();
+        });
+    };
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex);
+        jobs.push_back(std::move(job));
+    }
+    jobs_cv.notify_one();
+}
+
+void Browser::Impl::ensure_workers() {
+    if (!workers.empty()) return;
+    for (int i = 0; i < 4; ++i) {
+        workers.emplace_back([this] {
+            for (;;) {
+                std::function<void()> job;
+                {
+                    std::unique_lock<std::mutex> lock(jobs_mutex);
+                    jobs_cv.wait(lock, [this] { return quitting || !jobs.empty(); });
+                    if (quitting) return;
+                    job = std::move(jobs.front());
+                    jobs.pop_front();
+                }
+                job();
+            }
+        });
+    }
+}
+
+void Browser::Impl::work(std::function<void()> fn) {
+    ensure_workers();
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex);
+        jobs.push_back(std::move(fn));
+    }
+    jobs_cv.notify_one();
+}
+
+void Browser::Impl::dom_changed(Frame *frame) {
+    if (frame != nullptr) ++frame->dom_version;
+    ++dom_version;
+}
+
+int Browser::Impl::media_id(Frame *f, lxb_dom_node_t *node) {
+    auto it = f->media_ids.find(node);
+    if (it != f->media_ids.end()) return it->second;
+    const int id = next_media++;
+    f->media_ids[node] = id;
+    media[id] = MediaElement{f, f->generation, node, {}};
+    return id;
+}
+
+void Browser::Impl::media_load(Frame *f, lxb_dom_node_t *node, bool autoplay) {
+    if (!opt.media) return;
+    std::string src = has_attr(node, "src") ? attr(node, "src") : std::string();
+    if (src.empty()) {
+        for (lxb_dom_node_t *c = node->first_child; c != nullptr; c = c->next) {
+            if (tag_name(c) == "source" && has_attr(c, "src")) {
+                src = attr(c, "src");
+                break;
+            }
+        }
+    }
+    const int id = media_id(f, node);
+    const std::string url = src.empty() ? std::string() : f->resolve(src);
+    if (url.empty()) {
+        opt.media->unload(id);
+        media[id].state = {};
+        return;
+    }
+    record_media(f, node, url, RequestKind::Media);
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (f->url.rfind("http", 0) == 0) headers.emplace_back("Referer", f->url);
+    headers.emplace_back("User-Agent", opt.user_agent);
+    const std::string cookie = jar.header_for(url);
+    if (!cookie.empty()) headers.emplace_back("Cookie", cookie);
+    media[id].state = {};
+    media[id].state.phase = MediaState::Phase::Opening;
+    opt.media->load(id, tag_name(node) == "video", url, headers, autoplay || has_attr(node, "autoplay"));
+}
+
+void Browser::Impl::media_report(int id, const MediaState &st) {
+    auto it = media.find(id);
+    if (it == media.end()) return;
+    MediaElement &m = it->second;
+    Frame *f = m.frame;
+    if (f->ctx == nullptr || f->generation != m.generation) return;
+    const bool resized = st.video_width != m.state.video_width || st.video_height != m.state.video_height;
+    m.state = st;
+    if (resized) dom_changed(f);
+    JSValue el = wrap(f, m.node);
+    JSValue o = JS_NewObject(f->ctx);
+    static const char *const kPhase[] = {"idle", "opening", "ready", "playing", "paused", "seeking", "ended", "error"};
+    JS_SetPropertyStr(f->ctx, o, "phase", JS_NewString(f->ctx, kPhase[static_cast<int>(st.phase)]));
+    JS_SetPropertyStr(f->ctx, o, "position", JS_NewFloat64(f->ctx, st.position));
+    JS_SetPropertyStr(f->ctx, o, "duration", JS_NewFloat64(f->ctx, st.duration));
+    JS_SetPropertyStr(f->ctx, o, "width", JS_NewInt32(f->ctx, st.video_width));
+    JS_SetPropertyStr(f->ctx, o, "height", JS_NewInt32(f->ctx, st.video_height));
+    JS_SetPropertyStr(f->ctx, o, "buffering", JS_NewBool(f->ctx, st.buffering));
+    JS_SetPropertyStr(f->ctx, o, "error", JS_NewString(f->ctx, st.error.c_str()));
+    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "media");
+    JSValue args[2] = {el, o};
+    active = f;
+    JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 2, args);
+    if (JS_IsException(r)) report_exception(f);
+    JS_FreeValue(f->ctx, r);
+    JS_FreeValue(f->ctx, fn);
+    JS_FreeValue(f->ctx, o);
+    JS_FreeValue(f->ctx, el);
+    run_jobs();
+}
+
+void Browser::Impl::reset() {
+    ++epoch;
+    tasks.clear();
+    for (auto &f : frames) teardown(f.get());
+    frames.clear();
+    for (auto &[id, t] : timers) {
+        (void)id;
+        (void)t;  // values were freed with their frames
+    }
+    timers.clear();
+    main = nullptr;
+    active = nullptr;
+    ++dom_version;
+}
+
+int64_t Browser::Impl::next_due() {
+    int64_t best = -1;
+    for (auto it = timers.begin(); it != timers.end();) {
+        Frame *tf = it->second.frame;
+        if (tf->ctx == nullptr || it->second.generation != tf->generation) {
+            it = timers.erase(it);
+            continue;
+        }
+        const int64_t d = std::max<int64_t>(0, it->second.due_ms - now_ms());
+        if (best < 0 || d < best) best = d;
+        ++it;
+    }
+    return best;
+}
+
+Browser::Impl::Step Browser::Impl::step() {
+    if (interactive) {
+        stop_requested = false;
+        deadline_ms = now_ms() + opt.script_timeout_ms;
+    }
+    std::function<void()> in;
+    {
+        std::lock_guard<std::mutex> lock(inbox_mutex);
+        if (!inbox.empty()) {
+            in = std::move(inbox.front());
+            inbox.pop_front();
+        }
+    }
+    if (in) {
+        in();
+        return Step::Work;
+    }
+    while (!tasks.empty()) {
+        Task t = std::move(tasks.front());
+        tasks.pop_front();
+        if (t.frame != nullptr && (t.frame->ctx == nullptr || t.generation != t.frame->generation)) continue;
+        active = t.frame;
+        t.run();
+        run_jobs();
+        return Step::Work;
+    }
+    // The earliest due timer.
+    auto next = timers.end();
+    for (auto it = timers.begin(); it != timers.end();) {
+        Frame *tf = it->second.frame;
+        if (tf->ctx == nullptr || it->second.generation != tf->generation) {
+            it = timers.erase(it);  // values freed with the frame
+            continue;
+        }
+        if (next == timers.end() || it->second.due_ms < next->second.due_ms) next = it;
+        ++it;
+    }
+    if (next == timers.end() || next->second.due_ms > now_ms()) return Step::None;
+    Frame *tf = next->second.frame;
+    active = tf;
+    const bool interval = next->second.interval_ms >= 0;
+    JSValue fn = JS_DupValue(tf->ctx, next->second.fn), args = JS_DupValue(tf->ctx, next->second.args);
+    if (interval) {
+        next->second.due_ms = now_ms() + next->second.interval_ms;
+    } else {
+        JS_FreeValue(tf->ctx, next->second.fn);
+        JS_FreeValue(tf->ctx, next->second.args);
+        timers.erase(next);
+    }
+    if (JS_IsFunction(tf->ctx, fn)) {
+        int64_t n = 0;
+        JS_GetLength(tf->ctx, args, &n);
+        std::vector<JSValue> argv;
+        for (int64_t i = 0; i < n && i < 16; ++i) argv.push_back(JS_GetPropertyInt64(tf->ctx, args, i));
+        JSValue r = JS_Call(tf->ctx, fn, JS_UNDEFINED, static_cast<int>(argv.size()), argv.data());
+        if (JS_IsException(r)) report_exception(tf);
+        JS_FreeValue(tf->ctx, r);
+        for (JSValue v : argv) JS_FreeValue(tf->ctx, v);
+    } else {
+        eval(tf, js_string(tf->ctx, fn), tf->url + "#timer");
+    }
+    if (tf->ctx != nullptr) {
+        JS_FreeValue(tf->ctx, fn);
+        JS_FreeValue(tf->ctx, args);
+    }
+    run_jobs();
+    return interval ? Step::Interval : Step::Work;
+}
+
 void Browser::Impl::loop() {
+    // Headless: until nothing is left, or only intervals run and nothing else happened for a while.
     constexpr int64_t kIdleWithIntervalsMs = 1500;
     while (!out_of_time()) {
-        if (!tasks.empty()) {
-            Task t = std::move(tasks.front());
-            tasks.pop_front();
-            if (t.frame != nullptr && (t.frame->ctx == nullptr || t.generation != t.frame->generation)) continue;
-            active = t.frame;
-            t.run();
-            run_jobs();
+        const Step st = step();
+        if (st == Step::Work) {
             last_activity_ms = now_ms();
             continue;
         }
-        // Timers: the earliest due one.
-        auto next = timers.end();
+        if (st == Step::Interval) continue;
         bool only_intervals = true;
-        for (auto it = timers.begin(); it != timers.end();) {
-            Frame *tf = it->second.frame;
-            if (tf->ctx == nullptr || it->second.generation != tf->generation) {
-                it = timers.erase(it);  // values freed with the frame
-                continue;
-            }
-            if (it->second.interval_ms < 0) only_intervals = false;
-            if (next == timers.end() || it->second.due_ms < next->second.due_ms) next = it;
-            ++it;
+        for (auto &[id, t] : timers) {
+            (void)id;
+            if (t.interval_ms < 0) only_intervals = false;
         }
-        if (next == timers.end()) break;  // nothing left to do
-        if (only_intervals && now_ms() - last_activity_ms > kIdleWithIntervalsMs) break;
-        const int64_t wait = next->second.due_ms - now_ms();
-        if (wait > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<int64_t>({wait, deadline_ms - now_ms(), 50})));
-            continue;
+        const int64_t due = next_due();
+        if (pending_requests == 0 && tasks.empty()) {
+            if (due < 0) break;  // nothing left to do
+            if (only_intervals && now_ms() - last_activity_ms > kIdleWithIntervalsMs) break;
         }
-        Frame *tf = next->second.frame;
-        active = tf;
-        JSValue fn = JS_DupValue(tf->ctx, next->second.fn), args = JS_DupValue(tf->ctx, next->second.args);
-        if (next->second.interval_ms >= 0) {
-            next->second.due_ms = now_ms() + next->second.interval_ms;
-        } else {
-            JS_FreeValue(tf->ctx, next->second.fn);
-            JS_FreeValue(tf->ctx, next->second.args);
-            timers.erase(next);
-            last_activity_ms = now_ms();
-        }
-        if (JS_IsFunction(tf->ctx, fn)) {
-            int64_t n = 0;
-            JS_GetLength(tf->ctx, args, &n);
-            std::vector<JSValue> argv;
-            for (int64_t i = 0; i < n && i < 16; ++i) argv.push_back(JS_GetPropertyInt64(tf->ctx, args, i));
-            JSValue r = JS_Call(tf->ctx, fn, JS_UNDEFINED, static_cast<int>(argv.size()), argv.data());
-            if (JS_IsException(r)) report_exception(tf);
-            JS_FreeValue(tf->ctx, r);
-            for (JSValue v : argv) JS_FreeValue(tf->ctx, v);
-        } else {
-            eval(tf, js_string(tf->ctx, fn), tf->url + "#timer");
-        }
-        if (tf->ctx != nullptr) {
-            JS_FreeValue(tf->ctx, fn);
-            JS_FreeValue(tf->ctx, args);
-        }
-        run_jobs();
+        wait_inbox(std::min<int64_t>({due < 0 ? 50 : due, deadline_ms - now_ms(), 50}));
     }
 }
 
@@ -1024,10 +1338,8 @@ Browser::~Browser() = default;
 
 LoadResult Browser::load(const std::string &url) {
     Impl &b = *impl_;
-    b.tasks.clear();
-    for (auto &f : b.frames) b.teardown(f.get());
-    b.frames.clear();
-    b.timers.clear();
+    b.reset();
+    b.interactive = false;
     LoadResult result;
     b.result = &result;
     b.stop_requested = false;
@@ -1049,11 +1361,63 @@ LoadResult Browser::load(const std::string &url) {
     return result;
 }
 
+void Browser::open(const std::string &url) {
+    Impl &b = *impl_;
+    b.reset();
+    b.interactive = true;
+    b.log = {};
+    b.result = &b.log;
+    b.stop_requested = false;
+    b.deadline_ms = b.now_ms() + b.opt.timeout_ms;
+    b.main = b.new_frame(nullptr, nullptr);
+    std::string why;
+    if (!Http::available(&why)) {
+        b.log.error = why;
+        return;
+    }
+    b.load_frame(b.main, url, nullptr, b.opt.headers);
+    b.log.final_url = b.main->url;
+}
+
+bool Browser::run_for(int max_ms) {
+    Impl &b = *impl_;
+    const int64_t end = b.now_ms() + max_ms;
+    bool any = false;
+    while (b.now_ms() < end) {
+        if (b.step() != Impl::Step::None) {
+            any = true;
+            continue;
+        }
+        const int64_t due = b.next_due();
+        b.wait_inbox(std::min<int64_t>(due < 0 ? end - b.now_ms() : due, end - b.now_ms()));
+    }
+    if (b.main != nullptr) b.log.final_url = b.main->url;
+    return any;
+}
+
+void Browser::post(std::function<void()> fn) { impl_->enqueue(std::move(fn)); }
+
+void Browser::media_state(int id, const MediaState &state) {
+    Impl *b = impl_.get();
+    b->enqueue([b, id, state] { b->media_report(id, state); });
+}
+
+std::string Browser::url() const { return impl_->main != nullptr ? impl_->main->url : std::string(); }
+
+bool Browser::back() {
+    Impl &b = *impl_;
+    if (b.history.empty() || b.main == nullptr) return false;
+    const std::string url = b.history.back();
+    b.history.pop_back();
+    b.navigate(b.main, url);
+    return true;
+}
+
 std::string Browser::evaluate(const std::string &script) {
     Impl &b = *impl_;
     if (b.main == nullptr || b.main->ctx == nullptr) return "Error: no document";
     b.stop_requested = false;
-    b.deadline_ms = b.now_ms() + b.opt.timeout_ms;
+    b.deadline_ms = b.now_ms() + (b.interactive ? b.opt.script_timeout_ms : b.opt.timeout_ms);
     JSValue v;
     if (!b.eval(b.main, script, "evaluate", &v)) return "Error: script failed";
     b.run_jobs();

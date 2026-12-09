@@ -56,6 +56,11 @@ const CurlApi &curl_api() {
     return api;
 }
 
+int on_progress(void *ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto *cancel = static_cast<const std::atomic<bool> *>(ud);
+    return cancel->load() ? 1 : 0;
+}
+
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
     return s;
@@ -262,6 +267,11 @@ HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std
     api.easy_setopt(c, CURLOPT_WRITEDATA, &r.body);
     api.easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     api.easy_setopt(c, CURLOPT_HEADERDATA, &sink);
+    if (request.cancel != nullptr) {
+        api.easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+        api.easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
+        api.easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool> *>(request.cancel));
+    }
     if (request.method == "HEAD") {
         api.easy_setopt(c, CURLOPT_NOBODY, 1L);
     } else if (request.method != "GET") {

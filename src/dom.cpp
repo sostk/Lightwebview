@@ -233,6 +233,7 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
     if (n == nullptr) return JS_UNDEFINED;
     Frame *f = frame_of_ctx(ctx);
     const std::string s = to_string(ctx, value);
+    f->browser->dom_changed(f);
     switch (magic) {
         case G_TEXT:
         case G_VALUE: {
@@ -323,6 +324,13 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
     auto node_arg = [&](int i) { return i < argc ? node_of(b, argv[i]) : nullptr; };
     lxb_dom_element_t *el = n->type == LXB_DOM_NODE_TYPE_ELEMENT ? lxb_dom_interface_element(n) : nullptr;
     bool failed = false;
+    switch (magic) {
+        case M_SET_ATTR: case M_REMOVE_ATTR: case M_APPEND: case M_INSERT_BEFORE: case M_REMOVE_CHILD:
+        case M_REPLACE_CHILD: case M_REMOVE: case M_WRITE: case M_INSERT_ADJACENT_HTML:
+            b->dom_changed(f);
+            break;
+        default: break;
+    }
     switch (magic) {
         case M_GET_ATTR:
             if (el == nullptr || !has_attr(n, arg(0).c_str())) return JS_NULL;

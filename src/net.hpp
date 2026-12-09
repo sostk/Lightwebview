@@ -3,6 +3,7 @@
 // does), and a small cookie jar shared by every frame of a browser.
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@ struct HttpRequest {
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
     long timeout_ms = 20000;
+    const std::atomic<bool> *cancel = nullptr;  // set to true: the transfer ends as soon as it can
 };
 
 struct HttpResponse {

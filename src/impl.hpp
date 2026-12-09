@@ -6,7 +6,9 @@
 #include <lexbor/html/html.h>
 #include <quickjs.h>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -14,6 +16,7 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 #include "lightwebview.hpp"
@@ -61,6 +64,8 @@ struct Frame {
     lxb_css_parser *css = nullptr;
     lxb_selectors *selectors = nullptr;
     std::unordered_map<std::string, JSValue> protos;  // prototype per node kind, from the prelude
+    std::map<lxb_dom_node_t *, int> media_ids;        // <video>/<audio> -> MediaHost id
+    uint64_t dom_version = 0;                         // bumped by every change the page's look depends on
 
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };
@@ -85,6 +90,47 @@ struct Browser::Impl {
     LoadResult *result = nullptr;
     Frame *active = nullptr;  // the frame whose code runs now (postMessage's sender)
     std::unique_ptr<std::regex> block;
+    bool interactive = false;   // open(): deadlines are per script, the page stays loaded
+    uint64_t epoch = 0;         // bumped by load()/open(): callbacks of an older page are dropped
+    LoadResult log;             // open(): the requests and errors of the live page (capped)
+    std::vector<std::string> history;
+    uint64_t dom_version = 0;   // any frame's DOM changed, or a frame came or went
+
+    // Media elements, when opt.media is set.
+    struct MediaElement {
+        Frame *frame;
+        uint64_t generation;
+        lxb_dom_node_t *node;
+        MediaState state;
+    };
+    std::map<int, MediaElement> media;
+    int next_media = 1;
+    int media_id(Frame *frame, lxb_dom_node_t *node);  // creates one
+    void media_load(Frame *frame, lxb_dom_node_t *node, bool autoplay_attr);
+    void media_report(int id, const MediaState &state);
+
+    // Threads: network workers, and an inbox that other threads hand work to the engine thread through.
+    std::mutex inbox_mutex;
+    std::condition_variable inbox_cv;
+    std::deque<std::function<void()>> inbox;
+    std::mutex jobs_mutex;
+    std::condition_variable jobs_cv;
+    std::deque<std::function<void()>> jobs;
+    std::vector<std::thread> workers;
+    std::atomic<bool> quitting{false};
+    int pending_requests = 0;
+    void enqueue(std::function<void()> fn);  // any thread
+    void wait_inbox(int64_t ms);
+    // Makes the request on a worker; done runs on the engine thread, unless the frame has gone.
+    void fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done);
+    void work(std::function<void()> fn);  // runs fn on a worker thread
+    void ensure_workers();
+    void dom_changed(Frame *frame);
+    // Set by the layout (lwv::render::Page) when the page is drawn; without one, scripts see fixed boxes.
+    std::function<bool(Frame *, lxb_dom_node_t *, double out[4])> layout_rect;  // viewport x, y, w, h
+    std::function<void(Frame *, double, double)> scroll_to;
+    std::function<std::pair<double, double>(Frame *)> scroll_position;
+    void reset();  // drops every frame, task and timer (before a new page)
 
     int64_t now_ms() const;
     bool out_of_time() const { return stop_requested || now_ms() >= deadline_ms; }
@@ -115,6 +161,9 @@ struct Browser::Impl {
     JSValue wrap(Frame *frame, lxb_dom_node_t *node);
     void post(Frame *frame, std::function<void()> fn);
 
+    enum class Step { None, Work, Interval };
+    Step step();  // runs one ready unit of work
+    int64_t next_due();  // ms until the next timer, -1 if none
     void loop();
 };
 

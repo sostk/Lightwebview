@@ -336,6 +336,8 @@
   define(E, 'style', function () { return styleProxy(this); }, function (v) { this.setAttribute('style', toStr(v)); });
   // Layout: nothing is laid out; elements report a plausible box so visibility checks pass.
   const rect = (el) => {
+    const r = el instanceof Node ? native.layoutRect(el) : null;
+    if (r) return { x: r[0], y: r[1], top: r[1], left: r[0], right: r[0] + r[2], bottom: r[1] + r[3], width: r[2], height: r[3], toJSON() { return this; } };
     const tag = el.localName;
     const big = tag === 'html' || tag === 'body' || tag === 'video' || tag === 'iframe';
     const w = big ? 1280 : 100, h = big ? 720 : 20;
@@ -348,11 +350,50 @@
   }
   for (const p of ['offsetTop', 'offsetLeft', 'clientTop', 'clientLeft', 'scrollTop', 'scrollLeft']) define(E, p, () => 0, () => {});
   define(E, 'offsetParent', function () { return this.parentElement; });
-  for (const m of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
+  value(E, 'scrollIntoView', function () { const r = native.layoutRect(this); if (r && native.isTop) native.scrollTo(native.scrollPosition()[0], Math.max(0, r[1] + native.scrollPosition()[1])); });
+  for (const m of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
   value(E, 'requestFullscreen', function () { return Promise.resolve(); });
   value(E, 'animate', function () { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; });
   value(E, 'attachShadow', function () { const f = this.ownerDocument.createDocumentFragment(); Object.setPrototypeOf(f, ShadowRoot.prototype); f.host = this; this.shadowRoot = f; return f; });
-  value(E, 'click', function () { dispatch(this, new MouseEvent('click', { bubbles: true, cancelable: true })); });
+  // What a click does when nothing prevented it.
+  const activate = (target) => {
+    for (let el = target; el && el.nodeType === 1; el = el.parentNode) {
+      const tag = el.localName;
+      if (tag === 'input' && /^(checkbox|radio)$/i.test(el.getAttribute('type') || '')) {
+        if (/radio/i.test(el.getAttribute('type')) && el.name && el.form) {
+          for (const o of el.form.querySelectorAll('input[type=radio]')) if (o !== el && o.name === el.name) o.removeAttribute('checked');
+        }
+        el.toggleAttribute('checked', /radio/i.test(el.getAttribute('type')) ? true : undefined);
+        dispatch(el, new Event('input', { bubbles: true }));
+        dispatch(el, new Event('change', { bubbles: true }));
+        return;
+      }
+      if ((tag === 'button' && !/^(button|reset)$/i.test(el.getAttribute('type') || '')) || (tag === 'input' && /^(submit|image)$/i.test(el.getAttribute('type') || ''))) {
+        const form = el.closest('form');
+        if (form && !el.disabled) form.requestSubmit();
+        return;
+      }
+      if (tag === 'label') {
+        const id = el.getAttribute('for');
+        const control = id ? el.ownerDocument.getElementById(id) : el.querySelector('input,button,select,textarea');
+        if (control && control !== target) control.click();
+        return;
+      }
+      if (tag === 'summary' && el.parentNode && el.parentNode.localName === 'details') { el.parentNode.toggleAttribute('open'); return; }
+      if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) {
+        const href = el.getAttribute('href');
+        if (/^\s*javascript:/i.test(href)) {
+          try { (0, eval)(decodeURIComponent(href.replace(/^\s*javascript:/i, ''))); } catch (e) { reportError(e); }
+        } else if (!href.startsWith('#')) {
+          native.navigate(el.href);
+        }
+        return;
+      }
+    }
+  };
+  value(E, 'click', function () {
+    if (dispatch(this, new MouseEvent('click', { bubbles: true, cancelable: true, view: G }))) activate(this);
+  });
 
   const H = HTMLElement.prototype;
   for (const p of ['title', 'lang', 'dir', 'accessKey']) reflect(H, p);
@@ -473,46 +514,109 @@
   html('HTMLTrackElement', ['track'], (p) => { reflect(p, 'src', 'src', 'url'); reflect(p, 'kind'); reflect(p, 'label'); reflect(p, 'srclang'); });
   // Media: nothing plays, but players see a capable element; the URLs they give it are what we sniff.
   const media = (p) => {
-    reflect(p, 'src', 'src', 'url'); reflect(p, 'preload');
+    reflect(p, 'preload'); reflect(p, 'crossOrigin', 'crossorigin');
+    for (const b of ['autoplay', 'loop', 'controls', 'playsInline', 'defaultMuted']) reflect(p, b, b.toLowerCase(), 'bool');
+    const host = native.mediaHost;
+    // Without a host nothing plays, but players see a capable element; the URLs they give it are what we sniff.
+    const state = (el) => el._media || (el._media = { paused: true, time: 0, volume: 1, muted: false, rate: 1, duration: NaN, ready: 0,
+      ended: false, seeking: false, waiting: false, error: null, w: 0, h: 0, phase: 'idle', lastUpdate: 0 });
+    const later = (el, type) => native.post(() => dispatch(el, new Event(type)));
     define(p, 'src', function () { const v = this.getAttribute('src'); return v === null ? '' : (native.resolve(v) || v); }, function (v) {
+      const st = state(this);
+      if (host) { st.paused = true; st.ended = false; st.ready = 0; st.time = 0; st.duration = NaN; st.error = null; }
       this.setAttribute('src', toStr(v));
       const ms = blobs.get(toStr(v));
-      if (ms instanceof MediaSource) ms._attach(this);
-    }); reflect(p, 'crossOrigin', 'crossorigin');
-    for (const b of ['autoplay', 'loop', 'controls', 'playsInline', 'defaultMuted']) reflect(p, b, b.toLowerCase(), 'bool');
+      if (typeof MediaSource === 'function' && ms instanceof MediaSource) ms._attach(this);
+    });
     define(p, 'srcObject', function () { return this._srcObject || null; }, function (v) { this._srcObject = v; });
     define(p, 'currentSrc', function () { const s = this.src; if (s) return s; const so = this.querySelector('source'); return so ? so.src : ''; });
-    const state = (el) => el._media || (el._media = { paused: true, time: 0, volume: 1, muted: false, rate: 1 });
     define(p, 'paused', function () { return state(this).paused; });
-    define(p, 'ended', () => false);
-    define(p, 'seeking', () => false);
-    define(p, 'readyState', () => 4);
-    define(p, 'networkState', () => 1);
-    define(p, 'duration', () => NaN);
-    define(p, 'error', () => null);
-    define(p, 'currentTime', function () { return state(this).time; }, function (v) { state(this).time = +v || 0; });
-    define(p, 'volume', function () { return state(this).volume; }, function (v) { state(this).volume = +v; });
-    define(p, 'muted', function () { return state(this).muted; }, function (v) { state(this).muted = !!v; });
-    define(p, 'playbackRate', function () { return state(this).rate; }, function (v) { state(this).rate = +v; });
-    define(p, 'buffered', () => ({ length: 0, start: () => 0, end: () => 0 }));
-    define(p, 'played', () => ({ length: 0, start: () => 0, end: () => 0 }));
-    define(p, 'seekable', () => ({ length: 0, start: () => 0, end: () => 0 }));
+    define(p, 'ended', function () { return state(this).ended; });
+    define(p, 'seeking', function () { return state(this).seeking; });
+    define(p, 'readyState', function () { return host ? state(this).ready : 4; });
+    define(p, 'networkState', function () { return host ? (state(this).phase === 'idle' ? 0 : 2) : 1; });
+    define(p, 'duration', function () { return state(this).duration; });
+    define(p, 'error', function () { return state(this).error; });
+    define(p, 'currentTime', function () { return state(this).time; }, function (v) {
+      const st = state(this);
+      st.time = +v || 0;
+      if (host && native.mediaCommand(this, 'seek', st.time)) { st.seeking = true; later(this, 'seeking'); }
+    });
+    const volume = (el) => { const st = state(el); native.mediaCommand(el, 'volume', st.volume, st.muted); later(el, 'volumechange'); };
+    define(p, 'volume', function () { return state(this).volume; }, function (v) { state(this).volume = Math.max(0, Math.min(1, +v)); volume(this); });
+    define(p, 'muted', function () { return state(this).muted; }, function (v) { state(this).muted = !!v; volume(this); });
+    define(p, 'playbackRate', function () { return state(this).rate; }, function (v) { state(this).rate = +v; later(this, 'ratechange'); });
+    define(p, 'defaultPlaybackRate', () => 1, () => {});
+    const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
+    define(p, 'buffered', function () { return ranges(host ? state(this).time : 0); });
+    define(p, 'played', function () { return ranges(host ? state(this).time : 0); });
+    define(p, 'seekable', function () { const d = state(this).duration; return ranges(isFinite(d) ? d : 0); });
     define(p, 'textTracks', () => listOf([]));
     define(p, 'audioTracks', () => listOf([]));
     define(p, 'videoTracks', () => listOf([]));
-    value(p, 'canPlayType', (t) => (/mpegurl|mp4|webm|mp2t|aac|mpeg|ogg/i.test(t) ? 'maybe' : ''));
-    value(p, 'load', function () { const s = this.currentSrc; if (s) native.media(s, 'media'); });
+    value(p, 'canPlayType', (t) => (/mpegurl|dash\+xml|mp4|webm|mp2t|aac|mpeg|ogg|matroska/i.test(t) ? 'maybe' : ''));
+    value(p, 'load', function () {
+      const s = this.currentSrc;
+      if (host) { const st = state(this); st.paused = true; st.ended = false; st.ready = 0; native.mediaCommand(this, 'load'); }
+      else if (s) native.media(s, 'media');
+    });
     value(p, 'play', function () {
       const st = state(this);
-      const s = this.currentSrc;
-      if (s) native.media(s, 'media');
-      if (st.paused) { st.paused = false; native.post(() => { dispatch(this, new Event('play')); dispatch(this, new Event('playing')); }); }
+      if (host) native.mediaCommand(this, 'play');
+      else { const s = this.currentSrc; if (s) native.media(s, 'media'); }
+      if (st.ended) { st.ended = false; if (host) native.mediaCommand(this, 'seek', 0); }
+      if (st.paused) {
+        st.paused = false;
+        later(this, 'play');
+        if (!host) later(this, 'playing');
+      }
       return Promise.resolve();
     });
-    value(p, 'pause', function () { const st = state(this); if (!st.paused) { st.paused = true; native.post(() => dispatch(this, new Event('pause'))); } });
+    value(p, 'pause', function () {
+      const st = state(this);
+      if (host) native.mediaCommand(this, 'pause');
+      if (!st.paused) { st.paused = true; later(this, 'pause'); }
+    });
     value(p, 'addTextTrack', () => ({ cues: [], addCue() {}, removeCue() {}, mode: 'hidden' }));
     value(p, 'fastSeek', function (t) { this.currentTime = t; });
+    // What the host reports (Browser::media_state), as the events a page listens for.
+    mediaReport = (el, s) => {
+      const st = state(el);
+      const fire = (t) => dispatch(el, new Event(t));
+      const prev = st.phase;
+      st.phase = s.phase;
+      if (s.phase === 'opening' && prev !== 'opening') { st.ready = 0; st.ended = false; st.error = null; fire('loadstart'); }
+      if (s.width !== st.w || s.height !== st.h) { st.w = s.width; st.h = s.height; if (st.ready >= 1) fire('resize'); }
+      if (!(s.duration === st.duration || (isNaN(s.duration) && isNaN(st.duration)))) { st.duration = s.duration; fire('durationchange'); }
+      if (st.ready < 1 && /^(ready|playing|paused|seeking)$/.test(s.phase)) {
+        st.ready = 1; fire('loadedmetadata');
+        st.ready = 4; fire('loadeddata'); fire('canplay'); fire('canplaythrough');
+      }
+      if (st.seeking && s.phase !== 'seeking') {
+        st.seeking = false; st.time = s.position; fire('seeked'); fire('timeupdate');
+      } else if (!st.seeking && s.position !== st.time && s.phase !== 'opening') {
+        st.time = s.position;
+        const now = native.now();
+        if (now - st.lastUpdate >= 250) { st.lastUpdate = now; fire('timeupdate'); }
+      }
+      if (s.phase === 'playing' && s.buffering && !st.waiting) { st.waiting = true; fire('waiting'); }
+      if (s.phase === 'playing' && !s.buffering && (prev !== 'playing' || st.waiting)) {
+        st.waiting = false;
+        if (st.paused) { st.paused = false; fire('play'); }
+        fire('playing');
+      }
+      if (s.phase === 'paused' && prev === 'playing' && !st.paused) { st.paused = true; fire('pause'); }
+      if (s.phase === 'ended' && !st.ended) {
+        if (el.loop) { native.mediaCommand(el, 'seek', 0); native.mediaCommand(el, 'play'); }
+        else { st.ended = true; if (!st.paused) { st.paused = true; fire('pause'); } fire('timeupdate'); fire('ended'); }
+      }
+      if (s.phase === 'error' && prev !== 'error') {
+        st.error = { code: 4, message: s.error, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+        fire('error');
+      }
+    };
   };
+  let mediaReport = () => {};
   const HTMLMediaElement = sub('HTMLMediaElement', HTMLElement);
   media(HTMLMediaElement.prototype);
   for (const [name, tag] of [['HTMLVideoElement', 'video'], ['HTMLAudioElement', 'audio']]) {
@@ -520,7 +624,8 @@
     byTag.set(tag, C.prototype);
     if (tag === 'video') {
       reflect(C.prototype, 'poster', 'poster', 'url'); reflect(C.prototype, 'width', 'width', 'int'); reflect(C.prototype, 'height', 'height', 'int');
-      define(C.prototype, 'videoWidth', () => 1280); define(C.prototype, 'videoHeight', () => 720);
+      define(C.prototype, 'videoWidth', function () { return native.mediaHost ? (this._media ? this._media.w : 0) : 1280; });
+      define(C.prototype, 'videoHeight', function () { return native.mediaHost ? (this._media ? this._media.h : 0) : 720; });
       value(C.prototype, 'getVideoPlaybackQuality', () => ({ droppedVideoFrames: 0, totalVideoFrames: 0 }));
       value(C.prototype, 'requestPictureInPicture', () => Promise.reject(new Error('not supported')));
     }
@@ -820,10 +925,17 @@
   W('clientInformation', navigator);
   W('screen', { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
     orientation: { type: 'landscape-primary', angle: 0, addEventListener() {}, lock: () => Promise.resolve() } });
-  for (const [k, v] of [['innerWidth', 1920], ['innerHeight', 1080], ['outerWidth', 1920], ['outerHeight', 1080], ['devicePixelRatio', 1],
-    ['scrollX', 0], ['scrollY', 0], ['pageXOffset', 0], ['pageYOffset', 0], ['screenX', 0], ['screenY', 0], ['screenLeft', 0], ['screenTop', 0]]) W(k, v);
+  const vw = native.viewportWidth, vh = native.viewportHeight;
+  for (const [k, v] of [['innerWidth', vw], ['innerHeight', vh], ['outerWidth', vw], ['outerHeight', vh], ['devicePixelRatio', 1920 / vw],
+    ['screenX', 0], ['screenY', 0], ['screenLeft', 0], ['screenTop', 0]]) W(k, v);
+  for (const k of ['scrollX', 'pageXOffset']) define(G, k, () => native.scrollPosition()[0]);
+  for (const k of ['scrollY', 'pageYOffset']) define(G, k, () => native.scrollPosition()[1]);
   W('visualViewport', { width: 1920, height: 1080, scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener() {}, removeEventListener() {} });
-  for (const m of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'moveTo', 'resizeTo', 'print', 'stop']) W(m, () => {});
+  const scrollArgs = (a, b) => (a && typeof a === 'object' ? [a.left, a.top] : [a, b]);
+  W('scrollTo', (a, b) => { const [x, y] = scrollArgs(a, b); const [cx, cy] = native.scrollPosition(); native.scrollTo(x === undefined ? cx : +x || 0, y === undefined ? cy : +y || 0); });
+  W('scroll', G.scrollTo);
+  W('scrollBy', (a, b) => { const [x, y] = scrollArgs(a, b); const [cx, cy] = native.scrollPosition(); native.scrollTo(cx + (+x || 0), cy + (+y || 0)); });
+  for (const m of ['focus', 'blur', 'moveTo', 'resizeTo', 'print', 'stop']) W(m, () => {});
   W('alert', (m) => native.log('info', `alert: ${toStr(m)}`));
   W('confirm', (m) => { native.log('info', `confirm: ${toStr(m)}`); return true; });
   W('prompt', (m, d) => { native.log('info', `prompt: ${toStr(m)}`); return d === undefined ? '' : String(d); });
@@ -1307,8 +1419,10 @@
     setLiveSeekableRange() {}
     clearLiveSeekableRange() {}
   }
-  W('MediaSource', MediaSource); W('WebKitMediaSource', MediaSource); W('SourceBuffer', SourceBuffer);
-  W('SourceBufferList', Array); W('TimeRanges', function TimeRanges() { illegal(); });
+  if (!native.mediaHost) {
+    W('MediaSource', MediaSource); W('WebKitMediaSource', MediaSource); W('SourceBuffer', SourceBuffer);
+    W('SourceBufferList', Array);
+  } W('TimeRanges', function TimeRanges() { illegal(); });
 
   // --- hooks for the C++ side ------------------------------------------------------------------
   const protoFor = (type, tag) => {
@@ -1329,6 +1443,16 @@
       value(G, 'document', doc);
     },
     proto: protoFor,
+    media: (el, s) => mediaReport(el, s),
+    // A pointer click at viewport (x, y) on el (Page::click).
+    click(el, x, y) {
+      const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, view: G };
+      dispatch(el, new MouseEvent('pointerdown', init));
+      dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }));
+      dispatch(el, new MouseEvent('pointerup', init));
+      dispatch(el, new MouseEvent('mouseup', init));
+      if (dispatch(el, new MouseEvent('click', init))) activate(el);
+    },
     fire(target, type) {
       dispatch(target, new Event(type, { bubbles: false, cancelable: false }));
     },

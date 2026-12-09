@@ -10,11 +10,18 @@ if (NOT CMAKE_BUILD_TYPE)
 endif ()
 
 option(LWV_BUILD_CLI "Build the lwv command-line tool" ON)
+option(LWV_BUILD_VIEWER "Build lwv-view, the page viewer on the webOS native app kit (GPL-3.0-or-later)" OFF)
+if (LWV_BUILD_VIEWER)
+    # The kit's rules (compiler flags, webOS link rules, packaging) and libraries, with its FFmpeg for media.
+    set(WNK_FFMPEG ON CACHE BOOL "" FORCE)
+    set(WNK_KIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kit" CACHE PATH "The webOS native app kit")
+    include("${WNK_KIT_DIR}/cmake/WnkApp.cmake")
+endif ()
 option(LWV_BUILD_TESTS "Build the tests" ON)
 
 # Third-party sources, pinned in deps.lock and fetched by tools/fetch-deps.sh.
 set(LWV_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
-foreach (dep quickjs lexbor curl)
+foreach (dep quickjs lexbor curl litehtml)
     if (NOT EXISTS "${LWV_THIRD_PARTY}/${dep}")
         message(FATAL_ERROR "third_party/${dep} is missing: run tools/fetch-deps.sh")
     endif ()
@@ -32,6 +39,14 @@ set(LEXBOR_BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(LEXBOR_INSTALL_HEADERS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LWV_THIRD_PARTY}/lexbor" lexbor EXCLUDE_FROM_ALL)
 
+# litehtml: layout and drawing for lightwebview_render.
+option(LWV_BUILD_RENDER "Build lightwebview_render (layout with litehtml)" ON)
+if (LWV_BUILD_RENDER)
+    set(LITEHTML_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(LITEHTML_ENABLE_LINT OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${LWV_THIRD_PARTY}/litehtml" litehtml EXCLUDE_FROM_ALL)
+endif ()
+
 # The prelude (src/prelude.js) is compiled in.
 set(LWV_PRELUDE_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/prelude.inc")
 add_custom_command(
@@ -48,10 +63,23 @@ target_include_directories(lightwebview
 target_link_libraries(lightwebview PUBLIC qjs lexbor_static ${CMAKE_DL_LIBS})
 target_compile_definitions(lightwebview PRIVATE LEXBOR_STATIC)
 target_compile_options(lightwebview PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+target_compile_features(lightwebview PUBLIC cxx_std_20)
+
+if (LWV_BUILD_RENDER)
+    add_library(lightwebview_render STATIC src/render/page.cpp)
+    target_include_directories(lightwebview_render PUBLIC include PRIVATE src)
+    target_link_libraries(lightwebview_render PUBLIC lightwebview PRIVATE litehtml)
+    target_compile_definitions(lightwebview_render PRIVATE LEXBOR_STATIC)
+    target_compile_options(lightwebview_render PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif ()
 
 if (LWV_BUILD_CLI)
     add_executable(lwv tools/lwv.cpp)
     target_link_libraries(lwv PRIVATE lightwebview)
+endif ()
+
+if (LWV_BUILD_VIEWER)
+    add_subdirectory(viewer)
 endif ()
 
 if (LWV_BUILD_TESTS AND LWV_BUILD_CLI)
@@ -59,5 +87,9 @@ if (LWV_BUILD_TESTS AND LWV_BUILD_CLI)
     find_package(Python3 COMPONENTS Interpreter)
     if (Python3_FOUND)
         add_test(NAME fixtures COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_fixtures.py $<TARGET_FILE:lwv>)
+        if (LWV_BUILD_VIEWER)
+            add_test(NAME viewer COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_viewer.py $<TARGET_FILE:lwv-view>)
+            set_tests_properties(viewer PROPERTIES SKIP_RETURN_CODE 77)
+        endif ()
     endif ()
 endif ()

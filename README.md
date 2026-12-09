@@ -17,15 +17,49 @@ cannot embed the system browser, and for any Linux device.
   its own global object), `document.write`, module scripts, and media elements
   and `MediaSource` that accept a stream without playing it.
 
-Nothing is drawn: layout queries return a fixed plausible box, and media never
-plays. The engine records every request, and the embedding app can block one
+Headless, the engine records every request, and the embedding app can block one
 or stop the page when a URL it wants appears.
+
+## Drawing pages and playing media
+
+* **Layout:** [litehtml](https://github.com/litehtml/litehtml), built from the
+  lexbor DOM whenever scripts change it (`lightwebview_render`,
+  `include/lightwebview_render.hpp`). The output is a display list (fills,
+  borders, text, images, video boxes) that any renderer can draw; fonts and
+  image decoding are supplied by the app.
+* **lwv-view** (`viewer/`): a page viewer on the
+  [webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit).
+  The engine runs on its own thread; the kit's UI thread draws the latest
+  display list. Pointer clicks and the wheel go to the page; the remote's arrows
+  scroll, Back goes back, Play/Pause toggles the page's first media element.
+* **`<video>` and `<audio>`** play through the kit's media pipeline: progressive
+  files with its FFmpeg demuxer, HLS and DASH with its adaptive source. The page
+  sees the usual events (`loadedmetadata`, `playing`, `timeupdate`, `pause`,
+  `ended`, ...) and `currentTime`, `duration`, `videoWidth`. On the TV the
+  picture is the hardware video plane under a hole in the UI. On a PC, video
+  is decoded in software by `liblwv-softdec.so` (its own static FFmpeg 9.0 with
+  only the H.264, HEVC and VP9 decoders and swscale, every FFmpeg symbol hidden)
+  and audio plays through SDL.
+* Players that need `MediaSource` (hls.js, dash.js, Shaka) get none when a
+  media host is present, so they fall back to giving the element the stream
+  URL, which the kit plays natively.
+
+Not yet: text input and keyboard focus, `position: fixed` (scrolls with the
+page), native media controls (`controls` draws an empty bar), italic and
+monospace fonts, per-element volume on the TV. Each script change re-lays out
+the whole page (at most every 30 ms).
 
 ## Build
 
     tools/fetch-deps.sh
     cmake -S . -B build && cmake --build build -j
     python3 tests/run_fixtures.py build/lwv
+
+The viewer (host build; needs SDL2 and ffmpeg for the test media):
+
+    cmake -S . -B build-view -DLWV_BUILD_VIEWER=ON && cmake --build build-view -j
+    build-view/viewer/lwv-view '{"url":"https://example.com/"}'
+    (cd build-view && ctest)       # headless fixtures and tests/run_viewer.py
 
 ## Use
 
@@ -42,10 +76,15 @@ From C++, see `include/lightwebview.hpp`:
 
 ## Status
 
-First prototype, host only. Tested with the pages in `tests/fixtures` and with
-hls.js loading a public test stream. Not yet built for webOS.
+Prototype. Tested on a PC: the headless fixtures in `tests/fixtures`, and in
+`tests/render` a page drawn with styles, images and a gradient, an MP4 with
+sound, an HLS stream, an MP3, a button that pauses the video, and a link.
+Not yet built for webOS.
 
 ## Licences
 
-QuickJS-ng: MIT. lexbor: Apache-2.0. libcurl (headers; the library is the
-system's): curl licence.
+The engine and layout libraries (`src/`, `include/`): MIT. QuickJS-ng: MIT.
+lexbor: Apache-2.0. litehtml: BSD-3-Clause. libcurl (headers; the library is the
+system's): curl licence. `viewer/` links the native app kit and is
+GPL-3.0-or-later; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
+as built.

@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><title>Lightwebview render test</title>
+<link rel="stylesheet" href="page.css">
+<style>
+  .card { background: #fff; border-radius: 12px; padding: 16px 20px; margin: 12px 0; border: 1px solid #ddd; }
+  .row { display: flex; gap: 16px; align-items: center; }
+  .grad { height: 40px; background: linear-gradient(to right, #ff6b6b, #4ecdc4); border-radius: 8px; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #999; padding: 4px 10px; }
+  #status { color: #555; }
+</style></head>
+<body>
+  <h1>Lightwebview <small>render test</small></h1>
+  <div class="card row">
+    <img src="logo.png" width="64" height="64" alt="logo">
+    <div><b>Bold</b>, <i>italic</i>, <u>underlined</u>, <a href="other.html">a link</a> and <code>code</code>.
+      <ul><li>one</li><li>two</li></ul></div>
+  </div>
+  <div class="card grad"></div>
+  <div class="card row">
+    <video id="v" src="clip.mp4" width="480" height="270" autoplay></video>
+    <div>
+      <table><tr><th>event</th><th>at</th></tr><tbody id="log"></tbody></table>
+      <p id="status">script has not run</p>
+      <button id="toggle">Pause</button>
+    </div>
+  </div>
+<script>
+  var v = document.getElementById('v'), log = document.getElementById('log');
+  document.getElementById('status').textContent = 'script ran; layout width ' + document.body.getBoundingClientRect().width;
+  ['loadedmetadata', 'playing', 'pause', 'ended', 'error'].forEach(function (t) {
+    v.addEventListener(t, function () {
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + t + '</td><td>' + v.currentTime.toFixed(2) + '</td>';
+      log.appendChild(tr);
+      console.log('video ' + t + ' at ' + v.currentTime.toFixed(2) + ' size ' + v.videoWidth + 'x' + v.videoHeight + ' duration ' + v.duration);
+    });
+  });
+  v.addEventListener('timeupdate', function () { document.getElementById('status').textContent = 'time ' + v.currentTime.toFixed(1) + ' / ' + v.duration.toFixed(1); });
+  document.getElementById('toggle').addEventListener('click', function () {
+    if (v.paused) { v.play(); this.textContent = 'Pause'; } else { v.pause(); this.textContent = 'Play'; }
+    console.log('button clicked; paused=' + v.paused);
+  });
+</script>
+</body></html>

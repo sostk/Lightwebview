@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Drives lwv-view offscreen over the pages in tests/render and checks what the pages log.
+
+    run_viewer.py path/to/lwv-view [--shots DIR]
+
+Needs ffmpeg (with libx264 and libmp3lame) to make the test media the first time.
+"""
+import functools
+import http.server
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render")
+
+
+def make_media():
+    def ff(*args):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *args], check=True, cwd=HERE)
+    if not os.path.exists(os.path.join(HERE, "clip.mp4")):
+        ff("-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+           "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "clip.mp4")
+    if not os.path.exists(os.path.join(HERE, "hls", "index.m3u8")):
+        os.makedirs(os.path.join(HERE, "hls"), exist_ok=True)
+        ff("-i", "clip.mp4", "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod", "hls/index.m3u8")
+    if not os.path.exists(os.path.join(HERE, "tone.mp3")):
+        ff("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame", "tone.mp3")
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+# (page, kit input script, log lines that must appear in order). Script coordinates are the kit's
+# 1920x1080 logical space: CSS px x 1.5 at the default 1280 px viewport.
+CASES = [
+    ("page.html", "wait@3000,move@873:795,click@873:795,wait@1500,wait@10",
+     [r"video loadedmetadata at 0\.00 size 1280x720 duration 8",
+      r"video playing",
+      r"button clicked; paused=true",
+      r"video pause at [1-3]\."]),
+    ("media2.html", "wait@4000,wait@10",
+     [r"(a|h) playing", r"at 2s: a 1\.\d+, h 1\.\d+", r"a ended at 3\.00"]),
+    ("page.html", "wait@2000,move@488:167,click@488:167,wait@1500,wait@10",
+     [r"other page loaded"]),
+]
+
+
+def main():
+    viewer = os.path.abspath(sys.argv[1])
+    shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
+    if shutil.which("ffmpeg") is None:
+        print("SKIP: ffmpeg not found")
+        return 77
+    make_media()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=HERE))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d/" % server.server_address[1]
+    failed = 0
+    for i, (page, keys, expect) in enumerate(CASES):
+        env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=keys)
+        if shots:
+            env["WNK_SHOT"] = os.path.join(shots, "case%d.bmp" % i)
+        r = subprocess.run([viewer, '{"url":"%s%s"}' % (base, page)], env=env, cwd=os.path.dirname(viewer),
+                           capture_output=True, text=True, timeout=60)
+        log = r.stdout + r.stderr
+        pos, missing = 0, None
+        for pat in expect:
+            m = re.compile(pat).search(log, pos)
+            if m is None:
+                missing = pat
+                break
+            pos = m.end()
+        ok = r.returncode == 0 and missing is None
+        failed += not ok
+        print("%s %d %s%s" % ("PASS" if ok else "FAIL", i, page, "" if ok else " (exit %d, missing %r)" % (r.returncode, missing)))
+        if not ok:
+            print("\n".join(l for l in log.splitlines() if "console" in l or "media" in l)[-3000:])
+    server.shutdown()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

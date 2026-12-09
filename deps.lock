@@ -1,4 +1,6 @@
 # name  url  commit (tag)
 quickjs https://github.com/quickjs-ng/quickjs.git d7215b0ad3fc2c562e8317fd9bca058fd4863804 v0.18.0
 lexbor https://github.com/lexbor/lexbor.git 2ae88a1c6b5261830eff73ee12bb3cdf805f3cfe v3.0.0
+litehtml https://github.com/litehtml/litehtml.git 2a106e4e7fb9472e30296693e26c496924a5ba0f master-2026-12-09
 curl https://github.com/curl/curl.git curl-8_11_1 curl-8_11_1
+kit https://github.com/Native-Webos/webos-native-app-kit.git ff3011e1336622ad2593d1f3796c561cb519c54f main-2026-12-09
