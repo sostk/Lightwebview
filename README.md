@@ -135,6 +135,14 @@ Archive and PeerTube embeds load and play through the TV's hardware decoder
 and a third of one core (Internet Archive), 100 MB and half a core (PeerTube);
 an idle page about 48 MB and 2%.
 
+YouTube's watch page (commit 914c94b, same TV): MediaSource plays VP9 480p on
+the hardware decoder (Opus decoded to PCM) with YouTube's own player and
+quality changes. The page is the problem: each rebuild of its styles takes 3
+to 6 s on the TV, which holds up its scripts, so playback buffered once, 4 s
+in, and the page's clock and the text below the player lag behind. Time to
+first picture about 25 s; while playing about 1.1 cores (mostly rebuilds) and
+270 to 330 MB.
+
 ## Licences
 
 The engine and layout libraries (`src/`, `include/`): MIT. QuickJS-ng: MIT.
