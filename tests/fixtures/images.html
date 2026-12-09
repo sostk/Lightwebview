@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><title>images</title></head><body>
+<!-- <img> load events and natural sizes: parsed, new Image(), setAttribute, a data: URL, a 404, decode(). -->
+<img id="parsed" src="/render/logo.png">
+<script>
+var failed = [], pending = 5;
+function done() {
+  if (--pending > 0) return;
+  fetch(failed.length ? '/stream/images-fail.m3u8?failed=' + failed.join(',') : '/stream/images-pass.m3u8').catch(function () {});
+}
+function expect(name, img, ok, w, h) {
+  img.addEventListener(ok ? 'error' : 'load', function () { failed.push(name + '-wrong-event'); done(); });
+  img.addEventListener(ok ? 'load' : 'error', function () {
+    if (!img.complete) failed.push(name + '-complete');
+    if (img.naturalWidth !== w || img.naturalHeight !== h) failed.push(name + '-size-' + img.naturalWidth + 'x' + img.naturalHeight);
+    done();
+  });
+}
+var parsed = document.getElementById('parsed');
+if (parsed.complete) failed.push('parsed-complete-early');
+expect('parsed', parsed, true, 64, 64);
+var made = new Image();
+expect('new', made, true, 64, 64);
+made.src = '/render/logo.png?again';
+var set = document.createElement('img');
+expect('set', set, true, 40, 20);
+set.setAttribute('src', '/render/star.svg');
+var data = new Image();
+expect('data', data, true, 30, 10);
+data.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 10"/%3E';
+var missing = new Image();
+expect('missing', missing, false, 0, 0);
+missing.src = '/render/no-such-image.png';
+if (new Image().complete !== true) failed.push('empty-complete');
+</script></body></html>

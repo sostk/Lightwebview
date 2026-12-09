@@ -212,7 +212,22 @@ class Engine {
             auto prof_at = std::chrono::steady_clock::now();
             double script_ms = 0, update_ms = 0;
             render::Page::Stats seen;
+            // LWV_EVAL="MS:script": runs script MS ms after opening and logs its value (debugging pages).
+            std::string eval_script;
+            auto eval_at = std::chrono::steady_clock::time_point::max();
+            if (const char *e = std::getenv("LWV_EVAL")) {
+                const std::string v = e;
+                const size_t colon = v.find(':');
+                if (colon != std::string::npos) {
+                    eval_script = v.substr(colon + 1);
+                    eval_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::atoi(v.substr(0, colon).c_str()));
+                }
+            }
             while (!quit_) {
+                if (std::chrono::steady_clock::now() >= eval_at) {
+                    eval_at = std::chrono::steady_clock::time_point::max();
+                    WNK_LOGI(kCat, "eval: %.4000s", browser_->evaluate(eval_script).c_str());
+                }
                 const auto t0 = std::chrono::steady_clock::now();
                 browser_->run_for(8);
                 const auto now = std::chrono::steady_clock::now();

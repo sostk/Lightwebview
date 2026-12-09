@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // lwv: load a page headless and print what it requested.
 //   lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA] [--header 'Name: value']...
-//       [--console] [--errors] [--html] [--eval JS] [--json]
+//       [--console] [--errors] [--html] [--eval JS] [--json] [--images]
 // With --sniff, prints the first request whose URL matches (every match with --all) and exits 0 when
 // there was one, 1 when not. Without it, prints every request.
 #include <cstdio>
@@ -38,7 +38,7 @@ std::string json_str(const std::string &s) {
 int usage() {
     std::fprintf(stderr,
                  "usage: lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA]\n"
-                 "           [--header 'Name: value']... [--console] [--errors] [--html] [--eval JS] [--json]\n");
+                 "           [--header 'Name: value']... [--console] [--errors] [--html] [--eval JS] [--json] [--images]\n");
     return 2;
 }
 
@@ -49,6 +49,7 @@ int main(int argc, char **argv) {
     std::string url, sniff, eval;
     bool all = false, console = false, errors = false, html = false, json = false;
     lwv::Options opt;
+    opt.load_images = false;  // images are reported, not downloaded, unless --images
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -60,6 +61,7 @@ int main(int argc, char **argv) {
         };
         if (a == "--sniff") sniff = next();
         else if (a == "--all") all = true;
+        else if (a == "--images") opt.load_images = true;
         else if (a == "--timeout") opt.timeout_ms = std::stoi(next());
         else if (a == "--block") opt.block_regex = next();
         else if (a == "--ua") opt.user_agent = next();

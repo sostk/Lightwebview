@@ -22,6 +22,8 @@
 #include "lightwebview.hpp"
 #include "net.hpp"
 
+#include <vector>
+
 struct lxb_css_parser;
 struct lxb_selectors;
 
@@ -144,6 +146,21 @@ struct Browser::Impl {
     HttpResponse fetch(Frame *frame, RequestKind kind, HttpRequest request);
     void record_media(Frame *frame, lxb_dom_node_t *node, const std::string &url, RequestKind kind);
 
+    // Image bytes, downloaded once for both <img> load events and drawing, and kept (most recent first, up
+    // to kImageCacheBytes) for later users. done runs as a task of frame; bytes are null if the load failed.
+    using ImageDone = std::function<void(std::shared_ptr<const std::string>)>;
+    void image_bytes(Frame *frame, const std::string &url, ImageDone done);
+    struct ImageLoad {
+        Frame *frame = nullptr;
+        uint64_t generation = 0;
+        bool done = false;
+        std::shared_ptr<const std::string> bytes;
+        std::vector<ImageDone> waiters;
+    };
+    std::map<std::string, ImageLoad> image_loads;
+    std::deque<std::string> image_order;  // loaded, oldest first
+    size_t image_cache_bytes = 0;
+
     // Frames.
     Frame *new_frame(Frame *parent, lxb_dom_node_t *element);
     void load_frame(Frame *frame, const std::string &url, const std::string *srcdoc,
@@ -162,6 +179,7 @@ struct Browser::Impl {
     void run_jobs();
     void report_exception(Frame *frame, const char *prefix = "");
     void fire(Frame *frame, JSValue target, const char *type);
+    void call_hook(Frame *frame, const char *name, JSValue arg);  // the prelude's hooks.<name>(arg)
     JSValue wrap(Frame *frame, lxb_dom_node_t *node);
     void post(Frame *frame, std::function<void()> fn);
 
@@ -185,6 +203,10 @@ std::string tag_name(lxb_dom_node_t *node);  // lowercase local name, empty for 
 std::string attr(lxb_dom_node_t *node, const char *name);
 bool has_attr(lxb_dom_node_t *node, const char *name);
 std::string text_content(lxb_dom_node_t *node);
+// The payload of a data: URL (base64 or percent-encoded); empty if url is not one.
+std::string data_url_bytes(const std::string &url);
+// Width and height of an image from its first bytes (PNG, GIF, JPEG, WebP, BMP, AVIF, SVG); false if unknown.
+bool image_dimensions(const std::string &bytes, int *width, int *height);
 std::string serialize(lxb_dom_node_t *node, bool outer);
 void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node);
 

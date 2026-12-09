@@ -463,9 +463,16 @@
     reflect(p, 'src', 'src', 'url'); reflect(p, 'alt'); reflect(p, 'srcset'); reflect(p, 'sizes'); reflect(p, 'crossOrigin', 'crossorigin');
     reflect(p, 'loading'); reflect(p, 'decoding'); reflect(p, 'referrerPolicy', 'referrerpolicy');
     reflect(p, 'width', 'width', 'int'); reflect(p, 'height', 'height', 'int');
-    define(p, 'complete', () => true); define(p, 'naturalWidth', () => 1); define(p, 'naturalHeight', () => 1);
-    define(p, 'currentSrc', function () { return this.src; });
-    value(p, 'decode', () => Promise.resolve());
+    // Load state (imageInfo, below): complete, the natural size, the URL loaded; decode() waits for it.
+    define(p, 'complete', function () { return imageState(this).complete; });
+    define(p, 'naturalWidth', function () { return imageState(this).w; });
+    define(p, 'naturalHeight', function () { return imageState(this).h; });
+    define(p, 'currentSrc', function () { return imageState(this).url; });
+    value(p, 'decode', function () {
+      const st = imageState(this);
+      if (st.complete) return st.ok ? Promise.resolve() : Promise.reject(new DOMException('The image could not be decoded.', 'EncodingError'));
+      return new Promise((resolve, reject) => st.waiters.push((ok) => (ok ? resolve() : reject(new DOMException('The image could not be decoded.', 'EncodingError')))));
+    });
   });
   html('HTMLIFrameElement', ['iframe'], (p) => {
     reflect(p, 'src', 'src', 'url'); reflect(p, 'srcdoc'); reflect(p, 'name'); reflect(p, 'allow'); reflect(p, 'sandbox');
@@ -2359,6 +2366,57 @@
   });
   W('ElementInternals', function ElementInternals() { illegal(); });
 
+  // --- <img> loading: an image loads when it gets a src (or srcset), in the document or not (new Image()),
+  // then fires load (with its natural size) or error, as in a browser. The engine downloads it once, for this
+  // and for drawing.
+  const images = new WeakMap();
+  function imageInfo(el) {
+    let st = images.get(el);
+    if (!st) { st = { started: false, url: '', complete: true, ok: false, w: 0, h: 0, waiters: [] }; images.set(el, st); }
+    return st;
+  }
+  // The state as scripts see it: an image with a source whose load the engine has not started yet (still
+  // being parsed, or never inserted) starts it now.
+  function imageState(el) {
+    const st = imageInfo(el);
+    if (!st.started && imageSource(el)) updateImage(el);
+    return st;
+  }
+  // The URL drawn: src, else the first srcset candidate (as the layout does).
+  const imageSource = (el) => {
+    const src = el.getAttribute('src');
+    if (src !== null && src.trim() !== '') return src.trim();
+    const set = el.getAttribute('srcset');
+    if (set === null || set.trim() === '') return '';
+    return set.trim().split(/\s+/)[0].replace(/,$/, '');
+  };
+  const updateImage = (el) => {
+    const st = imageInfo(el);
+    st.started = true;
+    const raw = imageSource(el);
+    const url = raw ? native.resolve(raw) || '' : '';
+    if (url === st.url && (url !== '' || st.complete)) return;
+    st.url = url; st.w = 0; st.h = 0;
+    const settle = (ok) => {
+      st.complete = true; st.ok = ok;
+      const waiters = st.waiters; st.waiters = [];
+      for (const w of waiters) w(ok);
+      dispatch(el, new Event(ok ? 'load' : 'error'));
+    };
+    if (!url) {
+      st.complete = true; st.ok = false;
+      // A src that is set but empty fires error; no src at all fires nothing.
+      if (el.hasAttribute('src') || el.hasAttribute('srcset')) G.setTimeout(() => { if (st.url === '') settle(false); }, 0);
+      return;
+    }
+    st.complete = false; st.ok = false;
+    native.loadImage(url, (ok, w, h) => {
+      if (st.url !== url) return;  // the source changed meanwhile
+      st.w = w; st.h = h;
+      settle(ok);
+    });
+  };
+
   // --- Members on the interfaces the DOM standard puts them on. The engine defines most on Node;
   // polyfills (ShadyDOM, zone.js) read built-in methods from Element.prototype, Document.prototype and so
   // on, and find nothing there otherwise.
@@ -2399,6 +2457,16 @@
     value(P(Node), 'isDefaultNamespace', function (ns) { return (ns || null) === this.lookupNamespaceURI(null); });
   }
 
+  {
+    const EP = Element.prototype;
+    const set = EP.setAttribute, remove = EP.removeAttribute;
+    const watch = (el, name) => {
+      if (el instanceof HTMLImageElement && /^(src|srcset)$/i.test(String(name))) updateImage(el);
+    };
+    value(EP, 'setAttribute', function (name, v) { const r = set.call(this, name, v); watch(this, name); return r; });
+    value(EP, 'removeAttribute', function (name) { const r = remove.call(this, name); watch(this, name); return r; });
+  }
+
   // --- hooks for the C++ side ------------------------------------------------------------------
   const protoFor = (type, tag) => {
     switch (type) {
@@ -2419,6 +2487,7 @@
     },
     proto: protoFor,
     media: (el, s) => mediaReport(el, s),
+    image: (el) => updateImage(el),  // an <img> with a source was inserted (parsed, innerHTML)
     // A pointer click at viewport (x, y) on el (Page::click).
     click(el, x, y) {
       const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, view: G };

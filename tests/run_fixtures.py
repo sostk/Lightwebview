@@ -27,7 +27,10 @@ CASES = {
     "webcomponents.html": (["/stream/wc-pass.m3u8"], ["wc-fail"]),
     "range.html": (["/stream/range-pass.m3u8"], ["range-fail"]),
     "events.html": (["/stream/events-pass.m3u8"], ["events-fail"]),
+    "images.html": (["/stream/images-pass.m3u8", "/render/logo.png"], ["images-fail"]),
 }
+# Extra lwv arguments per page.
+ARGS = {"images.html": ["--images"]}
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -38,7 +41,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 def main():
     lwv = sys.argv[1]
     only = sys.argv[2:]
-    handler = functools.partial(Quiet, directory=HERE)  # serves tests/, so /fixtures/...
+    handler = functools.partial(Quiet, directory=HERE)  # serves tests/, so /fixtures/... and /render/...
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}/fixtures/"
@@ -46,7 +49,7 @@ def main():
     for page, (want, forbid) in CASES.items():
         if only and page not in only:
             continue
-        out = subprocess.run([lwv, base + page, "--json", "--timeout", "8000"], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([lwv, base + page, "--json", "--timeout", "8000", *ARGS.get(page, [])], capture_output=True, text=True, timeout=60)
         try:
             result = json.loads(out.stdout)
         except json.JSONDecodeError:

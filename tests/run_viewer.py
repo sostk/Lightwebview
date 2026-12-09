@@ -50,6 +50,8 @@ CASES = [
      [r"other page loaded"]),
     # Six players opening their audio on six threads at once (crashed before SDL audio set-up was serialized).
     ("many.html", "wait@2500,wait@10", [r"all 6 playing"]),
+    # Thumbnails as YouTube lays them out: hidden until load adds a class, absolute, object-fit, padding boxes.
+    ("thumbs.html", "wait@2200,wait@10", [r"thumb loaded 64x64"]),
     # SVG: inline (CSS currentColor fill, own colours), a file, a data: URL; images keep their CSS size.
     ("svg.html", "wait@2200,wait@10", [r"svg sizes: icon 48x48, inline 96x48, file 40x20, data 30x30"]),
     # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.

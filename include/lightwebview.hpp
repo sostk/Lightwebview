@@ -70,6 +70,9 @@ struct Options {
     // the element their HLS or DASH URL (which the host plays).
     std::shared_ptr<MediaHost> media;
     int viewport_width = 1280, viewport_height = 720;  // CSS pixels: innerWidth, layout width
+    // <img> elements download their image, report its size and fire load or error, as in a browser. Off:
+    // their requests are still reported (on_request) but not made, and they fire load at once, sizeless.
+    bool load_images = true;
 };
 
 struct LoadResult {

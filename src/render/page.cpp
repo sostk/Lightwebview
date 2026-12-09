@@ -927,47 +927,11 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
     };
     images[index].loading = true;
     if (key.rfind("data:", 0) == 0) {
-        const size_t comma = key.find(',');
-        if (comma == std::string::npos) return index + 1;
-        const bool base64 = key.substr(0, comma).find(";base64") != std::string::npos;
-        std::string payload = key.substr(comma + 1);
-        b.work([this, payload, base64, decoded] {
-            std::string bytes;
-            if (base64) {
-                static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-                int val = 0, bits = -8;
-                for (char ch : payload) {
-                    const size_t p = chars.find(ch);
-                    if (p == std::string::npos) continue;
-                    val = (val << 6) + static_cast<int>(p);
-                    bits += 6;
-                    if (bits >= 0) {
-                        bytes.push_back(static_cast<char>((val >> bits) & 0xFF));
-                        bits -= 8;
-                    }
-                }
-            } else {
-                for (size_t i = 0; i < payload.size(); i++) {  // percent-encoded (inline SVG, mostly)
-                    if (payload[i] == '%' && i + 2 < payload.size() && std::isxdigit(static_cast<unsigned char>(payload[i + 1])) &&
-                        std::isxdigit(static_cast<unsigned char>(payload[i + 2]))) {
-                        bytes.push_back(static_cast<char>(std::stoi(payload.substr(i + 1, 2), nullptr, 16)));
-                        i += 2;
-                    } else {
-                        bytes.push_back(payload[i]);
-                    }
-                }
-            }
-            decoded(decode(bytes));
-        });
+        b.work([this, key, decoded] { decoded(decode(data_url_bytes(key))); });
         return index + 1;
     }
-    HttpRequest req;
-    req.url = key;
-    req.headers.emplace_back("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
-    if (f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
-    b.fetch_async(f, RequestKind::Image, req, [this, decoded](HttpResponse &r) {
-        if (r.status < 200 || r.status >= 300) return;
-        auto body = std::make_shared<std::string>(std::move(r.body));
+    b.image_bytes(f, key, [this, live, decoded](std::shared_ptr<const std::string> body) {
+        if (!body || live.expired()) return;
         b.work([this, body, decoded] { decoded(decode(*body)); });
     });
     return index + 1;

@@ -108,7 +108,7 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE
 };
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
@@ -216,6 +216,36 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 });
             } else {
                 b->fetch_async(f, kind, req, deliver);
+            }
+            return JS_UNDEFINED;
+        }
+        case N_LOAD_IMAGE: {  // (url, callback(ok, width, height)): an <img> loads its image
+            if (argc < 2 || !JS_IsFunction(ctx, argv[1])) return JS_ThrowTypeError(ctx, "loadImage: no callback");
+            const std::string url = f->resolve(arg(0));
+            auto cb = std::make_shared<Held>(ctx, argv[1]);
+            auto deliver = [b, f, cb](bool ok, int w, int h) {
+                JSValue args[3] = {JS_NewBool(f->ctx, ok), JS_NewInt32(f->ctx, w), JS_NewInt32(f->ctx, h)};
+                JSValue ret = JS_Call(f->ctx, cb->v, JS_UNDEFINED, 3, args);
+                if (JS_IsException(ret)) b->report_exception(f);
+                JS_FreeValue(f->ctx, ret);
+                b->run_jobs();
+            };
+            if (url.rfind("data:", 0) == 0) {
+                const std::string bytes = data_url_bytes(url);
+                int w = 0, h = 0;
+                const bool known = image_dimensions(bytes, &w, &h);
+                b->post(f, [deliver, ok = !bytes.empty(), known, w, h] { deliver(ok, known ? w : 0, known ? h : 0); });
+            } else if (url.rfind("http", 0) != 0) {
+                b->post(f, [deliver] { deliver(false, 0, 0); });  // blob: and others: not loaded
+            } else if (!b->opt.load_images) {
+                const bool allowed = b->allow(f, RequestKind::Image, "GET", url);  // reported, not made
+                b->post(f, [deliver, allowed] { deliver(allowed, 0, 0); });
+            } else {
+                b->image_bytes(f, url, [deliver](std::shared_ptr<const std::string> bytes) {
+                    int w = 0, h = 0;
+                    const bool known = bytes && image_dimensions(*bytes, &w, &h);
+                    deliver(bytes != nullptr, known ? w : 0, known ? h : 0);
+                });
             }
             return JS_UNDEFINED;
         }
@@ -493,6 +523,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("activeUrl", 0, native, N_ACTIVE_URL),
     JS_CFUNC_MAGIC_DEF("activeWindow", 0, native, N_ACTIVE_WINDOW),
     JS_CFUNC_MAGIC_DEF("mediaCommand", 4, native, N_MEDIA_COMMAND),
+    JS_CFUNC_MAGIC_DEF("loadImage", 2, native, N_LOAD_IMAGE),
     JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
@@ -599,8 +630,12 @@ Browser::Impl::~Impl() {
     quitting = true;
     jobs_cv.notify_all();
     for (auto &w : workers) w.join();
+    // Requests never started (and answers never run) hold scripts' callbacks: free them while the runtime is
+    // still there.
+    jobs.clear();
     inbox.clear();
     tasks.clear();
+    image_loads.clear();  // their callbacks hold script values: freed before the runtime
     for (auto &f : frames) teardown(f.get());
     timers.clear();
     JS_RunGC(rt);
@@ -677,6 +712,12 @@ void Browser::Impl::teardown(Frame *f) {
         child->parent = nullptr;
     }
     f->children.clear();
+    // Images still loading for this page hold its scripts' callbacks: drop them (a load that finishes later
+    // finds nothing to answer).
+    for (auto it = image_loads.begin(); it != image_loads.end();) {
+        if (!it->second.done && it->second.frame == f) it = image_loads.erase(it);
+        else ++it;
+    }
     for (auto it = timers.begin(); it != timers.end();) {
         if (it->second.frame == f) {
             JS_FreeValue(f->ctx, it->second.fn);
@@ -876,6 +917,17 @@ JSValue Browser::Impl::wrap(Frame *f, lxb_dom_node_t *node) {
     return obj;
 }
 
+void Browser::Impl::call_hook(Frame *f, const char *name, JSValue arg) {
+    if (f->ctx == nullptr || JS_IsUndefined(f->hooks)) return;
+    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, name);
+    JSValue a = JS_DupValue(f->ctx, arg);
+    JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 1, &a);
+    if (JS_IsException(r)) report_exception(f);
+    JS_FreeValue(f->ctx, r);
+    JS_FreeValue(f->ctx, a);
+    JS_FreeValue(f->ctx, fn);
+}
+
 void Browser::Impl::fire(Frame *f, JSValue target, const char *type) {
     if (f->ctx == nullptr || JS_IsUndefined(f->hooks)) return;
     JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "fire");
@@ -1020,6 +1072,12 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
                    (tag_name(n->parent) == "video" || tag_name(n->parent) == "audio") && !has_attr(n->parent, "src")) {
             auto it = f->media_ids.find(n->parent);
             if (it == f->media_ids.end() || media[it->second].state.phase == MediaState::Phase::Idle) media_load(f, n->parent, false);
+        } else if (tag == "img") {
+            if (has_attr(n, "src") || has_attr(n, "srcset")) {
+                JSValue el = wrap(f, n);
+                call_hook(f, "image", el);  // the prelude loads it (and fires load or error)
+                JS_FreeValue(f->ctx, el);
+            }
         } else if (has_attr(n, "src")) {
             const RequestKind k = media_kind(tag);
             if (k != RequestKind::Other) record_media(f, n, f->resolve(attr(n, "src")), k);
@@ -1077,6 +1135,7 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
         media_load(f, n, false);
         return;
     }
+    if (tag == "img") return;  // the prelude's setAttribute loads images
     if (name == "src" || (tag == "object" && name == "data")) {
         const RequestKind k = media_kind(tag);
         if (k != RequestKind::Other) record_media(f, n, f->resolve(attr(n, name.c_str())), k);

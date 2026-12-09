@@ -40,6 +40,12 @@ or stop the page when a URL it wants appears.
   is decoded in software by `liblwv-softdec.so` (its own static FFmpeg 9.0 with
   only the H.264, HEVC and VP9 decoders and swscale, every FFmpeg symbol hidden)
   and audio plays through SDL.
+* **Images:** `<img>` elements (parsed, inserted, `new Image()`) download
+  their image once, shared with drawing, and fire `load` or `error` with
+  `naturalWidth`/`naturalHeight`, `complete` and `decode()`; sites that show a
+  thumbnail only after its load event (YouTube) draw it. Downloads stay in a
+  48 MB cache. `Options::load_images = false` reports image requests without
+  making them (the `lwv` tool's default; `--images` turns loading on).
 * **SVG:** inline `<svg>` elements, SVG files in `<img>` and CSS backgrounds,
   and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
   transforms; `currentColor` and the CSS `fill` apply). No `<use>`, `<text>`,
