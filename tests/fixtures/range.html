@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Range, Selection, text editing</title></head><body>
+<div id=a>one <b id=b>two</b> three<i>four</i></div><p id=p>x</p><script>
+// DOM standard ranges: boundary points, contents (clone, extract), insertNode, surroundContents,
+// toString, comparisons; Selection; CharacterData edits, normalize, compareDocumentPosition.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
+const a=document.getElementById('a'), b=document.getElementById('b');
+let r=document.createRange(); r.selectNodeContents(a); ok('toString all', r.toString(), 'one two threefour');
+r.setStart(a.firstChild,2); r.setEnd(b.firstChild,2); ok('partial', r.toString(), 'e tw');
+const f=r.cloneContents(); ok('clone frag', [...f.childNodes].map(n=>n.nodeName+':'+n.textContent), ['#text:e ','B:tw']);
+ok('common', r.commonAncestorContainer===a, true);
+ok('cmp', r.comparePoint(a,0), -1); ok('inrange', r.isPointInRange(b,0), true); ok('intersects', r.intersectsNode(b), true);
+const r2=r.cloneRange(); r2.collapse(true); ok('collapsed', r2.collapsed, true);
+ok('cbp', r.compareBoundaryPoints(Range.END_TO_START, r2), 0);
+const x=r.extractContents(); ok('extract leaves', a.textContent, 'ono three'+'four'); ok('extract got', x.textContent, 'e tw'); ok('after extract collapsed', r.collapsed, true);
+r.insertNode(document.createTextNode('[N]')); ok('insert', a.textContent, 'on[N]o three'+'four');
+const s=document.createRange(); s.selectNode(document.getElementById('p').firstChild); s.surroundContents(document.createElement('u')); ok('surround', document.getElementById('p').innerHTML, '<u>x</u>');
+a.normalize(); ok('normalize', a.childNodes.length, 4);
+ok('cdp', b.compareDocumentPosition(document.getElementById('p')), 4); ok('cdp text', a.firstChild.compareDocumentPosition(b), 4);
+const sel=getSelection(); sel.selectAllChildren(b); ok('selection', sel.toString(), 'o');
+const frag=document.createRange().createContextualFragment('<span>q</span>'); ok('contextual', frag.firstChild.nodeName, 'SPAN');
+ok('static', new StaticRange({startContainer:a,startOffset:0,endContainer:a,endOffset:1}).endOffset, 1);
+fetch(failed.length ? '/stream/range-fail.m3u8?failed=' + failed.join(',') : '/stream/range-pass.m3u8').catch(function () {});
+</script></body></html>

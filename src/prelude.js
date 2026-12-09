@@ -60,7 +60,13 @@
   }
   class UIEvent extends Event { constructor(t, i = {}) { super(t, i); this.view = i.view || null; this.detail = i.detail || 0; } }
   class MouseEvent extends UIEvent {
-    constructor(t, i = {}) { super(t, i); for (const k of ['clientX', 'clientY', 'screenX', 'screenY', 'button', 'buttons']) this[k] = i[k] || 0; }
+    constructor(t, i = {}) {
+      super(t, i);
+      for (const k of ['clientX', 'clientY', 'screenX', 'screenY', 'pageX', 'pageY', 'offsetX', 'offsetY', 'movementX', 'movementY', 'button', 'buttons']) this[k] = i[k] || 0;
+      for (const k of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) this[k] = !!i[k];
+      this.relatedTarget = i.relatedTarget || null;
+    }
+    getModifierState(k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; }
   }
   class KeyboardEvent extends UIEvent { constructor(t, i = {}) { super(t, i); this.key = i.key || ''; this.code = i.code || ''; this.keyCode = i.keyCode || 0; } }
 
@@ -214,14 +220,6 @@
   value(Node.prototype, 'getElementsByTagName', function (s) { return listOf(this._getElementsByTagName(s)); });
   value(Node.prototype, 'getElementsByClassName', function (s) { return listOf(this._getElementsByClassName(s)); });
   value(Node.prototype, 'isEqualNode', function (o) { return !!o && this.outerHTML === o.outerHTML; });
-  value(Node.prototype, 'normalize', function () {});
-  value(Node.prototype, 'compareDocumentPosition', function (other) {
-    if (other === this) return 0;
-    if (this.contains(other)) return 20;
-    if (other.contains(this)) return 10;
-    const all = this.ownerDocument ? this.ownerDocument._getElementsByTagName('*') : [];
-    return all.indexOf(other) < all.indexOf(this) ? 2 : 4;
-  });
   const toNode = (doc, n) => (n instanceof Node ? n : doc.createTextNode(String(n)));
   const fragmentOf = (self, nodes) => {
     const doc = self.ownerDocument || self;
@@ -739,10 +737,340 @@
     const C = t.startsWith('custom') ? CustomEvent : t.startsWith('mouse') ? MouseEvent : t.startsWith('keyboard') ? KeyboardEvent : t.startsWith('message') ? MessageEvent : Event;
     return new C('');
   });
-  value(D, 'createRange', () => ({
-    setStart() {}, setEnd() {}, selectNode() {}, selectNodeContents() {}, collapse() {}, getBoundingClientRect: () => rect({}),
-    createContextualFragment: (h) => { const f = document.createDocumentFragment(); const d = document.createElement('div'); d.innerHTML = h; while (d.firstChild) f.appendChild(d.firstChild); return f; },
-  }));
+  // --- Ranges (DOM standard section 5): boundary points in tree order. Not live: a range keeps its
+  // boundary points when the DOM changes later (browsers move them; scripts rarely rely on it).
+  const nodeIndex = (n) => { let i = 0; for (let c = n.parentNode.firstChild; c !== n; c = c.nextSibling) i++; return i; };
+  const isCharData = (n) => n instanceof CharacterData;
+  const nodeLength = (n) => (n instanceof DocumentType ? 0 : isCharData(n) ? n.data.length : n.childNodes.length);
+  const chain = (n) => { const a = []; for (; n; n = n.parentNode) a.unshift(n); return a; };
+  const rootOf = (n) => { while (n.parentNode) n = n.parentNode; return n; };
+  const inclusiveAncestor = (a, n) => { for (; n; n = n.parentNode) if (n === a) return true; return false; };
+  // -1: a precedes b in tree order, 1: follows, 0: same node; NaN: different trees.
+  const treeOrder = (a, b) => {
+    if (a === b) return 0;
+    const ca = chain(a), cb = chain(b);
+    if (ca[0] !== cb[0]) return NaN;
+    let i = 0;
+    while (i < ca.length && i < cb.length && ca[i] === cb[i]) i++;
+    if (i === ca.length) return -1;  // a is an ancestor of b
+    if (i === cb.length) return 1;
+    return nodeIndex(ca[i]) < nodeIndex(cb[i]) ? -1 : 1;
+  };
+  // The position of boundary point (na, oa) relative to (nb, ob): -1 before, 0 equal, 1 after.
+  const pointPosition = (na, oa, nb, ob) => {
+    if (na === nb) return oa === ob ? 0 : oa < ob ? -1 : 1;
+    if (treeOrder(na, nb) > 0) return -pointPosition(nb, ob, na, oa);
+    if (inclusiveAncestor(na, nb)) {
+      let c = nb;
+      while (c.parentNode !== na) c = c.parentNode;
+      if (nodeIndex(c) < oa) return 1;
+    }
+    return -1;
+  };
+  value(Node.prototype, 'compareDocumentPosition', function (other) {
+    if (other === this) return 0;
+    const order = treeOrder(this, other);
+    if (Number.isNaN(order)) return 1 | 32 | 4;  // disconnected, implementation-specific, following
+    if (inclusiveAncestor(other, this)) return 8 | 2;
+    if (inclusiveAncestor(this, other)) return 16 | 4;
+    return order > 0 ? 2 : 4;
+  });
+  const checkOffset = (n, o) => {
+    if (n instanceof DocumentType) throw new DOMException('The node is a doctype.', 'InvalidNodeTypeError');
+    if (o > nodeLength(n)) throw new DOMException('The offset ' + o + ' is larger than the node\'s length.', 'IndexSizeError');
+  };
+  value(CharacterData.prototype, 'substringData', function (off, count) {
+    const d = this.data; off >>>= 0; count >>>= 0;
+    if (off > d.length) throw new DOMException('The offset is out of range.', 'IndexSizeError');
+    return d.substr(off, count);
+  });
+  value(CharacterData.prototype, 'replaceData', function (off, count, s) {
+    const d = this.data; off >>>= 0; count >>>= 0;
+    if (off > d.length) throw new DOMException('The offset is out of range.', 'IndexSizeError');
+    this.data = d.slice(0, off) + String(s) + d.slice(off + count);
+  });
+  value(CharacterData.prototype, 'appendData', function (s) { this.data += String(s); });
+  value(CharacterData.prototype, 'insertData', function (off, s) { this.replaceData(off, 0, s); });
+  value(CharacterData.prototype, 'deleteData', function (off, count) { this.replaceData(off, count, ''); });
+  value(Text.prototype, 'splitText', function (off) {
+    off >>>= 0;
+    const d = this.data;
+    if (off > d.length) throw new DOMException('The offset is out of range.', 'IndexSizeError');
+    const rest = (this.ownerDocument || document).createTextNode(d.slice(off));
+    if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling);
+    this.data = d.slice(0, off);
+    return rest;
+  });
+  value(Node.prototype, 'normalize', function () {
+    for (let c = this.firstChild; c;) {
+      const next = c.nextSibling;
+      if (c instanceof Text && !(c instanceof G.CDATASection)) {
+        if (c.data === '') { c.remove(); c = next; continue; }
+        let s = c.data;
+        while (c.nextSibling instanceof Text && !(c.nextSibling instanceof G.CDATASection)) { s += c.nextSibling.data; c.nextSibling.remove(); }
+        if (s !== c.data) c.data = s;
+        c = c.nextSibling;
+        continue;
+      }
+      c.normalize();
+      c = next;
+    }
+  });
+  // The nodes after n in tree order, up to (not into) the end of root.
+  const nextInTree = (n, root) => {
+    if (n.firstChild) return n.firstChild;
+    for (; n && n !== root; n = n.parentNode) if (n.nextSibling) return n.nextSibling;
+    return null;
+  };
+
+  class AbstractRange {
+    get startContainer() { return this._sc; }
+    get startOffset() { return this._so; }
+    get endContainer() { return this._ec; }
+    get endOffset() { return this._eo; }
+    get collapsed() { return this._sc === this._ec && this._so === this._eo; }
+  }
+  class StaticRange extends AbstractRange {
+    constructor(init) {
+      super();
+      if (!init || !(init.startContainer instanceof Node) || !(init.endContainer instanceof Node)) throw new TypeError('StaticRange: containers must be nodes');
+      for (const n of [init.startContainer, init.endContainer]) {
+        if (n instanceof DocumentType || (G.Attr && n instanceof G.Attr)) throw new DOMException('The container cannot be a doctype or an attribute.', 'InvalidNodeTypeError');
+      }
+      this._sc = init.startContainer; this._so = init.startOffset >>> 0;
+      this._ec = init.endContainer; this._eo = init.endOffset >>> 0;
+    }
+  }
+  class Range extends AbstractRange {
+    constructor() { super(); this._sc = this._ec = document; this._so = this._eo = 0; }
+    get commonAncestorContainer() {
+      let c = this._sc;
+      while (!inclusiveAncestor(c, this._ec)) c = c.parentNode;
+      return c;
+    }
+    setStart(n, o) {
+      o >>>= 0; checkOffset(n, o);
+      this._sc = n; this._so = o;
+      if (rootOf(n) !== rootOf(this._ec) || pointPosition(n, o, this._ec, this._eo) > 0) { this._ec = n; this._eo = o; }
+    }
+    setEnd(n, o) {
+      o >>>= 0; checkOffset(n, o);
+      this._ec = n; this._eo = o;
+      if (rootOf(n) !== rootOf(this._sc) || pointPosition(n, o, this._sc, this._so) < 0) { this._sc = n; this._so = o; }
+    }
+    _parentOf(n) {
+      if (!n.parentNode) throw new DOMException('The node has no parent.', 'InvalidNodeTypeError');
+      return n.parentNode;
+    }
+    setStartBefore(n) { this.setStart(this._parentOf(n), nodeIndex(n)); }
+    setStartAfter(n) { this.setStart(this._parentOf(n), nodeIndex(n) + 1); }
+    setEndBefore(n) { this.setEnd(this._parentOf(n), nodeIndex(n)); }
+    setEndAfter(n) { this.setEnd(this._parentOf(n), nodeIndex(n) + 1); }
+    collapse(toStart = false) {
+      if (toStart) { this._ec = this._sc; this._eo = this._so; } else { this._sc = this._ec; this._so = this._eo; }
+    }
+    selectNode(n) {
+      const p = this._parentOf(n), i = nodeIndex(n);
+      this._sc = this._ec = p; this._so = i; this._eo = i + 1;
+    }
+    selectNodeContents(n) {
+      if (n instanceof DocumentType) throw new DOMException('The node is a doctype.', 'InvalidNodeTypeError');
+      this._sc = this._ec = n; this._so = 0; this._eo = nodeLength(n);
+    }
+    compareBoundaryPoints(how, src) {
+      if (![0, 1, 2, 3].includes(how)) throw new DOMException('Invalid comparison.', 'NotSupportedError');
+      if (rootOf(this._sc) !== rootOf(src._sc)) throw new DOMException('The ranges are in different trees.', 'WrongDocumentError');
+      const [tn, to] = how === 0 || how === 3 ? [this._sc, this._so] : [this._ec, this._eo];
+      const [sn, so] = how === 0 || how === 1 ? [src._sc, src._so] : [src._ec, src._eo];
+      // START_TO_START 0, START_TO_END 1, END_TO_END 2, END_TO_START 3: this range's first-named point.
+      return how === 1 ? pointPosition(this._ec, this._eo, src._sc, src._so)
+        : how === 3 ? pointPosition(this._sc, this._so, src._ec, src._eo)
+        : pointPosition(tn, to, sn, so);
+    }
+    comparePoint(n, o) {
+      if (rootOf(n) !== rootOf(this._sc)) throw new DOMException('The node is in another tree.', 'WrongDocumentError');
+      o >>>= 0; checkOffset(n, o);
+      if (pointPosition(n, o, this._sc, this._so) < 0) return -1;
+      if (pointPosition(n, o, this._ec, this._eo) > 0) return 1;
+      return 0;
+    }
+    isPointInRange(n, o) {
+      if (rootOf(n) !== rootOf(this._sc)) return false;
+      o >>>= 0; checkOffset(n, o);
+      return pointPosition(n, o, this._sc, this._so) >= 0 && pointPosition(n, o, this._ec, this._eo) <= 0;
+    }
+    intersectsNode(n) {
+      if (rootOf(n) !== rootOf(this._sc)) return false;
+      const p = n.parentNode;
+      if (!p) return true;
+      const i = nodeIndex(n);
+      return pointPosition(p, i, this._ec, this._eo) < 0 && pointPosition(p, i + 1, this._sc, this._so) > 0;
+    }
+    _contains(n) {
+      return rootOf(n) === rootOf(this._sc) && pointPosition(n, 0, this._sc, this._so) > 0 && pointPosition(n, nodeLength(n), this._ec, this._eo) < 0;
+    }
+    // clone: copies; extract: moves the contents out and collapses the range (deleteContents discards them).
+    _contents(mode) {
+      const doc = this._sc.ownerDocument || this._sc;
+      const frag = doc.createDocumentFragment();
+      if (this.collapsed) return frag;
+      const sc = this._sc, so = this._so, ec = this._ec, eo = this._eo;
+      if (sc === ec && isCharData(sc)) {
+        const c = sc.cloneNode(false);
+        c.data = sc.substringData(so, eo - so);
+        frag.appendChild(c);
+        if (mode !== 'clone') { sc.replaceData(so, eo - so, ''); this._eo = so; }
+        return frag;
+      }
+      let common = sc;
+      while (!inclusiveAncestor(common, ec)) common = common.parentNode;
+      let firstPartial = null, lastPartial = null;
+      if (!inclusiveAncestor(sc, ec)) { firstPartial = sc; while (firstPartial.parentNode !== common) firstPartial = firstPartial.parentNode; }
+      if (!inclusiveAncestor(ec, sc)) { lastPartial = ec; while (lastPartial.parentNode !== common) lastPartial = lastPartial.parentNode; }
+      const contained = [];
+      for (let c = common.firstChild; c; c = c.nextSibling) if (this._contains(c)) contained.push(c);
+      if (contained.some((c) => c instanceof DocumentType)) throw new DOMException('A doctype cannot be moved.', 'HierarchyRequestError');
+      let newNode = sc, newOffset = so;
+      if (!inclusiveAncestor(sc, ec)) {
+        let ref = sc;
+        while (ref.parentNode && !inclusiveAncestor(ref.parentNode, ec)) ref = ref.parentNode;
+        newNode = ref.parentNode; newOffset = nodeIndex(ref) + 1;
+      }
+      const partial = (node, from, to, sub) => {
+        if (isCharData(node)) {
+          const c = node.cloneNode(false);
+          c.data = node.substringData(from, to - from);
+          frag.appendChild(c);
+          if (mode !== 'clone') node.replaceData(from, to - from, '');
+        } else {
+          const c = node.cloneNode(false);
+          frag.appendChild(c);
+          c.appendChild(sub._contents(mode));
+        }
+      };
+      if (firstPartial) {
+        const sub = new Range(); sub._sc = sc; sub._so = so; sub._ec = firstPartial; sub._eo = nodeLength(firstPartial);
+        partial(firstPartial, so, nodeLength(sc), sub);
+      }
+      for (const c of contained) frag.appendChild(mode === 'clone' ? c.cloneNode(true) : c);
+      if (lastPartial) {
+        const sub = new Range(); sub._sc = lastPartial; sub._so = 0; sub._ec = ec; sub._eo = eo;
+        partial(lastPartial, 0, eo, sub);
+      }
+      if (mode !== 'clone') { this._sc = this._ec = newNode; this._so = this._eo = newOffset; }
+      return frag;
+    }
+    cloneContents() { return this._contents('clone'); }
+    extractContents() { return this._contents('extract'); }
+    deleteContents() { this._contents('extract'); }
+    insertNode(node) {
+      const sc = this._sc, so = this._so;
+      if (sc instanceof G.ProcessingInstruction || sc instanceof Comment || (sc instanceof Text && !sc.parentNode) || sc === node) {
+        throw new DOMException('The node cannot be inserted here.', 'HierarchyRequestError');
+      }
+      let ref = sc instanceof Text ? sc : sc.childNodes[so] || null;
+      const parent = ref ? ref.parentNode : sc;
+      if (sc instanceof Text) {
+        ref = sc.splitText(so);
+        if (this._ec === sc && this._eo > so) { this._ec = ref; this._eo -= so; }
+      }
+      if (node === ref) ref = ref.nextSibling;
+      if (node.parentNode) node.remove();
+      let newOffset = ref ? nodeIndex(ref) : nodeLength(parent);
+      newOffset += node instanceof DocumentFragment ? node.childNodes.length : 1;
+      const wasCollapsed = this.collapsed;
+      parent.insertBefore(node, ref);
+      if (wasCollapsed) { this._ec = parent; this._eo = newOffset; }
+    }
+    surroundContents(newParent) {
+      for (const end of [this._sc, this._ec]) {
+        if (!(end instanceof Text) && !inclusiveAncestor(end, end === this._sc ? this._ec : this._sc) && this._sc !== this._ec) {
+          throw new DOMException('The range partially contains a non-text node.', 'InvalidStateError');
+        }
+      }
+      if (newParent instanceof Document || newParent instanceof DocumentType || newParent instanceof DocumentFragment) {
+        throw new DOMException('Invalid new parent.', 'InvalidNodeTypeError');
+      }
+      const frag = this.extractContents();
+      while (newParent.firstChild) newParent.removeChild(newParent.firstChild);
+      this.insertNode(newParent);
+      newParent.appendChild(frag);
+      this.selectNode(newParent);
+    }
+    cloneRange() { const r = new Range(); r._sc = this._sc; r._so = this._so; r._ec = this._ec; r._eo = this._eo; return r; }
+    detach() {}
+    toString() {
+      const sc = this._sc, ec = this._ec;
+      if (sc === ec && sc instanceof Text) return sc.data.slice(this._so, this._eo);
+      let s = sc instanceof Text ? sc.data.slice(this._so) : '';
+      for (let n = nextInTree(sc, null); n; n = nextInTree(n, null)) {
+        if (n === ec) break;
+        if (n instanceof Text && this._contains(n)) s += n.data;
+        if (pointPosition(n, 0, ec, this._eo) >= 0) break;
+      }
+      if (ec instanceof Text && ec !== sc) s += ec.data.slice(0, this._eo);
+      return s;
+    }
+    createContextualFragment(markup) {
+      let ctx = this._sc instanceof Element ? this._sc : this._sc.parentNode;
+      if (!(ctx instanceof Element) || ctx.localName === 'html') ctx = document.body;
+      const holder = rawCreateElement.call(document, ctx ? ctx.localName : 'div');
+      holder.innerHTML = String(markup);
+      const frag = document.createDocumentFragment();
+      while (holder.firstChild) frag.appendChild(holder.firstChild);
+      return frag;
+    }
+    getBoundingClientRect() {
+      let n = this.commonAncestorContainer;
+      if (!(n instanceof Element)) n = n.parentNode instanceof Element ? n.parentNode : document.body;
+      return rect(n);
+    }
+    getClientRects() { return [this.getBoundingClientRect()]; }
+  }
+  for (const [k, v] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) {
+    Object.defineProperty(Range, k, { value: v });
+    Object.defineProperty(Range.prototype, k, { value: v });
+  }
+  G.AbstractRange = AbstractRange;
+  G.StaticRange = StaticRange;
+  G.Range = Range;
+  value(D, 'createRange', () => new Range());
+
+  // One selection per window, holding at most one range (as browsers do).
+  class Selection {
+    constructor() { this._r = null; }
+    get rangeCount() { return this._r ? 1 : 0; }
+    get anchorNode() { return this._r ? this._r.startContainer : null; }
+    get anchorOffset() { return this._r ? this._r.startOffset : 0; }
+    get focusNode() { return this._r ? this._r.endContainer : null; }
+    get focusOffset() { return this._r ? this._r.endOffset : 0; }
+    get isCollapsed() { return !this._r || this._r.collapsed; }
+    get type() { return !this._r ? 'None' : this._r.collapsed ? 'Caret' : 'Range'; }
+    getRangeAt(i) {
+      if (i !== 0 || !this._r) throw new DOMException('The index is out of range.', 'IndexSizeError');
+      return this._r;
+    }
+    addRange(r) { if (!this._r) this._r = r; }
+    removeRange(r) { if (r === this._r) this._r = null; }
+    removeAllRanges() { this._r = null; }
+    empty() { this._r = null; }
+    collapse(n, o = 0) { if (!n) { this._r = null; return; } const r = new Range(); r.setStart(n, o); this._r = r; }
+    setPosition(n, o) { this.collapse(n, o); }
+    collapseToStart() { if (this._r) { const r = this._r.cloneRange(); r.collapse(true); this._r = r; } }
+    collapseToEnd() { if (this._r) { const r = this._r.cloneRange(); r.collapse(false); this._r = r; } }
+    extend(n, o = 0) { if (this._r) this._r.setEnd(n, o); }
+    setBaseAndExtent(a, ao, f, fo) { const r = new Range(); r.setStart(a, ao); r.setEnd(f, fo); this._r = r; }
+    selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this._r = r; }
+    deleteFromDocument() { if (this._r) this._r.deleteContents(); }
+    containsNode(n, partly = false) {
+      if (!this._r) return false;
+      return partly ? this._r.intersectsNode(n) : this._r._contains(n);
+    }
+    modify() {}
+    toString() { return this._r ? this._r.toString() : ''; }
+  }
+  G.Selection = Selection;
+  const theSelection = new Selection();
   value(D, 'importNode', (n, deep) => n.cloneNode(deep));
   value(D, 'adoptNode', (n) => n);
   // A new document: a detached <html> tree stands in (its nodes live in this document's memory, so they
@@ -896,8 +1224,44 @@
   W('TextTrackCueList', TextTrackCueList);
   W('Event', Event); W('CustomEvent', CustomEvent); W('MessageEvent', MessageEvent); W('ProgressEvent', ProgressEvent);
   W('ErrorEvent', ErrorEvent); W('UIEvent', UIEvent); W('MouseEvent', MouseEvent); W('KeyboardEvent', KeyboardEvent);
-  W('PointerEvent', MouseEvent); W('FocusEvent', UIEvent); W('TouchEvent', UIEvent); W('PopStateEvent', Event);
-  W('HashChangeEvent', Event); W('StorageEvent', Event); W('EventTarget', EventTarget);
+  W('EventTarget', EventTarget);
+  // The other standard event interfaces: each copies its init dictionary's members, with these defaults.
+  const eventClass = (name, Parent, fields) => {
+    const C = { [name]: class extends Parent {
+      constructor(t, i = {}) {
+        super(t, i);
+        for (const k in fields) this[k] = i[k] !== undefined ? i[k] : fields[k];
+      }
+    } }[name];
+    W(name, C);
+    return C;
+  };
+  const mods = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+  eventClass('FocusEvent', UIEvent, { relatedTarget: null });
+  eventClass('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false, dataTransfer: null });
+  eventClass('CompositionEvent', UIEvent, { data: '' });
+  eventClass('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ...mods });
+  const PointerEvent = eventClass('PointerEvent', MouseEvent, { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0,
+    tiltX: 0, tiltY: 0, twist: 0, pointerType: '', isPrimary: false });
+  value(PointerEvent.prototype, 'getCoalescedEvents', function () { return []; });
+  value(PointerEvent.prototype, 'getPredictedEvents', function () { return []; });
+  const WheelEvent = eventClass('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+  [['DOM_DELTA_PIXEL', 0], ['DOM_DELTA_LINE', 1], ['DOM_DELTA_PAGE', 2]].forEach(([k, v]) => { Object.defineProperty(WheelEvent, k, { value: v }); Object.defineProperty(WheelEvent.prototype, k, { value: v }); });
+  eventClass('DragEvent', MouseEvent, { dataTransfer: null });
+  eventClass('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '' });
+  eventClass('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '' });
+  eventClass('ClipboardEvent', Event, { clipboardData: null });
+  eventClass('PopStateEvent', Event, { state: null, hasUAVisualTransition: false });
+  eventClass('HashChangeEvent', Event, { oldURL: '', newURL: '' });
+  eventClass('PageTransitionEvent', Event, { persisted: false });
+  eventClass('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
+  eventClass('PromiseRejectionEvent', Event, { promise: null, reason: undefined });
+  eventClass('BeforeUnloadEvent', Event, { returnValue: '' });
+  eventClass('SubmitEvent', Event, { submitter: null });
+  eventClass('FormDataEvent', Event, { formData: null });
+  eventClass('ToggleEvent', Event, { oldState: '', newState: '' });
+  eventClass('SecurityPolicyViolationEvent', Event, { documentURI: '', referrer: '', blockedURI: '', violatedDirective: '',
+    effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
   W('Window', function Window() { illegal(); });
   G.Window.prototype = Object.getPrototypeOf(G);
 
@@ -1113,7 +1477,7 @@
   W('prompt', (m, d) => { native.log('info', `prompt: ${toStr(m)}`); return d === undefined ? '' : String(d); });
   W('open', (url) => { if (url) native.media(String(url), 'other'); return null; });
   W('close', () => {});
-  W('getSelection', () => ({ rangeCount: 0, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt() { return null; } }));
+  W('getSelection', () => theSelection);
   W('getComputedStyle', (el) => {
     const s = styleProxy(el);
     return new Proxy(s, { get(t, k) {
@@ -1994,6 +2358,46 @@
       shadowRoot: el.shadowRoot, setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true };
   });
   W('ElementInternals', function ElementInternals() { illegal(); });
+
+  // --- Members on the interfaces the DOM standard puts them on. The engine defines most on Node;
+  // polyfills (ShadyDOM, zone.js) read built-in methods from Element.prototype, Document.prototype and so
+  // on, and find nothing there otherwise.
+  {
+    const P = (C) => C.prototype;
+    const parentNode = [Element, Document, DocumentFragment];
+    const homes = {
+      tagName: [Element], localName: [Element], outerHTML: [Element], insertAdjacentHTML: [Element],
+      innerHTML: [Element, ShadowRoot],
+      getAttributeNames: [Element], getAttribute: [Element], setAttribute: [Element], removeAttribute: [Element],
+      hasAttribute: [Element], matches: [Element], closest: [Element],
+      firstElementChild: parentNode, lastElementChild: parentNode, children: parentNode, childElementCount: parentNode,
+      querySelector: parentNode, querySelectorAll: parentNode,
+      nextElementSibling: [Element, CharacterData], previousElementSibling: [Element, CharacterData],
+      remove: [Element, CharacterData, DocumentType],
+      getElementsByTagName: [Element, Document], getElementsByClassName: [Element, Document],
+      getElementById: [Document, DocumentFragment],
+      documentElement: [Document], head: [Document], body: [Document], createElement: [Document],
+      createTextNode: [Document], createComment: [Document], createDocumentFragment: [Document], write: [Document],
+      data: [CharacterData],
+    };
+    for (const name in homes) {
+      const d = Object.getOwnPropertyDescriptor(P(Node), name);
+      if (!d) continue;
+      for (const C of homes[name]) if (!Object.prototype.hasOwnProperty.call(P(C), name)) Object.defineProperty(P(C), name, d);
+      delete P(Node)[name];
+    }
+    const constants = ['ELEMENT_NODE', 'ATTRIBUTE_NODE', 'TEXT_NODE', 'CDATA_SECTION_NODE', 'ENTITY_REFERENCE_NODE', 'ENTITY_NODE',
+      'PROCESSING_INSTRUCTION_NODE', 'COMMENT_NODE', 'DOCUMENT_NODE', 'DOCUMENT_TYPE_NODE', 'DOCUMENT_FRAGMENT_NODE', 'NOTATION_NODE'];
+    constants.forEach((k, i) => { Object.defineProperty(Node, k, { value: i + 1 }); Object.defineProperty(P(Node), k, { value: i + 1 }); });
+    [['DOCUMENT_POSITION_DISCONNECTED', 1], ['DOCUMENT_POSITION_PRECEDING', 2], ['DOCUMENT_POSITION_FOLLOWING', 4],
+     ['DOCUMENT_POSITION_CONTAINS', 8], ['DOCUMENT_POSITION_CONTAINED_BY', 16], ['DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC', 32]]
+      .forEach(([k, v]) => { Object.defineProperty(Node, k, { value: v }); Object.defineProperty(P(Node), k, { value: v }); });
+    if (!('baseURI' in P(Node))) define(P(Node), 'baseURI', function () { return document.baseURI || G.location.href; });
+    const XHTML = 'http://www.w3.org/1999/xhtml';
+    value(P(Node), 'lookupNamespaceURI', function (prefix) { return prefix ? null : (this instanceof Element || this instanceof Document ? XHTML : null); });
+    value(P(Node), 'lookupPrefix', function () { return null; });
+    value(P(Node), 'isDefaultNamespace', function (ns) { return (ns || null) === this.lookupNamespaceURI(null); });
+  }
 
   // --- hooks for the C++ side ------------------------------------------------------------------
   const protoFor = (type, tag) => {

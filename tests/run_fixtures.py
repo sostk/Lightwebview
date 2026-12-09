@@ -25,6 +25,8 @@ CASES = {
     "innerhtml.html": (["/img/poster.jpg", "/stream/dcl.m3u8", "/stream/onload.m3u8"], ["should-not"]),
     "apis.html": (["/stream/apis-pass.m3u8?sid=xyz"], ["apis-fail"]),
     "webcomponents.html": (["/stream/wc-pass.m3u8"], ["wc-fail"]),
+    "range.html": (["/stream/range-pass.m3u8"], ["range-fail"]),
+    "events.html": (["/stream/events-pass.m3u8"], ["events-fail"]),
 }
 
 

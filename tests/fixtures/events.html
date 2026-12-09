@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Event interfaces</title></head><body><script>
+// The standard event interfaces: their own classes (not aliases), copying their init dictionaries.
+var failed = [];
+[[AnimationEvent, 'animationend', { animationName: 'spin' }, 'animationName', 'spin'],
+ [TransitionEvent, 'transitionend', { propertyName: 'opacity' }, 'propertyName', 'opacity'],
+ [PopStateEvent, 'popstate', { state: { a: 1 } }, 'state', { a: 1 }],
+ [HashChangeEvent, 'hashchange', { newURL: 'u#x' }, 'newURL', 'u#x'],
+ [FocusEvent, 'focus', {}, 'relatedTarget', null],
+ [InputEvent, 'input', { data: 'a', inputType: 'insertText' }, 'inputType', 'insertText'],
+ [WheelEvent, 'wheel', { deltaY: 3 }, 'deltaY', 3],
+ [PointerEvent, 'pointerdown', { pointerType: 'mouse', clientX: 5 }, 'clientX', 5],
+ [MouseEvent, 'click', { ctrlKey: true }, 'ctrlKey', true],
+ [PromiseRejectionEvent, 'unhandledrejection', { reason: 'r' }, 'reason', 'r'],
+ [SubmitEvent, 'submit', {}, 'submitter', null],
+ [ToggleEvent, 'toggle', { newState: 'open' }, 'newState', 'open']].forEach(function (c) {
+  var e = new c[0](c[1], c[2]);
+  if (JSON.stringify(e[c[3]]) !== JSON.stringify(c[4]) || e.type !== c[1] || !(e instanceof Event)) failed.push(c[0].name);
+});
+if (!(new PointerEvent('x') instanceof MouseEvent)) failed.push('pointer-mouse');
+if (new FocusEvent('x') instanceof MouseEvent) failed.push('focus-alias');
+if (WheelEvent.DOM_DELTA_LINE !== 1) failed.push('wheel-const');
+fetch(failed.length ? '/stream/events-fail.m3u8?failed=' + failed.join(',') : '/stream/events-pass.m3u8').catch(function () {});
+</script></body></html>
