@@ -21,7 +21,7 @@ option(LWV_BUILD_TESTS "Build the tests" ON)
 
 # Third-party sources, pinned in deps.lock and fetched by tools/fetch-deps.sh.
 set(LWV_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
-foreach (dep quickjs lexbor curl litehtml)
+foreach (dep quickjs lexbor curl litehtml nanosvg)
     if (NOT EXISTS "${LWV_THIRD_PARTY}/${dep}")
         message(FATAL_ERROR "third_party/${dep} is missing: run tools/fetch-deps.sh")
     endif ()
@@ -66,8 +66,10 @@ target_compile_options(lightwebview PRIVATE -Wall -Wextra -Wno-missing-field-ini
 target_compile_features(lightwebview PUBLIC cxx_std_20)
 
 if (LWV_BUILD_RENDER)
-    add_library(lightwebview_render STATIC src/render/page.cpp)
+    add_library(lightwebview_render STATIC src/render/page.cpp src/render/svg.cpp)
     target_include_directories(lightwebview_render PUBLIC include PRIVATE src)
+    # nanosvg (zlib): SVG images. A system include: its own code is not held to our warnings.
+    target_include_directories(lightwebview_render SYSTEM PRIVATE "${LWV_THIRD_PARTY}/nanosvg/src")
     target_link_libraries(lightwebview_render PUBLIC lightwebview PRIVATE litehtml)
     target_compile_definitions(lightwebview_render PRIVATE LEXBOR_STATIC)
     target_compile_options(lightwebview_render PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

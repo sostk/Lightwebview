@@ -1,0 +1,57 @@
+# Gradients in objectBoundingBox units (the default) took unitless coordinates as pixels: x2="1"
+# ended the gradient one pixel in. They are fractions of the shape's box. Marked as altered in the
+# source, as nanosvg's zlib licence asks.
+
+diff --git a/src/nanosvg.h b/src/nanosvg.h
+index 291ecbf..fbc23d0 100644
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -838,6 +838,16 @@ static float nsvg__convertToPixels(NSVGparser* p, NSVGcoordinate c, float orig,
+ 	return c.value;
+ }
+ 
++// Altered for Lightwebview (not part of upstream nanosvg): in objectBoundingBox units, the default for
++// gradients, a number without a unit is a fraction of the shape's bounding box (x2="1" is its right edge),
++// not a length in pixels.
++static float nsvg__gradientCoord(NSVGparser* p, NSVGcoordinate c, float orig, float length, char units)
++{
++	if (units == NSVG_OBJECT_SPACE && c.units == NSVG_UNITS_USER)
++		return orig + c.value * length;
++	return nsvg__convertToPixels(p, c, orig, length);
++}
++
+ static NSVGgradientData* nsvg__findGradientData(NSVGparser* p, const char* id)
+ {
+ 	NSVGgradientData* grad = p->gradients;
+@@ -901,10 +911,10 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
+ 
+ 	if (data->type == NSVG_PAINT_LINEAR_GRADIENT) {
+ 		float x1, y1, x2, y2, dx, dy;
+-		x1 = nsvg__convertToPixels(p, data->linear.x1, ox, sw);
+-		y1 = nsvg__convertToPixels(p, data->linear.y1, oy, sh);
+-		x2 = nsvg__convertToPixels(p, data->linear.x2, ox, sw);
+-		y2 = nsvg__convertToPixels(p, data->linear.y2, oy, sh);
++		x1 = nsvg__gradientCoord(p, data->linear.x1, ox, sw, data->units);
++		y1 = nsvg__gradientCoord(p, data->linear.y1, oy, sh, data->units);
++		x2 = nsvg__gradientCoord(p, data->linear.x2, ox, sw, data->units);
++		y2 = nsvg__gradientCoord(p, data->linear.y2, oy, sh, data->units);
+ 		// Calculate transform aligned to the line
+ 		dx = x2 - x1;
+ 		dy = y2 - y1;
+@@ -913,11 +923,11 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
+ 		grad->xform[4] = x1; grad->xform[5] = y1;
+ 	} else {
+ 		float cx, cy, fx, fy, r;
+-		cx = nsvg__convertToPixels(p, data->radial.cx, ox, sw);
+-		cy = nsvg__convertToPixels(p, data->radial.cy, oy, sh);
+-		fx = nsvg__convertToPixels(p, data->radial.fx, ox, sw);
+-		fy = nsvg__convertToPixels(p, data->radial.fy, oy, sh);
+-		r = nsvg__convertToPixels(p, data->radial.r, 0, sl);
++		cx = nsvg__gradientCoord(p, data->radial.cx, ox, sw, data->units);
++		cy = nsvg__gradientCoord(p, data->radial.cy, oy, sh, data->units);
++		fx = nsvg__gradientCoord(p, data->radial.fx, ox, sw, data->units);
++		fy = nsvg__gradientCoord(p, data->radial.fy, oy, sh, data->units);
++		r = nsvg__gradientCoord(p, data->radial.r, 0, sl, data->units);
+ 		// Calculate transform aligned to the circle
+ 		grad->xform[0] = r; grad->xform[1] = 0;
+ 		grad->xform[2] = 0; grad->xform[3] = r;

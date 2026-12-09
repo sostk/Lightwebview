@@ -9,6 +9,7 @@
 // "lwv-frame:<n>"), so litehtml sizes and places them as replaced elements; drawing such an "image"
 // emits a Video op, or the child frame's own drawing clipped to the box.
 #include "lightwebview_render.hpp"
+#include "render/svg.hpp"
 
 #include <chrono>
 #include <litehtml.h>
@@ -24,6 +25,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <cctype>
 #include <unordered_map>
 
 #include "impl.hpp"
@@ -33,6 +35,8 @@ namespace lwv::render {
 namespace {
 
 constexpr float kDefaultReplacedW = 300, kDefaultReplacedH = 150;
+constexpr float kSvgDensity = 2;      // SVG pixels per CSS pixel
+constexpr size_t kMaxSvgs = 4096;     // distinct inline <svg> markups a page keeps
 
 // Extra rules on top of litehtml's master style sheet: what browsers show for elements it does not know.
 const char *const kUserCss = R"css(
@@ -74,6 +78,9 @@ struct Page::Impl {
     std::atomic<float> sx{0}, sy{0};
     std::atomic<float> doc_height{0}, doc_width{0};
     Page::Stats stats;
+    std::vector<std::shared_ptr<Svg>> svgs;  // inline <svg> markup parsed, by id - 1 (null: unreadable)
+    std::unordered_map<std::string, litehtml::uint_ptr> svg_ids;
+    std::shared_ptr<const Image> decode(const std::string &bytes);
 
     uint64_t seen_dom = ~0ull, seen_epoch = ~0ull;
     bool relayout = false;  // an image arrived
@@ -308,7 +315,7 @@ class View : public litehtml::document_container {
         const auto &e = page_.images[id - 1];
         switch (e.kind) {
             case Page::Impl::ImageEntry::Kind::Url:
-                if (e.image) sz = {static_cast<float>(e.image->width), static_cast<float>(e.image->height)};
+                if (e.image) sz = {e.image->width / e.image->density, e.image->height / e.image->density};
                 return;
             case Page::Impl::ImageEntry::Kind::Media: {
                 auto it = page_.b.media.find(e.media);
@@ -322,6 +329,48 @@ class View : public litehtml::document_container {
             case Page::Impl::ImageEntry::Kind::Frame: sz = {kDefaultReplacedW, kDefaultReplacedH}; return;
         }
     }
+    // Inline <svg>: parsed once per distinct markup (ids are shared by the page's frames and builds).
+    litehtml::uint_ptr svg_load(const char *code) override {
+        std::string source(code);
+        auto it = page_.svg_ids.find(source);
+        if (it != page_.svg_ids.end()) return it->second;
+        if (page_.svgs.size() >= kMaxSvgs) return 0;  // a page making new markup without end: draw no more
+        auto svg = Svg::parse(source);
+        page_.svgs.push_back(svg);
+        const litehtml::uint_ptr id = svg ? page_.svgs.size() : 0;
+        page_.svg_ids.emplace(std::move(source), id);
+        return id;
+    }
+    litehtml::size svg_size(litehtml::uint_ptr id) override {
+        if (id == 0 || id > page_.svgs.size() || !page_.svgs[id - 1]) return {};
+        const auto &s = page_.svgs[id - 1];
+        return {s->width(), s->height()};
+    }
+    void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position &pos, const litehtml::web_color &current,
+                  const litehtml::svg_paint &fill, const litehtml::clipping *clip) override {
+        const float pw = static_cast<float>(pos.width), ph = static_cast<float>(pos.height);
+        if (id == 0 || id > page_.svgs.size() || !page_.svgs[id - 1] || pw <= 0 || ph <= 0) return;
+        const Color cur = color_of(current, 1);
+        Svg::Fill mode = Svg::Fill::Keep;
+        Color fc{};
+        if (fill.type == litehtml::svg_paint::paint_none) {
+            mode = Svg::Fill::None;
+        } else if (fill.type == litehtml::svg_paint::paint_color) {
+            mode = Svg::Fill::Color;
+            fc = fill.color.is_current_color ? cur : color_of(fill.color, 1);
+        }
+        // Twice the CSS size: sharp at the 1.5x a 1280 px page is shown at on a 1920 px screen.
+        auto pic = page_.svgs[id - 1]->raster(static_cast<int>(std::ceil(pw * kSvgDensity)), static_cast<int>(std::ceil(ph * kSvgDensity)),
+                                              cur, mode, fc, kSvgDensity);
+        if (!pic) return;
+        Op op;
+        op.kind = Op::Kind::Image;
+        op.box = box_of(pos);
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        op.image = std::move(pic);
+        push(std::move(op), clip);
+    }
+
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, litehtml::uint_ptr id,
                     const litehtml::clipping *clip) override {
         if (id == 0 || id > page_.images.size()) return;
@@ -812,6 +861,10 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
         node_of_[e.get()] = c;
         el_of_[c] = e;
         into->appendChild(e);
+        if (tag == "svg") {  // drawn whole from its markup (svg_load), not as boxes
+            e->set_svg_source(serialize(c, true));
+            continue;
+        }
         if (tag == "video" || tag == "iframe" || tag == "frame" || tag == "embed") continue;  // replaced: no children shown
         add_children(c, e, in_pre || tag == "pre");
     }
@@ -894,9 +947,17 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
                     }
                 }
             } else {
-                bytes = payload;  // percent-encoded SVG and the like: not decodable anyway
+                for (size_t i = 0; i < payload.size(); i++) {  // percent-encoded (inline SVG, mostly)
+                    if (payload[i] == '%' && i + 2 < payload.size() && std::isxdigit(static_cast<unsigned char>(payload[i + 1])) &&
+                        std::isxdigit(static_cast<unsigned char>(payload[i + 2]))) {
+                        bytes.push_back(static_cast<char>(std::stoi(payload.substr(i + 1, 2), nullptr, 16)));
+                        i += 2;
+                    } else {
+                        bytes.push_back(payload[i]);
+                    }
+                }
             }
-            decoded(decoder.decode(bytes));
+            decoded(decode(bytes));
         });
         return index + 1;
     }
@@ -907,9 +968,20 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
     b.fetch_async(f, RequestKind::Image, req, [this, decoded](HttpResponse &r) {
         if (r.status < 200 || r.status >= 300) return;
         auto body = std::make_shared<std::string>(std::move(r.body));
-        b.work([this, body, decoded] { decoded(decoder.decode(*body)); });
+        b.work([this, body, decoded] { decoded(decode(*body)); });
     });
     return index + 1;
+}
+
+// SVG documents with nanosvg, at twice their size; everything else with the app's decoder.
+std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
+    if (Svg::sniff(bytes)) {
+        auto svg = Svg::parse(bytes);
+        if (!svg) return nullptr;
+        return svg->raster(static_cast<int>(std::ceil(svg->width() * kSvgDensity)), static_cast<int>(std::ceil(svg->height() * kSvgDensity)),
+                           Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, kSvgDensity);
+    }
+    return decoder.decode(bytes);
 }
 
 void Page::Impl::publish(DisplayList dl) {

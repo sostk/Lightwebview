@@ -40,6 +40,10 @@ or stop the page when a URL it wants appears.
   is decoded in software by `liblwv-softdec.so` (its own static FFmpeg 9.0 with
   only the H.264, HEVC and VP9 decoders and swscale, every FFmpeg symbol hidden)
   and audio plays through SDL.
+* **SVG:** inline `<svg>` elements, SVG files in `<img>` and CSS backgrounds,
+  and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
+  transforms; `currentColor` and the CSS `fill` apply). No `<use>`, `<text>`,
+  `<style>` inside SVG, masks, clip paths or filters.
 * **Web components:** custom elements (upgrades and lifecycle callbacks),
   shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
   and `adoptedStyleSheets` (`:host` mapped to the host's tag; shadow styles are
@@ -116,7 +120,8 @@ an idle page about 48 MB and 2%.
 ## Licences
 
 The engine and layout libraries (`src/`, `include/`): MIT. QuickJS-ng: MIT.
-lexbor: Apache-2.0. litehtml: BSD-3-Clause. libcurl (headers; the library is the
+lexbor: Apache-2.0. litehtml: BSD-3-Clause. nanosvg: zlib (altered: see
+`patches/nanosvg`). libcurl (headers; the library is the
 system's): curl licence. `viewer/` links the native app kit and is
 GPL-3.0-or-later; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
 as built.

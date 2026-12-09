@@ -4,3 +4,4 @@ lexbor https://github.com/lexbor/lexbor.git 2ae88a1c6b5261830eff73ee12bb3cdf805f
 litehtml https://github.com/litehtml/litehtml.git 2a106e4e7fb9472e30296693e26c496924a5ba0f master-2026-12-09
 curl https://github.com/curl/curl.git curl-8_11_1 curl-8_11_1
 kit https://github.com/Native-Webos/webos-native-app-kit.git ff3011e1336622ad2593d1f3796c561cb519c54f main-2026-12-09
+nanosvg https://github.com/memononen/nanosvg.git 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 master-239e102

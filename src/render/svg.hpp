@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+// SVG documents drawn as images: inline <svg> elements and SVG files (img, CSS backgrounds), with nanosvg.
+// nanosvg draws paths, basic shapes, gradients, transforms and presentation attributes; it has no <use>,
+// <text>, <style> sheets, masks, clip paths or filters, which then draw nothing.
+#pragma once
+
+#include "lightwebview_render.hpp"
+
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <tuple>
+
+namespace lwv::render {
+
+class Svg {
+ public:
+    // Null if the source is not an SVG document nanosvg can read.
+    static std::shared_ptr<Svg> parse(std::string source);
+    // True if bytes look like an SVG document (for content fetched as an image).
+    static bool sniff(const std::string &bytes);
+
+    // Intrinsic size in CSS pixels (width/height, else the viewBox; 300x150 without either).
+    float width() const { return width_; }
+    float height() const { return height_; }
+
+    enum class Fill { Keep, None, Color };
+    // The picture at w x h pixels, letterboxed as preserveAspectRatio="xMidYMid meet" does. currentColor
+    // becomes `current`; fill (Fill::None, Fill::Color) is given to the root element, so shapes without a
+    // fill of their own take it. Results are cached. Null if it cannot be drawn.
+    std::shared_ptr<const Image> raster(int w, int h, Color current, Fill fill = Fill::Keep, Color fill_color = {},
+                                        float density = 1) const;
+
+ private:
+    std::string source_;
+    float width_ = 300, height_ = 150;
+    mutable std::mutex mutex_;
+    mutable std::map<std::tuple<int, int, uint32_t, int, uint32_t>, std::shared_ptr<const Image>> cache_;
+};
+
+}  // namespace lwv::render
