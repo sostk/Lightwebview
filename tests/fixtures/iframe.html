@@ -1,0 +1,9 @@
+<!doctype html><html><body>
+<video id="v"></video>
+<iframe src="frame-inner.html"></iframe>
+<script>
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.stream && e.origin === location.origin) document.getElementById('v').src = e.data.stream;
+  });
+</script>
+</body></html>

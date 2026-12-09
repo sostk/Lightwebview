@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+// HTTP through libcurl, loaded at run time (the TV's own libcurl.so.4, as the webOS native app kit
+// does), and a small cookie jar shared by every frame of a browser.
+#pragma once
+
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace lwv {
+
+struct HttpRequest {
+    std::string method = "GET";
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    long timeout_ms = 20000;
+};
+
+struct HttpResponse {
+    long status = 0;  // 0: no response (see error)
+    std::string url;  // after redirects
+    std::vector<std::pair<std::string, std::string>> headers;  // names lowercased, last response only
+    std::string body;
+    std::string error;
+    std::string header(const std::string &lower_name) const;
+};
+
+class CookieJar {
+ public:
+    // A Set-Cookie header received for url.
+    void set_from_header(const std::string &url, const std::string &value);
+    // document.cookie = "..." for a page at url (HttpOnly cannot be set from script).
+    void set_from_script(const std::string &url, const std::string &value);
+    // The Cookie header for url; for_script leaves out HttpOnly cookies.
+    std::string header_for(const std::string &url, bool for_script = false) const;
+
+ private:
+    struct Cookie {
+        std::string name, value, domain, path;
+        bool host_only = true, secure = false, http_only = false;
+    };
+    void set(const std::string &url, const std::string &value, bool from_script);
+    mutable std::mutex mutex_;
+    std::vector<Cookie> cookies_;
+};
+
+class Http {
+ public:
+    // Loads libcurl.so.4; false (with why) when it cannot be loaded.
+    static bool available(std::string *why = nullptr);
+    // Blocking request; cookies from jar are sent and stored when jar is not null.
+    static HttpResponse perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent);
+};
+
+// URL parts (scheme, host, path) from an absolute URL; empty strings when it is not one.
+struct UrlParts {
+    std::string scheme, host, path;
+};
+UrlParts split_url(const std::string &url);
+
+}  // namespace lwv

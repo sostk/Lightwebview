@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Fetches the pinned sources in deps.lock into third_party/. libcurl is only needed for its headers:
+# the library itself is loaded at run time (libcurl.so.4 is on webOS and every Linux desktop).
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$root/third_party"
+grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
+    [ -n "$name" ] || continue
+    dest="$root/third_party/$name"
+    if [ "$name" = curl ]; then
+        [ -f "$dest/include/curl/curl.h" ] && continue
+        tmp=$(mktemp -d)
+        git -c advice.detachedHead=false clone -q --depth 1 --branch "$commit" "$url" "$tmp/curl"
+        mkdir -p "$dest"
+        cp -r "$tmp/curl/include" "$dest/" && cp "$tmp/curl/COPYING" "$dest/"
+        rm -rf "$tmp"
+        continue
+    fi
+    if [ ! -d "$dest/.git" ]; then
+        git clone -q "$url" "$dest"
+    fi
+    git -C "$dest" fetch -q origin "$commit" 2>/dev/null || git -C "$dest" fetch -q --tags origin
+    git -C "$dest" -c advice.detachedHead=false checkout -q "$commit"
+    echo "$name at $tag ($commit)"
+done

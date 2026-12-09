@@ -1,0 +1,10 @@
+<!doctype html><html><head></head><body>
+<script>
+  setTimeout(function () {
+    var s = document.createElement('script');
+    s.src = 'loader.js';
+    s.onload = function () { window.loaderLoaded = true; };
+    document.head.appendChild(s);
+  }, 200);
+</script>
+</body></html>

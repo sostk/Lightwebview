@@ -1,0 +1,8 @@
+<!doctype html><html><body><div id="d"></div>
+<script>
+  // Scripts set through innerHTML never run; the image it adds is still requested.
+  document.getElementById('d').innerHTML = '<script>fetch("/stream/should-not.m3u8")<\/script><img src="/img/poster.jpg">';
+  document.addEventListener('DOMContentLoaded', function () { fetch('/stream/dcl.m3u8'); });
+  window.onload = function () { fetch('/stream/onload.m3u8'); };
+</script>
+</body></html>

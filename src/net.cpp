@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MIT
+#include "net.hpp"
+
+#include <curl/curl.h>
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+
+namespace lwv {
+
+namespace {
+
+struct CurlApi {
+    CURLcode (*global_init)(long);
+    CURL *(*easy_init)();
+    CURLcode (*easy_setopt)(CURL *, CURLoption, ...);
+    CURLcode (*easy_perform)(CURL *);
+    CURLcode (*easy_getinfo)(CURL *, CURLINFO, ...);
+    void (*easy_cleanup)(CURL *);
+    const char *(*easy_strerror)(CURLcode);
+    curl_slist *(*slist_append)(curl_slist *, const char *);
+    void (*slist_free_all)(curl_slist *);
+    bool ok = false;
+    std::string error;
+};
+
+const CurlApi &curl_api() {
+    static const CurlApi api = [] {
+        CurlApi a{};
+        void *h = dlopen("libcurl.so.4", RTLD_NOW | RTLD_GLOBAL);
+        if (h == nullptr) {
+            a.error = std::string("libcurl.so.4: ") + dlerror();
+            return a;
+        }
+        auto sym = [&](const char *name) { return dlsym(h, name); };
+        a.global_init = reinterpret_cast<decltype(a.global_init)>(sym("curl_global_init"));
+        a.easy_init = reinterpret_cast<decltype(a.easy_init)>(sym("curl_easy_init"));
+        a.easy_setopt = reinterpret_cast<decltype(a.easy_setopt)>(sym("curl_easy_setopt"));
+        a.easy_perform = reinterpret_cast<decltype(a.easy_perform)>(sym("curl_easy_perform"));
+        a.easy_getinfo = reinterpret_cast<decltype(a.easy_getinfo)>(sym("curl_easy_getinfo"));
+        a.easy_cleanup = reinterpret_cast<decltype(a.easy_cleanup)>(sym("curl_easy_cleanup"));
+        a.easy_strerror = reinterpret_cast<decltype(a.easy_strerror)>(sym("curl_easy_strerror"));
+        a.slist_append = reinterpret_cast<decltype(a.slist_append)>(sym("curl_slist_append"));
+        a.slist_free_all = reinterpret_cast<decltype(a.slist_free_all)>(sym("curl_slist_free_all"));
+        if (!a.global_init || !a.easy_init || !a.easy_setopt || !a.easy_perform || !a.easy_getinfo ||
+            !a.easy_cleanup || !a.easy_strerror || !a.slist_append || !a.slist_free_all) {
+            a.error = "libcurl.so.4 lacks a needed function";
+            return a;
+        }
+        a.global_init(CURL_GLOBAL_DEFAULT);
+        a.ok = true;
+        return a;
+    }();
+    return api;
+}
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    return s;
+}
+
+std::string trim(const std::string &s) {
+    size_t b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
+    return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+}
+
+size_t on_body(char *p, size_t size, size_t n, void *ud) {
+    static_cast<std::string *>(ud)->append(p, size * n);
+    return size * n;
+}
+
+struct HeaderSink {
+    HttpResponse *response;
+    CookieJar *jar;
+    std::string url;  // the URL this header block answers (updated on redirects)
+};
+
+size_t on_header(char *p, size_t size, size_t n, void *ud) {
+    auto *sink = static_cast<HeaderSink *>(ud);
+    std::string line(p, size * n);
+    if (line.rfind("HTTP/", 0) == 0) {
+        sink->response->headers.clear();  // a new response (redirect or 100-continue)
+        return size * n;
+    }
+    const size_t colon = line.find(':');
+    if (colon == std::string::npos) return size * n;
+    std::string name = lower(trim(line.substr(0, colon))), value = trim(line.substr(colon + 1));
+    if (name == "set-cookie" && sink->jar != nullptr) sink->jar->set_from_header(sink->url, value);
+    if (name == "location" && !value.empty()) {
+        // Cookies on a redirect belong to the URL being left; the next block answers the new one.
+        // (Relative locations keep the old origin, which is what cookie matching needs.)
+        if (value.find("://") != std::string::npos) sink->url = value;
+    }
+    sink->response->headers.emplace_back(std::move(name), std::move(value));
+    return size * n;
+}
+
+bool domain_match(const std::string &host, const std::string &domain, bool host_only) {
+    if (host_only) return host == domain;
+    if (host == domain) return true;
+    return host.size() > domain.size() && host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
+           host[host.size() - domain.size() - 1] == '.';
+}
+
+bool path_match(const std::string &req, const std::string &cookie) {
+    if (req == cookie) return true;
+    if (req.rfind(cookie, 0) != 0) return false;
+    return cookie.back() == '/' || req[cookie.size()] == '/';
+}
+
+}  // namespace
+
+UrlParts split_url(const std::string &url) {
+    UrlParts u;
+    const size_t s = url.find("://");
+    if (s == std::string::npos) return u;
+    u.scheme = lower(url.substr(0, s));
+    size_t h = s + 3, end = url.find_first_of("/?#", h);
+    std::string authority = url.substr(h, end == std::string::npos ? std::string::npos : end - h);
+    if (const size_t at = authority.rfind('@'); at != std::string::npos) authority = authority.substr(at + 1);
+    if (!authority.empty() && authority[0] == '[') {
+        u.host = lower(authority.substr(0, authority.find(']') + 1));
+    } else {
+        u.host = lower(authority.substr(0, authority.find(':')));
+    }
+    if (end == std::string::npos || url[end] != '/') {
+        u.path = "/";
+    } else {
+        const size_t q = url.find_first_of("?#", end);
+        u.path = url.substr(end, q == std::string::npos ? std::string::npos : q - end);
+    }
+    return u;
+}
+
+std::string HttpResponse::header(const std::string &lower_name) const {
+    for (const auto &[k, v] : headers) {
+        if (k == lower_name) return v;
+    }
+    return {};
+}
+
+void CookieJar::set_from_header(const std::string &url, const std::string &value) { set(url, value, false); }
+void CookieJar::set_from_script(const std::string &url, const std::string &value) { set(url, value, true); }
+
+void CookieJar::set(const std::string &url, const std::string &value, bool from_script) {
+    const UrlParts u = split_url(url);
+    if (u.host.empty()) return;
+    Cookie c;
+    bool expired = false;
+    size_t pos = 0;
+    bool first = true;
+    while (pos <= value.size()) {
+        size_t semi = value.find(';', pos);
+        std::string part = trim(value.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos));
+        pos = semi == std::string::npos ? value.size() + 1 : semi + 1;
+        const size_t eq = part.find('=');
+        std::string k = trim(part.substr(0, eq)), v = eq == std::string::npos ? "" : trim(part.substr(eq + 1));
+        if (first) {
+            if (eq == std::string::npos || k.empty()) return;
+            c.name = k;
+            c.value = v;
+            first = false;
+            continue;
+        }
+        const std::string key = lower(k);
+        if (key == "domain" && !v.empty()) {
+            std::string d = lower(v[0] == '.' ? v.substr(1) : v);
+            if (!domain_match(u.host, d, false)) return;  // not this site's domain
+            c.domain = d;
+            c.host_only = false;
+        } else if (key == "path" && !v.empty() && v[0] == '/') {
+            c.path = v;
+        } else if (key == "secure") {
+            c.secure = true;
+        } else if (key == "httponly") {
+            if (from_script) return;
+            c.http_only = true;
+        } else if (key == "max-age") {
+            if (!v.empty() && (v[0] == '-' || v == "0")) expired = true;
+        } else if (key == "expires") {
+            struct tm tm {};
+            if (strptime(v.c_str(), "%a, %d %b %Y %H:%M:%S", &tm) != nullptr && timegm(&tm) < time(nullptr)) {
+                expired = true;
+            }
+        }
+    }
+    if (c.domain.empty()) c.domain = u.host;
+    if (c.path.empty()) {
+        const size_t slash = u.path.rfind('/');
+        c.path = slash == 0 || slash == std::string::npos ? "/" : u.path.substr(0, slash);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
+                                  [&](const Cookie &o) {
+                                      return o.name == c.name && o.domain == c.domain && o.path == c.path;
+                                  }),
+                   cookies_.end());
+    if (!expired) cookies_.push_back(std::move(c));
+}
+
+std::string CookieJar::header_for(const std::string &url, bool for_script) const {
+    const UrlParts u = split_url(url);
+    std::string out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &c : cookies_) {
+        if (!domain_match(u.host, c.domain, c.host_only) || !path_match(u.path, c.path)) continue;
+        if (c.secure && u.scheme != "https") continue;
+        if (for_script && c.http_only) continue;
+        if (!out.empty()) out += "; ";
+        out += c.name + "=" + c.value;
+    }
+    return out;
+}
+
+bool Http::available(std::string *why) {
+    const CurlApi &api = curl_api();
+    if (!api.ok && why != nullptr) *why = api.error;
+    return api.ok;
+}
+
+HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
+    HttpResponse r;
+    const CurlApi &api = curl_api();
+    if (!api.ok) {
+        r.error = api.error;
+        return r;
+    }
+    const std::string scheme = split_url(request.url).scheme;
+    if (scheme != "http" && scheme != "https") {
+        r.error = "unsupported URL scheme";
+        return r;
+    }
+    CURL *c = api.easy_init();
+    if (c == nullptr) {
+        r.error = "curl_easy_init failed";
+        return r;
+    }
+    curl_slist *headers = nullptr;
+    bool has_cookie = false;
+    for (const auto &[k, v] : request.headers) {
+        if (lower(k) == "cookie") has_cookie = true;
+        headers = api.slist_append(headers, (k + ": " + v).c_str());
+    }
+    // Cookies for the first URL; redirects to another site get none from us (a known limit).
+    if (jar != nullptr && !has_cookie) {
+        const std::string cookie = jar->header_for(request.url);
+        if (!cookie.empty()) headers = api.slist_append(headers, ("Cookie: " + cookie).c_str());
+    }
+    HeaderSink sink{&r, jar, request.url};
+    api.easy_setopt(c, CURLOPT_URL, request.url.c_str());
+    api.easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    api.easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
+    api.easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    api.easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    api.easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    api.easy_setopt(c, CURLOPT_TIMEOUT_MS, request.timeout_ms);
+    api.easy_setopt(c, CURLOPT_USERAGENT, user_agent.c_str());
+    api.easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    api.easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
+    api.easy_setopt(c, CURLOPT_WRITEDATA, &r.body);
+    api.easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    api.easy_setopt(c, CURLOPT_HEADERDATA, &sink);
+    if (request.method == "HEAD") {
+        api.easy_setopt(c, CURLOPT_NOBODY, 1L);
+    } else if (request.method != "GET") {
+        api.easy_setopt(c, CURLOPT_CUSTOMREQUEST, request.method.c_str());
+        api.easy_setopt(c, CURLOPT_POSTFIELDS, request.body.data());
+        api.easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+    }
+    const CURLcode rc = api.easy_perform(c);
+    if (rc != CURLE_OK) {
+        r.error = api.easy_strerror(rc);
+    } else {
+        api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
+    }
+    char *effective = nullptr;
+    api.easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &effective);
+    r.url = effective != nullptr ? effective : request.url;
+    api.easy_cleanup(c);
+    api.slist_free_all(headers);
+    return r;
+}
+
+}  // namespace lwv

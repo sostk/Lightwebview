@@ -1,0 +1,4 @@
+<!doctype html><html><body><script>
+  // The player frame tells its parent which stream to play.
+  window.parent.postMessage({ stream: new URL('stream/frame.m3u8', location.href).href }, '*');
+</script></body></html>

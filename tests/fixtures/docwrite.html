@@ -1,0 +1,11 @@
+<!doctype html><html><body>
+<script>document.write('<script src="written.js"><\/script>');</script>
+<script>
+  // written.js ran before this script, as in browsers.
+  var v = document.createElement('video');
+  var s = document.createElement('source');
+  s.src = window.WRITTEN_STREAM;
+  v.appendChild(s);
+  document.body.appendChild(v);
+</script>
+</body></html>

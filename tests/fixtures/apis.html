@@ -1,0 +1,24 @@
+<!doctype html><html><head><title>apis</title></head><body class="a b"><p id="p" data-stream-id="42">x</p>
+<script>
+  var ok = [];
+  var u = new URL('../x/y.m3u8?a=1&b=two words#h', 'https://example.com/dir/page.html');
+  ok.push(u.href === 'https://example.com/x/y.m3u8?a=1&b=two%20words#h');
+  ok.push(u.searchParams.get('b') === 'two words' && u.pathname === '/x/y.m3u8' && u.origin === 'https://example.com');
+  u.searchParams.set('a', '2');
+  ok.push(u.search === '?a=2&b=two+words');
+  ok.push(atob(btoa('hello')) === 'hello');
+  ok.push(new TextDecoder().decode(new TextEncoder().encode('héllo')) === 'héllo');
+  ok.push(document.querySelector('#p').dataset.streamId === '42');
+  ok.push(document.body.classList.contains('b') && document.querySelectorAll('p').length === 1);
+  ok.push(document.title === 'apis' && document.getElementById('p') instanceof HTMLParagraphElement);
+  ok.push(document.getElementById('p') === document.querySelector('p'));
+  document.cookie = 'sid=xyz; path=/';
+  ok.push(document.cookie.indexOf('sid=xyz') >= 0);
+  var el = document.createElement('div');
+  el.style.display = 'none';
+  ok.push(el.getAttribute('style') === 'display: none' && el.style.display === 'none');
+  ok.push(typeof navigator.userAgent === 'string' && navigator.webdriver === false);
+  var all = ok.every(Boolean);
+  fetch('/stream/apis-' + (all ? 'pass' : 'fail-' + ok.indexOf(false)) + '.m3u8?' + document.cookie);
+</script>
+</body></html>

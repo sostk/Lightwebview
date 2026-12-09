@@ -1,0 +1,3 @@
+/third_party/
+/build*/
+__pycache__/
