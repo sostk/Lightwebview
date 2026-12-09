@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lwv-view links the native app kit, so it (not the engine libraries) is GPL-3.0-or-later.
-add_executable(lwv-view main.cpp media_host.cpp)
+add_executable(lwv-view main.cpp media_host.cpp mse_source.cpp)
 target_link_libraries(lwv-view PRIVATE lightwebview_render wnk_app wnk_media_ffmpeg)
 target_compile_features(lwv-view PRIVATE cxx_std_20)
 

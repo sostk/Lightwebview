@@ -39,6 +39,16 @@ struct MediaState {
 // Plays the media of <video> and <audio> elements. Called on the engine thread (the thread that calls
 // open() and run_for()); ids are unique for a Browser. Without one, media elements take URLs and
 // report them as requests but never play.
+// A whole segment of what a page appended to a SourceBuffer: an initialisation segment (MP4 ftyp+moov,
+// WebM EBML header to Tracks) or a media segment (MP4 [styp] moof+mdat, a WebM Cluster) with the
+// presentation times it covers.
+struct MseSegment {
+    bool init = false;
+    int init_serial = 0;       // media segments: the init segment (counted from 1 per buffer) they follow
+    double start = 0, end = 0;  // media segments: seconds
+    std::string bytes;
+};
+
 class MediaHost {
  public:
     virtual ~MediaHost() = default;
@@ -52,6 +62,22 @@ class MediaHost {
     virtual void set_volume(int id, double volume, bool muted) = 0;
     // The element's document went away (navigation, closed frame) or its source was removed.
     virtual void unload(int id) = 0;
+
+    // MediaSource (Media Source Extensions). Pages get it when the host answers true for some type here:
+    // their players (YouTube, dash.js, hls.js, Shaka) download segments themselves and append them. Any
+    // thread (MediaSource.isTypeSupported); mime is "video/mp4; codecs=\"avc1.640028\"" and the like.
+    virtual bool mse_supported(const std::string & /*mime*/) const { return false; }
+    // Media element id plays a MediaSource from now on (instead of a URL).
+    virtual void mse_open(int /*id*/, bool /*video*/, bool /*autoplay*/) {}
+    // A SourceBuffer, numbered from 0 in the order the page added them.
+    virtual void mse_add_buffer(int /*id*/, int /*buffer*/, const std::string & /*mime*/) {}
+    // What the page appended, split by the engine into whole segments (MseSegment), in order.
+    virtual void mse_append(int /*id*/, int /*buffer*/, std::shared_ptr<const MseSegment> /*segment*/) {}
+    // SourceBuffer.remove(): media segments within [start, end) seconds may go.
+    virtual void mse_remove(int /*id*/, int /*buffer*/, double /*start*/, double /*end*/) {}
+    virtual void mse_duration(int /*id*/, double /*seconds*/) {}
+    // MediaSource.endOfStream(): nothing more will be appended (until the next append, which reopens it).
+    virtual void mse_end(int /*id*/, bool /*ended*/) {}
 };
 
 struct Options {

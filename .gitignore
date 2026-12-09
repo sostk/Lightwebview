@@ -4,3 +4,4 @@ __pycache__/
 /tests/render/clip.mp4
 /tests/render/tone.mp3
 /tests/render/hls/
+/tests/render/mse/

@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "lightwebview.hpp"
+#include "mse.hpp"
 #include "net.hpp"
 
 #include <vector>
@@ -110,6 +111,14 @@ struct Browser::Impl {
         MediaState state;
     };
     std::map<int, MediaElement> media;
+    // MediaSource attached to media element id: its SourceBuffers.
+    struct MseBuffer {
+        MseParser parser;
+        MseBufferInfo info;
+        size_t quota;
+        MseBuffer(bool webm, size_t q) : parser(webm), quota(q) {}
+    };
+    std::map<int, std::vector<MseBuffer>> mse;
     int next_media = 1;
     int media_id(Frame *frame, lxb_dom_node_t *node);  // creates one
     void media_load(Frame *frame, lxb_dom_node_t *node, bool autoplay_attr);

@@ -108,7 +108,8 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
+    N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED
 };
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
@@ -248,6 +249,94 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 });
             }
             return JS_UNDEFINED;
+        }
+        // --- MediaSource (MediaHost::mse_*): the element's buffers, by index -------------------------
+        case N_MSE_SUPPORTED:  // (mime)
+            return JS_NewBool(ctx, b->opt.media && b->opt.media->mse_supported(arg(0)));
+        case N_MSE_OPEN: {  // (element): it plays a MediaSource now
+            if (!b->opt.media || argc < 1) return JS_FALSE;
+            lxb_dom_node_t *n = node_of(b, argv[0]);
+            if (n == nullptr) return JS_FALSE;
+            const int id = b->media_id(f, n);
+            b->mse[id].clear();
+            b->media[id].state = {};
+            b->media[id].state.phase = MediaState::Phase::Opening;
+            b->opt.media->mse_open(id, tag_name(n) == "video", has_attr(n, "autoplay"));
+            return JS_TRUE;
+        }
+        case N_MSE_ADD:
+        case N_MSE_APPEND:
+        case N_MSE_REMOVE:
+        case N_MSE_ABORT:
+        case N_MSE_DURATION:
+        case N_MSE_END: {
+            if (!b->opt.media || argc < 1) return JS_UNDEFINED;
+            lxb_dom_node_t *n = node_of(b, argv[0]);
+            if (n == nullptr) return JS_UNDEFINED;
+            const int id = b->media_id(f, n);
+            auto &buffers = b->mse[id];
+            double x = 0, y = 0;
+            if (magic == N_MSE_DURATION || magic == N_MSE_END) {
+                if (argc > 1) JS_ToFloat64(ctx, &x, argv[1]);
+                if (magic == N_MSE_DURATION) b->opt.media->mse_duration(id, x);
+                else b->opt.media->mse_end(id, JS_ToBool(ctx, argv[1]));
+                return JS_UNDEFINED;
+            }
+            if (magic == N_MSE_ADD) {  // (element, mime): the buffer's index
+                const std::string mime = arg(1);
+                std::string lower = mime;
+                for (char &c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                const bool webm = lower.find("webm") != std::string::npos;
+                // Chrome's limits: 150 MB of video, 12 MB of audio.
+                const size_t quota = lower.rfind("audio", 0) == 0 ? (12u << 20) : (150u << 20);
+                buffers.emplace_back(webm, quota);
+                b->opt.media->mse_add_buffer(id, static_cast<int>(buffers.size()) - 1, mime);
+                return JS_NewInt32(ctx, static_cast<int>(buffers.size()) - 1);
+            }
+            int32_t index = -1;
+            if (argc > 1) JS_ToInt32(ctx, &index, argv[1]);
+            if (index < 0 || static_cast<size_t>(index) >= buffers.size()) return JS_ThrowRangeError(ctx, "no such SourceBuffer");
+            Browser::Impl::MseBuffer &buf = buffers[static_cast<size_t>(index)];
+            if (magic == N_MSE_ABORT) {
+                buf.parser.reset();
+                return JS_UNDEFINED;
+            }
+            if (magic == N_MSE_APPEND) {  // (element, index, bytes): "" or an error ("quota", or why it failed)
+                const std::string data = argc > 2 ? bytes_of(ctx, argv[2]) : std::string();
+                if (buf.info.bytes + data.size() > buf.quota) return JS_NewString(ctx, "quota");
+                std::vector<std::shared_ptr<MseSegment>> segments;
+                std::string error;
+                const bool ok = buf.parser.feed(data, &segments, &error);
+                for (auto &s : segments) {
+                    if (!s->init) buf.info.add(s->start, s->end, s->bytes.size());
+                    b->opt.media->mse_append(id, index, std::move(s));
+                }
+                return JS_NewString(ctx, ok ? "" : error.c_str());
+            }
+            // N_MSE_REMOVE (element, index, start, end)
+            if (argc > 2) JS_ToFloat64(ctx, &x, argv[2]);
+            if (argc > 3) JS_ToFloat64(ctx, &y, argv[3]);
+            buf.info.remove(x, y);
+            b->opt.media->mse_remove(id, index, x, y);
+            return JS_UNDEFINED;
+        }
+        case N_MSE_BUFFERED: {  // (element, index): [[start, end], ...]
+            JSValue a = JS_NewArray(ctx);
+            if (argc < 2) return a;
+            lxb_dom_node_t *n = node_of(b, argv[0]);
+            if (n == nullptr) return a;
+            auto it = b->mse.find(b->media_id(f, n));
+            int32_t index = -1;
+            JS_ToInt32(ctx, &index, argv[1]);
+            if (it == b->mse.end() || index < 0 || static_cast<size_t>(index) >= it->second.size()) return a;
+            uint32_t i = 0;
+            for (const auto &[s, e] : it->second[static_cast<size_t>(index)].info.ranges()) {
+                JSValue r = JS_NewArray(ctx);
+                JS_SetPropertyUint32(ctx, r, 0, JS_NewFloat64(ctx, s));
+                JS_SetPropertyUint32(ctx, r, 1, JS_NewFloat64(ctx, e));
+                JS_SetPropertyUint32(ctx, a, i++, r);
+            }
+            return a;
         }
         case N_SET_TIMER: {  // (fn, ms, repeat, args)
             if (argc < 1) return JS_NewInt32(ctx, 0);
@@ -524,6 +613,15 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("activeWindow", 0, native, N_ACTIVE_WINDOW),
     JS_CFUNC_MAGIC_DEF("mediaCommand", 4, native, N_MEDIA_COMMAND),
     JS_CFUNC_MAGIC_DEF("loadImage", 2, native, N_LOAD_IMAGE),
+    JS_CFUNC_MAGIC_DEF("mseSupported", 1, native, N_MSE_SUPPORTED),
+    JS_CFUNC_MAGIC_DEF("mseOpen", 1, native, N_MSE_OPEN),
+    JS_CFUNC_MAGIC_DEF("mseAdd", 2, native, N_MSE_ADD),
+    JS_CFUNC_MAGIC_DEF("mseAppend", 3, native, N_MSE_APPEND),
+    JS_CFUNC_MAGIC_DEF("mseRemove", 4, native, N_MSE_REMOVE),
+    JS_CFUNC_MAGIC_DEF("mseAbort", 2, native, N_MSE_ABORT),
+    JS_CFUNC_MAGIC_DEF("mseDuration", 2, native, N_MSE_DURATION),
+    JS_CFUNC_MAGIC_DEF("mseEnd", 2, native, N_MSE_END),
+    JS_CFUNC_MAGIC_DEF("mseBuffered", 2, native, N_MSE_BUFFERED),
     JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
@@ -702,6 +800,7 @@ void Browser::Impl::teardown(Frame *f) {
         (void)node;
         if (opt.media) opt.media->unload(id);
         media.erase(id);
+        mse.erase(id);
     }
     f->media_ids.clear();
     ++dom_version;
@@ -1261,6 +1360,7 @@ void Browser::Impl::media_load(Frame *f, lxb_dom_node_t *node, bool autoplay) {
     }
     const int id = media_id(f, node);
     const std::string url = src.empty() ? std::string() : f->resolve(src);
+    if (url.rfind("blob:", 0) == 0) return;  // a MediaSource: the prelude opens it (mseOpen)
     if (url.empty()) {
         opt.media->unload(id);
         media[id].state = {};

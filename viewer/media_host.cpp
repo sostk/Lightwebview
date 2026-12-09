@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "media_host.hpp"
 
+#include "mse_source.hpp"
+
 #include <cmath>
 
 #include "wnk/log.hpp"
@@ -70,13 +72,8 @@ void KitMediaHost::post(std::function<void()> fn) { ctx_.dispatcher().post(std::
 void KitMediaHost::load(int id, bool video, const std::string &url, const std::vector<std::pair<std::string, std::string>> &headers,
                         bool autoplay) {
     post([this, id, video, url, headers, autoplay] {
-        players_.erase(id);  // the old player stops in its destructor
-        Player &p = players_[id];
-        p.video = video;
-        p.want_play = autoplay;
         std::unique_ptr<MediaSource> source;
-        p.adaptive = AdaptiveSource::handles(url);
-        if (p.adaptive) {
+        if (AdaptiveSource::handles(url)) {
             AdaptiveSourceOptions o;
             o.http = ctx_.http();
             o.headers = headers;
@@ -88,41 +85,92 @@ void KitMediaHost::load(int id, bool video, const std::string &url, const std::v
             o.http_stream.headers = headers;
             source = std::make_unique<FfmpegSource>(std::move(o));
         }
-        std::unique_ptr<MediaBackend> backend;
-#if LWV_SOFT_VIDEO
-        auto soft = std::make_unique<SoftBackend>();
-        p.soft = soft.get();
-        backend = std::move(soft);
-#else
-        backend = tv_backend();
-#endif
-        PlaybackOptions po;
-        po.autoplay = autoplay;
-        if (!video) po.video_track = -1;
-        // Room for a whole segment of one stream ahead of the other. HLS with separate audio playlists
-        // (PeerTube) delivers a segment of video before its audio; with the default 4 s, the reader stops
-        // with a full video lane while buffering waits for 2 s of audio, and playback never starts.
-        // The 64 MB byte limit still applies.
-        po.max_queue_us = 30000000;
-        p.controller = std::make_unique<PlaybackController>(std::move(source), std::move(backend), ctx_.dispatcher(), po);
-        p.controller->set_state_callback([this, id](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
-            WNK_LOGI(kCat, "media %d: %s -> %s%s%s", id, play_state_name(from), play_state_name(to), snap.error.empty() ? "" : ": ",
-                     snap.error.c_str());
-            // The snapshot handed to the callback holds the position of the last state change; the
-            // controller's own snapshot() asks the backend where it is now.
-            auto it = players_.find(id);
-            if (it == players_.end() || !it->second.controller) return;
-            PlaybackSnapshot now = it->second.controller->snapshot();
-            now.state = to;
-            now.error = snap.error;
-            if (to == PlayState::Ended && now.duration_us != kNoTime && now.duration_us > 0) now.position_us = now.duration_us;
-            report(id, now);
-        });
         // The URL without its query: tokens and signatures stay out of the log.
         const std::string shown = url.substr(0, std::min(url.find_first_of("?#"), static_cast<size_t>(160)));
-        WNK_LOGI(kCat, "media %d: open %s (%s, %s)", id, shown.c_str(), video ? "video" : "audio", p.controller->backend_name());
-        p.controller->open(url);
+        start(id, video, autoplay, std::move(source), nullptr, url, shown);
+        players_[id].adaptive = AdaptiveSource::handles(url);
     });
+}
+
+void KitMediaHost::start(int id, bool video, bool autoplay, std::unique_ptr<MediaSource> source, MseSource *mse,
+                         const std::string &url, const std::string &shown) {
+    players_.erase(id);  // the old player stops in its destructor
+    Player &p = players_[id];
+    p.video = video;
+    p.want_play = autoplay;
+    p.mse = mse;
+    std::unique_ptr<MediaBackend> backend;
+#if LWV_SOFT_VIDEO
+    auto soft = std::make_unique<SoftBackend>();
+    p.soft = soft.get();
+    backend = std::move(soft);
+#else
+    backend = tv_backend();
+#endif
+    PlaybackOptions po;
+    po.autoplay = autoplay;
+    if (!video) po.video_track = -1;
+    // Room for a whole segment of one stream ahead of the other. HLS with separate audio playlists
+    // (PeerTube) delivers a segment of video before its audio; with the default 4 s, the reader stops
+    // with a full video lane while buffering waits for 2 s of audio, and playback never starts.
+    // The 64 MB byte limit still applies.
+    po.max_queue_us = 30000000;
+    p.controller = std::make_unique<PlaybackController>(std::move(source), std::move(backend), ctx_.dispatcher(), po);
+    p.controller->set_state_callback([this, id](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
+        WNK_LOGI(kCat, "media %d: %s -> %s%s%s", id, play_state_name(from), play_state_name(to), snap.error.empty() ? "" : ": ",
+                 snap.error.c_str());
+        // The snapshot handed to the callback holds the position of the last state change; the
+        // controller's own snapshot() asks the backend where it is now.
+        auto it = players_.find(id);
+        if (it == players_.end() || !it->second.controller) return;
+        PlaybackSnapshot now = it->second.controller->snapshot();
+        now.state = to;
+        now.error = snap.error;
+        if (to == PlayState::Ended && now.duration_us != kNoTime && now.duration_us > 0) now.position_us = now.duration_us;
+        report(id, now);
+    });
+    WNK_LOGI(kCat, "media %d: open %s (%s, %s)", id, shown.c_str(), video ? "video" : "audio", p.controller->backend_name());
+    p.controller->open(url);
+}
+
+// --- MediaSource: the page appends; MseSource plays what it appended -----------------------------------
+
+bool KitMediaHost::mse_supported(const std::string &mime) const { return MseSource::supported(mime); }
+
+void KitMediaHost::mse_open(int id, bool video, bool autoplay) {
+    post([this, id, video, autoplay] {
+        auto source = std::make_unique<MseSource>();
+        MseSource *mse = source.get();
+        start(id, video, autoplay, std::move(source), mse, "mse:", "MediaSource");
+    });
+}
+
+void KitMediaHost::with_mse(int id, std::function<void(MseSource &)> fn) {
+    post([this, id, fn = std::move(fn)] {
+        auto it = players_.find(id);
+        if (it != players_.end() && it->second.mse != nullptr) fn(*it->second.mse);
+    });
+}
+
+void KitMediaHost::mse_add_buffer(int id, int buffer, const std::string &mime) {
+    WNK_LOGI(kCat, "media %d: SourceBuffer %d %s", id, buffer, mime.c_str());
+    with_mse(id, [buffer, mime](MseSource &m) { m.add_buffer(buffer, mime); });
+}
+
+void KitMediaHost::mse_append(int id, int buffer, std::shared_ptr<const MseSegment> segment) {
+    with_mse(id, [buffer, segment = std::move(segment)](MseSource &m) { m.append(buffer, segment); });
+}
+
+void KitMediaHost::mse_remove(int id, int buffer, double start, double end) {
+    with_mse(id, [buffer, start, end](MseSource &m) { m.remove(buffer, start, end); });
+}
+
+void KitMediaHost::mse_duration(int id, double seconds) {
+    with_mse(id, [seconds](MseSource &m) { m.set_duration(seconds); });
+}
+
+void KitMediaHost::mse_end(int id, bool ended) {
+    with_mse(id, [ended](MseSource &m) { m.set_ended(ended); });
 }
 
 void KitMediaHost::play(int id) {

@@ -27,6 +27,16 @@ def make_media():
     if not os.path.exists(os.path.join(HERE, "hls", "index.m3u8")):
         os.makedirs(os.path.join(HERE, "hls"), exist_ok=True)
         ff("-i", "clip.mp4", "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod", "hls/index.m3u8")
+    # MediaSource: DASH segments, 2 s each, keyframes every second; fMP4 (H.264, AAC) and WebM (VP9, Opus).
+    for kind, video, audio in (("mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p"], ["-c:a", "aac", "-b:a", "96k"]),
+                               ("webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "600k"],
+                                ["-c:a", "libopus", "-b:a", "64k", "-dash_segment_type", "webm"])):
+        if not os.path.exists(os.path.join(HERE, "mse", kind, "index.mpd")):
+            os.makedirs(os.path.join(HERE, "mse", kind), exist_ok=True)
+            ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+               "-t", "8", *video, "-g", "30", "-keyint_min", "30", "-sc_threshold", "0", *audio, "-f", "dash", "-seg_duration", "2",
+               "-use_template", "1", "-use_timeline", "0", "-init_seg_name", "init-$RepresentationID$.$ext$",
+               "-media_seg_name", "seg-$RepresentationID$-$Number$.$ext$", "mse/%s/index.mpd" % kind)
     if not os.path.exists(os.path.join(HERE, "tone.mp3")):
         ff("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame", "tone.mp3")
 
@@ -50,6 +60,13 @@ CASES = [
      [r"other page loaded"]),
     # Six players opening their audio on six threads at once (crashed before SDL audio set-up was serialized).
     ("many.html", "wait@2500,wait@10", [r"all 6 playing"]),
+    # MediaSource: segments appended to a video and an audio SourceBuffer; buffered, play, a seek, the end.
+    ("mse.html?mp4", "wait@6000,wait@10",
+     [r"mp4 supported true,true av1 false", r"buffered video 0\.\d-8\.\d audio 0\.0-8\.0", r"mse playing",
+      r"seeked to 5", r"after the seek 5\.\d", r"ended at 8\.\d"]),
+    ("mse.html?webm", "wait@6000,wait@10",
+     [r"webm supported true,true", r"buffered video 0\.0-8\.0 audio 0\.0-8\.0", r"mse playing", r"seeked to 5",
+      r"ended at 8\.\d"]),
     # Thumbnails as YouTube lays them out: hidden until load adds a class, absolute, object-fit, padding boxes.
     ("thumbs.html", "wait@2200,wait@10", [r"thumb loaded 64x64"]),
     # SVG: inline (CSS currentColor fill, own colours), a file, a data: URL; images keep their CSS size.

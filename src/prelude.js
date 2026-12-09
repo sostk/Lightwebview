@@ -558,18 +558,25 @@
     define(p, 'src', function () { const v = this.getAttribute('src'); return v === null ? '' : (native.resolve(v) || v); }, function (v) {
       const st = state(this);
       if (host) { st.paused = true; st.ended = false; st.ready = 0; st.time = 0; st.duration = NaN; st.error = null; }
+      if (this._mse && this._mse._media === this) { const old = this._mse; this._mse = null; old._media = null; old.readyState = 'closed'; native.post(() => dispatch(old, new Event('sourceclose'))); }
       this.setAttribute('src', toStr(v));
       const ms = blobs.get(toStr(v));
       if (typeof MediaSource === 'function' && ms instanceof MediaSource) ms._attach(this);
     });
-    define(p, 'srcObject', function () { return this._srcObject || null; }, function (v) { this._srcObject = v; });
+    define(p, 'srcObject', function () { return this._srcObject || null; }, function (v) {
+      this._srcObject = v;
+      if (typeof MediaSource === 'function' && v instanceof MediaSource) v._attach(this);
+    });
     define(p, 'currentSrc', function () { const s = this.src; if (s) return s; const so = this.querySelector('source'); return so ? so.src : ''; });
     define(p, 'paused', function () { return state(this).paused; });
     define(p, 'ended', function () { return state(this).ended; });
     define(p, 'seeking', function () { return state(this).seeking; });
     define(p, 'readyState', function () { return host ? state(this).ready : 4; });
     define(p, 'networkState', function () { return host ? (state(this).phase === 'idle' ? 0 : 2) : 1; });
-    define(p, 'duration', function () { return state(this).duration; });
+    define(p, 'duration', function () {
+      const d = state(this).duration;
+      return this._mse && this._mse._media === this && !(d > 0) ? this._mse.duration : d;
+    });
     define(p, 'error', function () { return state(this).error; });
     define(p, 'currentTime', function () { return state(this).time; }, function (v) {
       const st = state(this);
@@ -582,7 +589,23 @@
     define(p, 'playbackRate', function () { return state(this).rate; }, function (v) { state(this).rate = +v; later(this, 'ratechange'); });
     define(p, 'defaultPlaybackRate', () => 1, () => {});
     const ranges = (end) => timeRangesOf(end > 0 ? [[0, end]] : []);
-    define(p, 'buffered', function () { return ranges(host ? state(this).time : 0); });
+    // A MediaSource: what all its buffers hold (the intersection of their ranges).
+    const mseBuffered = (ms) => {
+      let out = null;
+      for (const b of ms.sourceBuffers) {
+        const r = b.buffered, list = [];
+        for (let i = 0; i < r.length; i++) list.push([r.start(i), r.end(i)]);
+        if (out === null) { out = list; continue; }
+        const both = [];
+        for (const [s1, e1] of out) for (const [s2, e2] of list) { const s = Math.max(s1, s2), e = Math.min(e1, e2); if (e > s) both.push([s, e]); }
+        out = both;
+      }
+      return timeRangesOf(out || []);
+    };
+    define(p, 'buffered', function () {
+      if (this._mse && this._mse._media === this) return mseBuffered(this._mse);
+      return ranges(host ? state(this).time : 0);
+    });
     define(p, 'played', function () { return ranges(host ? state(this).time : 0); });
     define(p, 'seekable', function () { const d = state(this).duration; return ranges(isFinite(d) ? d : 0); });
     // Chrome has no audioTracks or videoTracks (behind a flag), and players test for them.
@@ -639,8 +662,13 @@
         st.ready = 4; fire('loadeddata'); fire('canplay'); fire('canplaythrough');
       }
       if (st.seeking && s.phase !== 'seeking') {
-        st.seeking = false; st.time = s.position; fire('seeked'); fire('timeupdate');
+        // The time asked for, as browsers report it: the player resumes at the keyframe before it and
+        // reports positions behind it for a moment, which are not shown (time does not go back).
+        st.seeking = false; st.holdUntil = native.now() + 3000; fire('seeked'); fire('timeupdate');
+      } else if (!st.seeking && st.holdUntil > native.now() && s.position < st.time && s.phase === 'playing') {
+        // still behind the target
       } else if (!st.seeking && s.position !== st.time && s.phase !== 'opening') {
+        st.holdUntil = 0;
         st.time = s.position;
         const now = native.now();
         if (now - st.lastUpdate >= 250) { st.lastUpdate = now; fire('timeupdate'); }
@@ -654,7 +682,13 @@
       if (s.phase === 'paused' && prev === 'playing' && !st.paused) { st.paused = true; fire('pause'); }
       if (s.phase === 'ended' && !st.ended) {
         if (el.loop) { native.mediaCommand(el, 'seek', 0); native.mediaCommand(el, 'play'); }
-        else { st.ended = true; if (!st.paused) { st.paused = true; fire('pause'); } fire('timeupdate'); fire('ended'); }
+        else {
+          st.ended = true;
+          const d = el.duration;  // the end is the duration, as in a browser (a MediaSource's is the page's)
+          if (d > 0 && isFinite(d)) st.time = d;
+          if (!st.paused) { st.paused = true; fire('pause'); }
+          fire('timeupdate'); fire('ended');
+        }
       }
       if (s.phase === 'error' && prev !== 'error') {
         st.error = { code: 4, message: s.error, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
@@ -1907,6 +1941,145 @@
     }
   });
 
+  // MediaSource played by the host (MediaHost::mse_*): the engine splits what is appended into segments
+  // and keeps their times (buffered); the host demuxes and plays them.
+  function installMse() {
+    const bad = (name, msg) => new DOMException(msg || name, name);
+    class MseSourceBuffer extends EventTarget {
+      constructor(type, source, index) {
+        super();
+        this._type = type; this._source = source; this._index = index; this._queue = 0;
+        this._mode = 'segments'; this.updating = false; this._offset = 0;
+        this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+        this.audioTracks = []; this.videoTracks = []; this.textTracks = [];
+        for (const h of ['onupdatestart', 'onupdate', 'onupdateend', 'onerror', 'onabort']) this[h] = null;
+      }
+      get mode() { return this._mode; }
+      set mode(v) { this._mode = v === 'sequence' ? 'sequence' : 'segments'; }
+      // Moving the timeline (not done: segments keep their own times).
+      get timestampOffset() { return this._offset; }
+      set timestampOffset(v) { if (this.updating) throw bad('InvalidStateError'); this._offset = +v || 0; }
+      get buffered() {
+        const el = this._source._media;
+        if (!el || this._source._removed(this)) return timeRangesOf([]);
+        return timeRangesOf(native.mseBuffered(el, this._index));
+      }
+      _check() {
+        if (this._source._removed(this)) throw bad('InvalidStateError', 'This SourceBuffer has been removed from the parent media source.');
+        if (this.updating) throw bad('InvalidStateError', 'This SourceBuffer is still processing an operation.');
+      }
+      // The operation runs at once; its events follow as a task, as in a browser.
+      _finish(error) {
+        const serial = ++this._queue;
+        this.updating = true;
+        native.post(() => {
+          if (serial !== this._queue) return;  // aborted
+          dispatch(this, new Event('updatestart'));
+          this.updating = false;
+          if (error) {
+            dispatch(this, new Event('error'));
+          } else {
+            dispatch(this, new Event('update'));
+          }
+          dispatch(this, new Event('updateend'));
+          if (error) this._source.endOfStream('decode');
+        });
+      }
+      appendBuffer(data) {
+        this._check();
+        const ms = this._source;
+        if (ms.readyState === 'ended') { ms._setState('open'); native.mseEnd(ms._media, false); }
+        const r = native.mseAppend(ms._media, this._index, data);
+        if (r === 'quota') throw bad('QuotaExceededError', 'The SourceBuffer is full, and cannot free space to append additional buffers.');
+        if (r) console.warn('MediaSource: ' + r);
+        this._finish(!!r);
+      }
+      appendBufferAsync(data) { return new Promise((res, rej) => { try { this.appendBuffer(data); this.addEventListener('updateend', () => res(), { once: true }); } catch (e) { rej(e); } }); }
+      remove(start, end) {
+        this._check();
+        start = +start; end = +end;
+        if (!(start >= 0) || !(end > start)) throw new TypeError('Failed to remove: invalid range');
+        native.mseRemove(this._source._media, this._index, start, end);
+        this._finish(false);
+      }
+      abort() {
+        if (this._source._removed(this)) throw bad('InvalidStateError');
+        if (this.updating) {
+          this._queue++;
+          this.updating = false;
+          native.post(() => { dispatch(this, new Event('abort')); dispatch(this, new Event('updateend')); });
+        }
+        native.mseAbort(this._source._media, this._index);
+      }
+      changeType(t) { this._check(); this._type = toStr(t); }
+    }
+    class MseMediaSource extends EventTarget {
+      constructor() {
+        super();
+        this.readyState = 'closed'; this._duration = NaN; this._all = [];
+        this.sourceBuffers = listOf([]); this.activeSourceBuffers = this.sourceBuffers;
+        for (const h of ['onsourceopen', 'onsourceended', 'onsourceclose']) this[h] = null;
+      }
+      static isTypeSupported(t) { return typeof t === 'string' && t !== '' && native.mseSupported(t); }
+      static get canConstructInDedicatedWorker() { return false; }
+      get handle() { return this; }
+      get duration() { return this._duration; }
+      set duration(v) {
+        v = +v;
+        if (!(v >= 0)) throw new TypeError('Failed to set the duration: invalid value');
+        if (this.readyState !== 'open') throw bad('InvalidStateError');
+        this._duration = v;
+        if (this._media) native.mseDuration(this._media, v);
+        if (this._media) native.post(() => dispatch(this._media, new Event('durationchange')));
+      }
+      _removed(sb) { return !this.sourceBuffers.includes(sb); }
+      _setState(s) {
+        this.readyState = s;
+        const type = s === 'open' ? 'sourceopen' : s === 'ended' ? 'sourceended' : 'sourceclose';
+        native.post(() => dispatch(this, new Event(type)));
+      }
+      _attach(el) {
+        if (this._media) return;
+        this._media = el;
+        el._mse = this;
+        if (!native.mseOpen(el)) return;
+        this._setState('open');
+      }
+      addSourceBuffer(type) {
+        type = toStr(type);
+        if (type === '') throw new TypeError('Failed to add a SourceBuffer: the type is empty');
+        if (!MseMediaSource.isTypeSupported(type)) throw bad('NotSupportedError', 'The type provided (\'' + type + '\') is unsupported.');
+        if (this.readyState !== 'open') throw bad('InvalidStateError');
+        const sb = new MseSourceBuffer(type, this, native.mseAdd(this._media, type));
+        this.sourceBuffers.push(sb);
+        return sb;
+      }
+      removeSourceBuffer(sb) {
+        const i = this.sourceBuffers.indexOf(sb);
+        if (i < 0) throw bad('NotFoundError');
+        if (sb.updating) sb.abort();
+        this.sourceBuffers.splice(i, 1);
+      }
+      endOfStream(error) {
+        if (this.readyState !== 'open') throw bad('InvalidStateError');
+        if (this.sourceBuffers.some((b) => b.updating)) throw bad('InvalidStateError');
+        this._setState('ended');
+        if (!error) {
+          // The duration becomes the end of what is buffered.
+          let end = 0;
+          for (const b of this.sourceBuffers) { const r = b.buffered; if (r.length) end = Math.max(end, r.end(r.length - 1)); }
+          if (end > 0 && !(this._duration >= end)) { this._duration = end; native.mseDuration(this._media, end); }
+        }
+        native.mseEnd(this._media, true);
+      }
+      setLiveSeekableRange() {}
+      clearLiveSeekableRange() {}
+    }
+    W('MediaSource', MseMediaSource); W('WebKitMediaSource', MseMediaSource); W('SourceBuffer', MseSourceBuffer);
+    W('SourceBufferList', Array);
+    MediaSource = MseMediaSource;  // the element's src setter tests instanceof
+  }
+
   // MediaSource: players such as hls.js and dash.js require it. Data appended is accepted and dropped;
   // what matters here is that the player goes on to request its playlist and segments.
   const emptyRanges = () => timeRangesOf([]);
@@ -1959,7 +2132,10 @@
   if (!native.mediaHost) {
     W('MediaSource', MediaSource); W('WebKitMediaSource', MediaSource); W('SourceBuffer', SourceBuffer);
     W('SourceBufferList', Array);
-  } W('TimeRanges', TimeRanges);
+  } else if (native.mseSupported('video/mp4; codecs="avc1.42E01E"') || native.mseSupported('video/webm; codecs="vp9"')) {
+    installMse();
+  }
+  W('TimeRanges', TimeRanges);
 
   // --- web components: custom elements, shadow DOM, constructable style sheets ----------------------
   // Shadow roots are document fragments kept by the engine (Frame::shadow_roots); the layout draws them

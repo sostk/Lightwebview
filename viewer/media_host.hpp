@@ -19,6 +19,7 @@
 namespace lwv::viewer {
 
 class SoftBackend;
+class MseSource;
 
 class KitMediaHost : public MediaHost {
  public:
@@ -35,6 +36,13 @@ class KitMediaHost : public MediaHost {
     void seek(int id, double seconds) override;
     void set_volume(int id, double volume, bool muted) override;
     void unload(int id) override;
+    bool mse_supported(const std::string &mime) const override;
+    void mse_open(int id, bool video, bool autoplay) override;
+    void mse_add_buffer(int id, int buffer, const std::string &mime) override;
+    void mse_append(int id, int buffer, std::shared_ptr<const MseSegment> segment) override;
+    void mse_remove(int id, int buffer, double start, double end) override;
+    void mse_duration(int id, double seconds) override;
+    void mse_end(int id, bool ended) override;
 
     // UI thread: draws media element `id` into `logical` (the page's box for it), or leaves the hole the
     // hardware plane shows through.
@@ -52,6 +60,7 @@ class KitMediaHost : public MediaHost {
     struct Player {
         std::unique_ptr<wnk::media::PlaybackController> controller;
         SoftBackend *soft = nullptr;  // owned by the controller; host builds only
+        MseSource *mse = nullptr;     // owned by the controller: a page's MediaSource
         bool video = true;
         wnk::Rect area;               // drawable pixels last given to the backend
         uint64_t last_report_ms = 0;
@@ -64,6 +73,10 @@ class KitMediaHost : public MediaHost {
     bool it_adaptive(int id) const;
     void report(int id, const wnk::media::PlaybackSnapshot &snap);
     void post(std::function<void()> fn);
+    // UI thread: player id with this source (replacing any), opened at url.
+    void start(int id, bool video, bool autoplay, std::unique_ptr<wnk::media::MediaSource> source, MseSource *mse,
+               const std::string &url, const std::string &shown);
+    void with_mse(int id, std::function<void(MseSource &)> fn);
 
     wnk::app::Context &ctx_;
     Browser *browser_ = nullptr;

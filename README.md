@@ -15,7 +15,8 @@ cannot embed the system browser, and for any Linux device.
 * **The browser environment** (`src/prelude.js`): events, DOM interfaces, timers,
   `fetch`, `XMLHttpRequest`, `URL`, storage, `postMessage`, iframes (each with
   its own global object), `document.write`, module scripts, and media elements
-  and `MediaSource` that accept a stream without playing it.
+  and `MediaSource` that accept a stream without playing it (headless) or
+  play it through the app's media host.
 
 Headless, the engine records every request, and the embedding app can block one
 or stop the page when a URL it wants appears.
@@ -56,16 +57,27 @@ or stop the page when a URL it wants appears.
   not scoped), and a standard `TreeWalker`, so Lit components work.
 * Tested embeds: video.js and hls.js players, Internet Archive (Lit and JW
   Player, MP4), Wikimedia Commons (VP9 WebM after its DASH offer fails),
-  PeerTube (HLS with separate audio). Vimeo needs DRM (EME) and YouTube refuses
-  embeds opened directly; neither plays.
-* Players that need `MediaSource` (hls.js, dash.js, Shaka) get none when a
-  media host is present, so they fall back to giving the element the stream
-  URL, which the kit plays natively.
+  PeerTube (HLS with separate audio), YouTube's watch page (MediaSource).
+  Vimeo needs DRM (EME); YouTube embeds opened directly refuse to play.
+* **`MediaSource`** (Media Source Extensions) when the media host plays it
+  (`MediaHost::mse_*`; lwv-view does): players that download segments
+  themselves (YouTube, dash.js, hls.js, Shaka) append fragmented MP4 or WebM.
+  The engine splits appends into whole segments with their times
+  (`src/mse.cpp`: `buffered`, `remove()`, update events, Chrome's quotas); the
+  viewer's `MseSource` (`viewer/mse_source.cpp`) plays each SourceBuffer with
+  an FfmpegSource reading its init segment and media segments in time order
+  and merges them, as the kit's AdaptiveSource plays DASH. A seek reopens each
+  buffer at the segment holding the target (waiting for the page to append
+  it); a new init segment (a quality change) reopens it there. Types: H.264,
+  HEVC and AAC in MP4; VP9 (profile 0) and Opus in WebM; up to 1080p60 SDR.
+  YouTube's watch page plays (VP9 and Opus, its own player and quality
+  changes). Not done: `timestampOffset`, append windows, `sequence` mode,
+  AV1, HDR, EME.
 
 Not yet: text input and keyboard focus, `position: fixed` (scrolls with the
 page), native media controls (`controls` draws an empty bar), italic and
-monospace fonts, icon fonts, per-element volume on the TV, DASH with WebM
-segments. A change to the page builds its styles and layout again for the
+monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
+transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
 whole page (parsed stylesheets are reused); the viewer waits three times as
 long as the last build took before the next, so pages that change all the time
 keep most of a core free.

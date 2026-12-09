@@ -56,7 +56,7 @@ add_custom_command(
         DEPENDS src/prelude.js cmake/embed.cmake
         COMMENT "Embedding the prelude")
 
-add_library(lightwebview STATIC src/browser.cpp src/dom.cpp src/images.cpp src/net.cpp "${LWV_PRELUDE_INC}")
+add_library(lightwebview STATIC src/browser.cpp src/dom.cpp src/images.cpp src/mse.cpp src/net.cpp "${LWV_PRELUDE_INC}")
 target_include_directories(lightwebview
         PUBLIC include
         PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated" "${LWV_THIRD_PARTY}/curl/include")
