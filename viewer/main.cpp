@@ -251,6 +251,14 @@ class Engine {
                              static_cast<unsigned long long>(st.updates_partial - seen.updates_partial), st.partial_ms - seen.partial_ms,
                              static_cast<unsigned long long>(st.layouts - seen.layouts), st.layout_ms - seen.layout_ms,
                              st.record_ms - seen.record_ms, draws.exchange(0), draw_us.exchange(0) / 1000.0);
+                    if (st.builds != seen.builds) {
+                        WNK_LOGI(kCat, "prof: whole builds for styles %llu, size %llu, :has %llu, untracked %llu, other %llu",
+                                 static_cast<unsigned long long>(st.full_for_styles - seen.full_for_styles),
+                                 static_cast<unsigned long long>(st.full_for_size - seen.full_for_size),
+                                 static_cast<unsigned long long>(st.full_for_has - seen.full_for_has),
+                                 static_cast<unsigned long long>(st.full_for_all - seen.full_for_all),
+                                 static_cast<unsigned long long>(st.full_for_other - seen.full_for_other));
+                    }
                     seen = st;
                     script_ms = update_ms = 0;
                     prof_at = now;

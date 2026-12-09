@@ -103,6 +103,10 @@ class Page {
         double build_ms = 0, layout_ms = 0, record_ms = 0;
         uint64_t updates_partial = 0;  // DOM changes applied to the parts they touched, not built again
         double partial_ms = 0;
+        // Why the style tree was built whole after a DOM change: stylesheets changed; the change covered
+        // too much of the page; :has() could apply anywhere; a change not followed node by node (document.write,
+        // adopted sheets, too many changes); the root or something else.
+        uint64_t full_for_styles = 0, full_for_size = 0, full_for_has = 0, full_for_all = 0, full_for_other = 0;
     };
     Stats stats() const;
 

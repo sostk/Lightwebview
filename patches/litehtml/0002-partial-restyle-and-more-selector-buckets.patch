@@ -1,12 +1,16 @@
-# Restyle part of a finalized document, and index selectors by id and by a required attribute too.
+# Restyle part of a finalized document, index selectors by id and required attribute, and parse a
+# page's stylesheets one by one.
 # Lightwebview applies a DOM change to the subtrees it touched (element::replaceChild, then
 # document::style_subtree and finish_updates) when the selectors allow it (selector_attributes lists the
 # attributes they test and what :has() depends on). YouTube's main stylesheet has about 6,300 selectors
 # with no class or tag in their last compound; with the id and attribute buckets 87 are left, and
-# styling one element visits 130 selectors instead of 6,300 (full builds 3x faster on a PC).
+# styling one element visits 130 selectors instead of 6,300.
+# Each page stylesheet's parse is cached alone and the set is put together from copies of its
+# selectors when no sheet uses cascade layers, so a page that adds a <style> parses only that one
+# (YouTube: 13 ms instead of 290 ms on a PC). An @import that arrives drops only sheets that import.
 
 diff --git a/include/litehtml/document.h b/include/litehtml/document.h
-index ab1c75e7..7e55870a 100644
+index ab1c75e7..f51c7cc0 100644
 --- a/include/litehtml/document.h
 +++ b/include/litehtml/document.h
 @@ -1,6 +1,7 @@
@@ -17,6 +21,17 @@ index ab1c75e7..7e55870a 100644
  #include "stylesheet.h"
  #include "encodings.h"
  #include "font_description.h"
+@@ -55,8 +56,8 @@ namespace litehtml
+     // Parsed stylesheets are reused by documents finalized with the same container, mode and stylesheet
+     // texts, so building a document again after a DOM change does not parse its CSS again. A container
+     // whose CSS can change behind the same texts (an @import that finished loading) or that is going
+-    // away must forget its entries.
+-    void css_cache_forget(const document_container* container);
++    // away must forget its entries; for an import, only_imports keeps the sheets that import nothing.
++    void css_cache_forget(const document_container* container, bool only_imports = false);
+ 
+     class document : public std::enable_shared_from_this<document>
+     {
 @@ -238,6 +239,17 @@ namespace litehtml
          void finalize_from_external_root(const std::shared_ptr<element>& root,
                                           const std::string&              master_styles = litehtml::master_css,
@@ -49,7 +64,7 @@ index 7ae0835c..6d928901 100644
  
          virtual string_id   id() const;
 diff --git a/include/litehtml/stylesheet.h b/include/litehtml/stylesheet.h
-index 11826350..a29b117e 100644
+index 11826350..61179217 100644
 --- a/include/litehtml/stylesheet.h
 +++ b/include/litehtml/stylesheet.h
 @@ -82,7 +82,7 @@ namespace litehtml
@@ -70,11 +85,166 @@ index 11826350..a29b117e 100644
      };
  
      class css
+@@ -101,6 +103,8 @@ namespace litehtml
+         css_layer m_outer_layer;
+         // Origin scope of the declarations parsed by this stylesheet, see cascade_scope.
+         std::uint32_t m_cascade_scope = cascade_scope_author;
++        // An @import was parsed: what it brings can change when the imported sheet arrives.
++        bool m_imports = false;
+ 
+       public:
+         const css_selector::vector& selectors() const
+@@ -126,6 +130,19 @@ namespace litehtml
+ 
+         void sort_selectors();
+ 
++        // Whether any rule is in a cascade layer (@layer, or @import with layer()).
++        bool layered() const
++        {
++            return !m_outer_layer.children.empty();
++        }
++        bool imports() const
++        {
++            return m_imports;
++        }
++        // Adds copies of the selectors of an unlayered stylesheet after this one's (their declarations are
++        // shared), as if its text had been parsed here; sort_selectors() must run after.
++        void append_unlayered(const css& other);
++
+       private:
+         void parse_raw_rules(const raw_rule::vector& rules, const std::string& baseurl,
+                              const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
 diff --git a/src/document.cpp b/src/document.cpp
-index d5b80daf..b2a805ad 100644
+index d5b80daf..1be1aa00 100644
 --- a/src/document.cpp
 +++ b/src/document.cpp
-@@ -1608,6 +1608,122 @@ namespace litehtml
+@@ -210,7 +210,8 @@ namespace litehtml
+ 
+     namespace
+     {
+-        // kind 0: the user agent and user stylesheets (a: master, b: user); kind 1: the page's (a).
++        // kind 0: the user agent and user stylesheets (a: master, b: user); kind 1: the page's (a); kind 2: one
++        // of the page's stylesheets parsed alone (a), which kind 1 entries are made from when none is layered.
+         struct css_cache_entry
+         {
+             int                         kind      = 0;
+@@ -218,6 +219,8 @@ namespace litehtml
+             std::vector<std::string>    key;
+             std::shared_ptr<css>        a, b;
+         };
++        // Most kept of each kind: a few whole sets, and the sheets of a page that adds them one by one.
++        constexpr size_t css_cache_max_sheets = 256;
+ 
+         std::mutex                                     g_css_cache_mutex;
+         std::list<std::shared_ptr<css_cache_entry>>    g_css_cache; // most recently used first
+@@ -244,9 +247,17 @@ namespace litehtml
+         {
+             std::lock_guard<std::mutex> lock(g_css_cache_mutex);
+             g_css_cache.push_front(e);
+-            while(g_css_cache.size() > css_cache_max)
++            const size_t max = e->kind == 2 ? css_cache_max_sheets : css_cache_max;
++            size_t       n   = 0;
++            for(auto it = g_css_cache.begin(); it != g_css_cache.end();)
+             {
+-                g_css_cache.pop_back();
++                if((*it)->kind == e->kind && ++n > max)
++                {
++                    it = g_css_cache.erase(it);
++                } else
++                {
++                    ++it;
++                }
+             }
+         }
+ 
+@@ -259,10 +270,12 @@ namespace litehtml
+         }
+     } // namespace
+ 
+-    void css_cache_forget(const document_container* container)
++    void css_cache_forget(const document_container* container, bool only_imports)
+     {
+         std::lock_guard<std::mutex> lock(g_css_cache_mutex);
+-        g_css_cache.remove_if([container](const std::shared_ptr<css_cache_entry>& e) { return e->container == container; });
++        g_css_cache.remove_if([container, only_imports](const std::shared_ptr<css_cache_entry>& e) {
++            return e->container == container && (!only_imports || e->kind != 2 || e->a->imports());
++        });
+     }
+ 
+     void document::finalize_from_external_root(const std::shared_ptr<element>& root, const std::string& master_styles,
+@@ -348,21 +361,63 @@ namespace litehtml
+                 e->container = container();
+                 e->key       = std::move(key);
+                 e->a         = std::make_shared<css>(m_styles); // empty, with its cascade scope
+-                for(size_t i = 0; i < m_css.size(); i++)
++                // Each sheet parsed alone (or found parsed), then put together: a page that adds a sheet
++                // parses only that one. Cascade layers span sheets, so with any the whole set is parsed.
++                bool combined = true;
++                std::vector<std::shared_ptr<css_cache_entry>> parts;
++                for(size_t i = 0; i < m_css.size() && combined; i++)
+                 {
+                     if(skip[i])
+                     {
+                         continue;
+                     }
+-                    const auto&                css = m_css[i];
+-                    media_query_list_list::ptr media;
+-                    if(css.media != "")
++                    const auto&              css = m_css[i];
++                    std::vector<std::string> part_key{m_mode == quirks_mode ? "q" : "s", css.text, css.baseurl, css.media};
++                    auto                     p = css_cache_find(2, container(), part_key);
++                    if(!p)
+                     {
+-                        auto mq_list = parse_media_query_list(css.media, shared_from_this());
+-                        media        = std::make_shared<media_query_list_list>();
+-                        media->add(mq_list);
++                        p            = std::make_shared<css_cache_entry>();
++                        p->kind      = 2;
++                        p->container = container();
++                        p->key       = std::move(part_key);
++                        p->a         = std::make_shared<litehtml::css>(m_styles);
++                        media_query_list_list::ptr media;
++                        if(css.media != "")
++                        {
++                            auto mq_list = parse_media_query_list(css.media, shared_from_this());
++                            media        = std::make_shared<media_query_list_list>();
++                            media->add(mq_list);
++                        }
++                        p->a->parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
++                        css_cache_store(p);
++                    }
++                    combined = !p->a->layered();
++                    parts.push_back(p);
++                }
++                if(combined)
++                {
++                    for(const auto& p : parts)
++                    {
++                        e->a->append_unlayered(*p->a);
++                    }
++                } else
++                {
++                    for(size_t i = 0; i < m_css.size(); i++)
++                    {
++                        if(skip[i])
++                        {
++                            continue;
++                        }
++                        const auto&                css = m_css[i];
++                        media_query_list_list::ptr media;
++                        if(css.media != "")
++                        {
++                            auto mq_list = parse_media_query_list(css.media, shared_from_this());
++                            media        = std::make_shared<media_query_list_list>();
++                            media->add(mq_list);
++                        }
++                        e->a->parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
+                     }
+-                    e->a->parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
+                 }
+                 // Sort css selectors using CSS rules.
+                 e->a->sort_selectors();
+@@ -1608,6 +1663,122 @@ namespace litehtml
          }
      }
  
@@ -250,10 +420,39 @@ index 710f3a26..a611dde7 100644
              candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
          }
 diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
-index cdffcdbb..298e8dd5 100644
+index cdffcdbb..47b9edf0 100644
 --- a/src/stylesheet.cpp
 +++ b/src/stylesheet.cpp
-@@ -546,9 +546,33 @@ namespace litehtml
+@@ -415,6 +415,7 @@ namespace litehtml
+                                 const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                 css_layer* layer)
+     {
++        m_imports = true;
+         auto tokens = rule->prelude;
+         int  index  = 0;
+         skip_whitespace(tokens, index);
+@@ -510,6 +511,20 @@ namespace litehtml
+         return true;
+     }
+ 
++    void css::append_unlayered(const css& other)
++    {
++        m_selectors.reserve(m_selectors.size() + other.m_selectors.size());
++        for(const auto& sel : other.m_selectors)
++        {
++            auto copy = std::make_shared<css_selector>(*sel);
++            if(copy->m_layer == &other.m_outer_layer || !copy->m_layer)
++            {
++                copy->m_layer = &m_outer_layer;
++            }
++            add_selector(copy);
++        }
++    }
++
+     void css::sort_selectors()
+     {
+         // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
+@@ -546,9 +561,33 @@ namespace litehtml
          for(std::uint32_t i = 0; i < m_selectors.size(); i++)
          {
              const auto& r = m_selectors[i]->m_right;
@@ -264,8 +463,7 @@ index cdffcdbb..298e8dd5 100644
 +            const css_attribute_selector* id   = nullptr;
 +            const css_attribute_selector* attr = nullptr;
 +            for(const auto& a : r.m_attrs)
-             {
--                index->by_class[r.m_attrs[0].name].push_back(i);
++            {
 +                if(a.type == select_class && !cls)
 +                {
 +                    cls = &a;
@@ -284,7 +482,8 @@ index cdffcdbb..298e8dd5 100644
 +            {
 +                index->by_id[id->name].push_back(i);
 +            } else if(attr)
-+            {
+             {
+-                index->by_class[r.m_attrs[0].name].push_back(i);
 +                index->by_attr[attr->name].push_back(i);
              } else if(r.m_tag != star_id)
              {

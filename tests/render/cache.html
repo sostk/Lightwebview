@@ -29,7 +29,16 @@ setTimeout(() => {
       d.textContent = 'x';
       d.textContent = 'x';
       document.body.appendChild(d);
-      setTimeout(() => { const r = d.getBoundingClientRect(); console.log('cache step 4: ' + r.width + 'x' + r.height); }, 600);
+      setTimeout(() => {
+        const r = d.getBoundingClientRect();
+        console.log('cache step 4: ' + r.width + 'x' + r.height);
+        // A layered sheet: the set is parsed whole again (layers span sheets); a layered rule loses to
+        // the unlayered height of step 3.
+        const l = document.createElement('style');
+        l.textContent = '@layer base { #box { height: 5px; } } #box.wide { width: 345px; }';
+        document.head.appendChild(l);
+        setTimeout(() => console.log('cache step 5: ' + size()), 600);
+      }, 600);
     }, 600);
   }, 600);
 }, 1500);

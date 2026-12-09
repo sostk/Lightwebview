@@ -144,6 +144,7 @@ class View : public litehtml::document_container {
             const auto t0 = std::chrono::steady_clock::now();
             const bool whole = !doc_ || built_doc_ != frame_->doc || built_gen_ != frame_->generation || frame_->changes_all ||
                                full_builds();
+            if (whole && doc_ && built_doc_ == frame_->doc && built_gen_ == frame_->generation) ++page_.stats.full_for_all;
             if (whole || !update()) {
                 build();
                 ++page_.stats.builds;
@@ -558,7 +559,7 @@ class View : public litehtml::document_container {
             page->css_loading.erase(full);
             // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
             auto v = page->views.find(f);
-            if (v != page->views.end()) litehtml::css_cache_forget(v->second.get());
+            if (v != page->views.end()) litehtml::css_cache_forget(v->second.get(), true);
             page->b.dom_changed(f);  // the tree is built again, with the sheet
         });
     }
@@ -697,6 +698,8 @@ class View : public litehtml::document_container {
     litehtml::element::ptr make_element(lxb_dom_node_t *node, bool in_pre);  // with its subtree; null if not shown
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
+    enum class Why { Style, Root, Big, Has, Other };
+    bool fail(Why why);  // counts why a partial update could not be made; false
     void forget(const litehtml::element::ptr &el);  // drops a subtree from node_of_ and el_of_
     std::set<std::string> selector_attrs_;  // attribute names selectors test, from the last build
     uint64_t style_signature() const;        // of everything the page's styles come from
@@ -919,6 +922,17 @@ bool View::has_inner_in(const litehtml::element::ptr &el) const {
     return false;
 }
 
+bool View::fail(Why why) {
+    auto &st = page_.stats;
+    switch (why) {
+        case Why::Style: ++st.full_for_styles; break;
+        case Why::Big: ++st.full_for_size; break;
+        case Why::Has: ++st.full_for_has; break;
+        case Why::Root: case Why::Other: ++st.full_for_other; break;
+    }
+    return false;
+}
+
 bool View::update() {
     if (frame_->changes.empty()) return true;  // only versions moved (nothing drawn changed)
     // What to build again: nodes, mapped to the nearest one that has an element of its own.
@@ -950,7 +964,7 @@ bool View::update() {
         }
         lxb_dom_node_t *a = n;
         while (a != nullptr && el_of_.find(a) == el_of_.end()) {
-            if (a->type == LXB_DOM_NODE_TYPE_ELEMENT && is_style_node(a)) return false;  // style sheets: build everything
+            if (a->type == LXB_DOM_NODE_TYPE_ELEMENT && is_style_node(a)) return fail(Why::Style);  // style sheets: build everything
             a = flat_parent(a);
         }
         if (a == nullptr) continue;  // not in the drawn tree (display: none ancestors are still mapped)
@@ -960,9 +974,9 @@ bool View::update() {
                 if (p->type == LXB_DOM_NODE_TYPE_ELEMENT && el_of_.count(p) && has_subject(p)) a = p;
             }
         }
-        if (is_style_node(a)) return false;
+        if (is_style_node(a)) return fail(Why::Style);
         litehtml::element::ptr el = el_of_[a];
-        if (!el->parent()) return false;  // the root
+        if (!el->parent()) return fail(Why::Root);  // the root
         if (seen.insert(el.get()).second) anchors.emplace_back(a, el);
     }
     // Only the outermost of nested anchors.
@@ -977,7 +991,7 @@ bool View::update() {
     for (const auto &[node, el] : outer) {
         for (lxb_dom_node_t *n = node; n != nullptr;) {
             if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
-                if (++count > nodes_ / 3 + 50) return false;
+                if (++count > nodes_ / 3 + 50) return fail(Why::Big);
                 const std::string t = tag_name(n);
                 if (t == "style" || t == "link") styles_touched = true;
             }
@@ -992,7 +1006,7 @@ bool View::update() {
         // Shadow trees under it count too, roughly: their hosts' subtrees are walked when built.
     }
     if (styles_touched) {
-        if (style_signature() != style_sig_) return false;
+        if (style_signature() != style_sig_) return fail(Why::Style);
         // The title may have changed (it is not drawn).
         lxb_dom_node_t *t = nullptr;
         std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
@@ -1010,12 +1024,12 @@ bool View::update() {
         for (lxb_dom_node_t *p = flat_parent(node); p != nullptr && !in_pre; p = flat_parent(p)) in_pre = tag_name(p) == "pre";
         auto parent = old->parent();
         // A :has() on any element looks for what was or is now here: any ancestor's style may change.
-        if (!has_inner_.empty() && has_inner_in(old)) return false;
+        if (!has_inner_.empty() && has_inner_in(old)) return fail(Why::Has);
         forget(old);
         auto el = make_element(node, in_pre);
-        if (!el) return false;
-        if (!has_inner_.empty() && has_inner_in(el)) return false;
-        if (!parent->replaceChild(old, el)) return false;
+        if (!el) return fail(Why::Other);
+        if (!has_inner_.empty() && has_inner_in(el)) return fail(Why::Has);
+        if (!parent->replaceChild(old, el)) return fail(Why::Other);
         doc_->style_subtree(el);
     }
     doc_->finish_updates();

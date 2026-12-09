@@ -97,7 +97,7 @@ The viewer (host build; needs SDL2 and ffmpeg for the test media):
 `tools/fetch-deps.sh` checks out the commits in `deps.lock` and applies
 `patches/<name>/*.patch` (litehtml: parsed stylesheets reused between builds,
 selectors indexed by class, id, required attribute and tag, part of a document
-styled again).
+styled again, each stylesheet parsed and cached on its own).
 
 A DOM change restyles only the subtrees it touched: the parent of changed
 children or text; an element whose `style` or other drawn attribute changed;
@@ -152,12 +152,18 @@ in, and the page's clock and the text below the player lag behind. Time to
 first picture about 25 s; while playing about 1.1 cores (mostly rebuilds) and
 270 to 330 MB.
 
-Since then (not yet measured on the TV): the selector index sends YouTube's
+Commit 149c57f on the TV: full builds 0.35 to 4.7 s (were 3.3 to 6.3 s),
+partial updates 5 to 19 ms, but the page was still loading after 75 s and kept
+building whole, each time parsing all its CSS again (2.5 to 3 s) because it
+had added a `<style>`. Now each sheet is parsed once and cached on its own.
+
+On a PC: the selector index sends YouTube's
 6,300 selectors that have no class or tag in their last compound to buckets by
 id and attribute, so styling an element tests 130 selectors instead of 6,300.
 Full builds of the watch page take 0.1 to 0.5 s on a PC (were 0.7 to 2 s),
-small changes are applied in 2 to 7 ms, and while the video plays nothing is
-built again.
+small changes are applied in 2 to 7 ms, a new `<style>` is parsed in about
+13 ms (the whole set took 290 ms), and once the page has loaded nothing is built
+again while the video plays.
 
 ## Licences
 
