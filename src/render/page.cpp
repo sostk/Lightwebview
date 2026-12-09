@@ -10,6 +10,7 @@
 // emits a Video op, or the child frame's own drawing clipped to the box.
 #include "lightwebview_render.hpp"
 
+#include <chrono>
 #include <litehtml.h>
 #include <litehtml/el_image.h>
 #include <litehtml/el_space.h>
@@ -72,6 +73,7 @@ struct Page::Impl {
     std::shared_ptr<const DisplayList> list = std::make_shared<DisplayList>();
     std::atomic<float> sx{0}, sy{0};
     std::atomic<float> doc_height{0}, doc_width{0};
+    Page::Stats stats;
 
     uint64_t seen_dom = ~0ull, seen_epoch = ~0ull;
     bool relayout = false;  // an image arrived
@@ -110,6 +112,7 @@ struct Page::Impl {
 class View : public litehtml::document_container {
  public:
     View(Page::Impl &page, Frame *frame) : page_(page), frame_(frame) {}
+    ~View() override { litehtml::css_cache_forget(this); }  // a later View may get this address
 
     Frame *frame() const { return frame_; }
     std::shared_ptr<litehtml::document> doc() const { return doc_; }
@@ -122,7 +125,10 @@ class View : public litehtml::document_container {
             return false;
         }
         if (!doc_ || built_version_ != frame_->dom_version || built_doc_ != frame_->doc || built_gen_ != frame_->generation) {
+            const auto t0 = std::chrono::steady_clock::now();
             build();
+            page_.stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++page_.stats.builds;
             redo = true;
         }
         if (!doc_) return redo;
@@ -130,7 +136,10 @@ class View : public litehtml::document_container {
             width_ = width;
             vh_ = viewport_height;
             if (page_.relayout) doc_->invalidate_layout_cache();
+            const auto t0 = std::chrono::steady_clock::now();
             doc_->render(width);
+            page_.stats.layout_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++page_.stats.layouts;
             redo = true;
         }
         return redo;
@@ -479,6 +488,9 @@ class View : public litehtml::document_container {
             if (alive.expired()) return;
             page->css[full] = r.status >= 200 && r.status < 300 ? r.body : std::string();
             page->css_loading.erase(full);
+            // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
+            auto v = page->views.find(f);
+            if (v != page->views.end()) litehtml::css_cache_forget(v->second.get());
             page->b.dom_changed(f);  // the tree is built again, with the sheet
         });
     }
@@ -966,7 +978,10 @@ bool Page::update() {
         dl.width = std::max(vw, v->width());
         dl.height = std::max(vh, v->height());
         dl.ops.reserve(1024);
+        const auto t0 = std::chrono::steady_clock::now();
         v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);
+        // Includes the layout of child frames, which record() lays out as it meets them.
+        p.stats.record_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         dl.background = v->background();
         dl.title = v->title();
     }
@@ -975,8 +990,11 @@ bool Page::update() {
     p.doc_height = dl.height;
     scroll_to(scroll_x(), scroll_y());  // clamp to the new size
     p.publish(std::move(dl));
+    ++p.stats.updates;
     return true;
 }
+
+Page::Stats Page::stats() const { return impl_->stats; }
 
 std::shared_ptr<const DisplayList> Page::display_list() const {
     std::lock_guard<std::mutex> lock(impl_->list_mutex);

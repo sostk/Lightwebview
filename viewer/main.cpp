@@ -192,6 +192,10 @@ class Engine {
         : ctx_(ctx), fonts_(fonts), media_(std::move(media)), opt_(std::move(opt)) {}
     ~Engine() { stop(); }
 
+    // LWV_PROF: frames the UI drew and the time it took, since the last report.
+    std::atomic<int> draws{0};
+    std::atomic<int64_t> draw_us{0};
+
     void start(const std::string &url) {
         std::promise<void> ready;
         auto started = ready.get_future();
@@ -203,12 +207,37 @@ class Engine {
             WNK_LOGI(kCat, "open %s", url.c_str());
             browser_->open(url);
             auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+            std::chrono::milliseconds gap(30);
+            const bool prof = std::getenv("LWV_PROF") != nullptr;  // LWV_PROF=1: where the engine's time goes
+            auto prof_at = std::chrono::steady_clock::now();
+            double script_ms = 0, update_ms = 0;
+            render::Page::Stats seen;
             while (!quit_) {
+                const auto t0 = std::chrono::steady_clock::now();
                 browser_->run_for(8);
                 const auto now = std::chrono::steady_clock::now();
-                if (now - last >= std::chrono::milliseconds(30)) {
+                script_ms += std::chrono::duration<double, std::milli>(now - t0).count();
+                if (now - last >= gap) {
                     last = now;
                     if (page_->update()) ctx_.dispatcher().post([] {});  // wakes the UI to draw it
+                    const auto spent = std::chrono::steady_clock::now() - now;
+                    update_ms += std::chrono::duration<double, std::milli>(spent).count();
+                    // Pages that change their DOM all the time (players' time displays, animations) would
+                    // otherwise have the engine rebuild nonstop: wait three times what the last update
+                    // took, so updating uses at most about a quarter of a core.
+                    gap = std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(spent * 3),
+                                     std::chrono::milliseconds(30), std::chrono::milliseconds(1000));
+                }
+                if (prof && now - prof_at >= std::chrono::seconds(1)) {
+                    const render::Page::Stats st = page_->stats();
+                    WNK_LOGI(kCat, "prof: loop+scripts %.0f ms, update %.0f ms (%llu lists, %llu builds %.0f ms, %llu layouts %.0f ms, record %.0f ms), ui draws %d %.0f ms",
+                             script_ms, update_ms, static_cast<unsigned long long>(st.updates - seen.updates),
+                             static_cast<unsigned long long>(st.builds - seen.builds), st.build_ms - seen.build_ms,
+                             static_cast<unsigned long long>(st.layouts - seen.layouts), st.layout_ms - seen.layout_ms,
+                             st.record_ms - seen.record_ms, draws.exchange(0), draw_us.exchange(0) / 1000.0);
+                    seen = st;
+                    script_ms = update_ms = 0;
+                    prof_at = now;
                 }
             }
         });
@@ -277,6 +306,15 @@ wnk::render::TextureId PageView::texture_for(wnk::render::Renderer &r, const std
 }
 
 void PageView::draw(wnk::ui::Ui &ui) {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Timed {
+        Engine &e;
+        std::chrono::steady_clock::time_point t0;
+        ~Timed() {
+            ++e.draws;
+            e.draw_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        }
+    } timed{engine_, t0};
     wnk::render::Renderer &r = ui.renderer();
     renderer_ = &r;
     auto dl = engine_.display_list();
@@ -368,6 +406,8 @@ class Viewer : public wnk::app::Delegate {
         // Pages pick their player by browser: a current desktop Chrome plays HLS natively (Chrome 142
         // and later), which is what the kit gives a page with no MediaSource.
         opt.user_agent = param(ctx.launch().params_json, "ua");
+        // "prof": "1" does what LWV_PROF=1 does, for a TV, whose launcher passes no environment.
+        if (param(ctx.launch().params_json, "prof") == "1") setenv("LWV_PROF", "1", 1);
         if (opt.user_agent.empty())
             opt.user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
         opt.on_console = [](const std::string &level, const std::string &text) {
@@ -441,7 +481,9 @@ class Viewer : public wnk::app::Delegate {
         if (media_->any_playing()) {
             if (!awake_) wake_ = ctx.keep_screen_on("video");
             awake_ = true;
-            ctx.dispatcher().post([] {});  // keep drawing frames while something plays
+            // Draw again only for a new software picture: with the hardware plane, nothing the UI draws
+            // changes while a video plays, and drawing every refresh kept a TV core busy.
+            if (media_->new_picture()) ctx.dispatcher().post([] {});
         } else if (awake_) {
             wake_.release();
             awake_ = false;

@@ -44,6 +44,9 @@ class KitMediaHost : public MediaHost {
     // UI thread: stops everything (shutdown).
     void stop_all();
     bool any_playing() const;
+    // UI thread: a decoded picture is waiting to be drawn (software video only; the hardware plane
+    // shows its pictures without the UI drawing again).
+    bool new_picture() const;
 
  private:
     struct Player {

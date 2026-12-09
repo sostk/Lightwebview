@@ -22,5 +22,14 @@ grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
     fi
     git -C "$dest" fetch -q origin "$commit" 2>/dev/null || git -C "$dest" fetch -q --tags origin
     git -C "$dest" -c advice.detachedHead=false checkout -q "$commit"
+    # Local changes to the pinned source, in order (patches/<name>/*.patch); one already applied is kept.
+    for patch in "$root/patches/$name"/*.patch; do
+        [ -f "$patch" ] || continue
+        if git -C "$dest" apply --reverse --check "$patch" 2>/dev/null; then
+            continue
+        fi
+        git -C "$dest" apply "$patch"
+        echo "  patched: $(basename "$patch")"
+    done
     echo "$name at $tag ($commit)"
 done

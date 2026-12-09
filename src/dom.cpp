@@ -237,7 +237,17 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
     if (n == nullptr) return JS_UNDEFINED;
     Frame *f = frame_of_ctx(ctx);
     const std::string s = to_string(ctx, value);
-    f->browser->dom_changed(f);
+    // Only what the page shows needs drawing again: not a node outside the document, nor text that
+    // stays the same (players write their time display many times a second).
+    bool same = false;
+    if ((magic == G_TEXT || magic == G_VALUE) && n->type != LXB_DOM_NODE_TYPE_DOCUMENT) {
+        size_t len = 0;
+        lxb_char_t *old = lxb_dom_node_text_content(n, &len);
+        same = old != nullptr && len == s.size() && std::memcmp(old, s.data(), len) == 0;
+        if (old != nullptr) lxb_dom_document_destroy_text(n->owner_document, old);
+    }
+    if (!same && is_connected(n)) f->browser->dom_changed(f);
+    if (same) return JS_UNDEFINED;
     switch (magic) {
         case G_TEXT:
         case G_VALUE: {
@@ -369,8 +379,27 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
     lxb_dom_element_t *el = n->type == LXB_DOM_NODE_TYPE_ELEMENT ? lxb_dom_interface_element(n) : nullptr;
     bool failed = false;
     switch (magic) {
-        case M_SET_ATTR: case M_REMOVE_ATTR: case M_APPEND: case M_INSERT_BEFORE: case M_REMOVE_CHILD:
-        case M_REPLACE_CHILD: case M_REMOVE: case M_WRITE: case M_INSERT_ADJACENT_HTML:
+        case M_SET_ATTR: {
+            // An attribute set to the value it has changes nothing that is drawn.
+            if (el == nullptr || !is_connected(n)) break;
+            std::string name = arg(0);
+            for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const std::string value = arg(1);
+            size_t len = 0;
+            const lxb_char_t *old = lxb_dom_element_get_attribute(el, u(name), name.size(), &len);
+            if (old == nullptr || len != value.size() || std::memcmp(old, value.data(), len) != 0) b->dom_changed(f);
+            break;
+        }
+        case M_APPEND: case M_INSERT_BEFORE: case M_REPLACE_CHILD: {
+            // Into the document, or a node taken out of it.
+            lxb_dom_node_t *child = node_arg(0);
+            if (is_connected(n) || (child != nullptr && is_connected(child))) b->dom_changed(f);
+            break;
+        }
+        case M_REMOVE_ATTR: case M_REMOVE_CHILD: case M_REMOVE: case M_INSERT_ADJACENT_HTML:
+            if (is_connected(n)) b->dom_changed(f);
+            break;
+        case M_WRITE:
             b->dom_changed(f);
             break;
         default: break;

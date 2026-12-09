@@ -94,6 +94,15 @@ class Page {
     bool update();
     std::shared_ptr<const DisplayList> display_list() const;
 
+    // Engine thread: work done by update() since the Page was made (for profiling).
+    struct Stats {
+        uint64_t updates = 0;   // display lists made
+        uint64_t builds = 0;    // style trees built again because the DOM changed
+        uint64_t layouts = 0;   // layouts (including those of child frames)
+        double build_ms = 0, layout_ms = 0, record_ms = 0;
+    };
+    Stats stats() const;
+
     // The main document's scroll position in CSS pixels (clamped to the document).
     void scroll_to(float x, float y);
     void scroll_by(float dx, float dy);

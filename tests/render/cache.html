@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Parsed stylesheet cache</title>
+<link rel="stylesheet" href="cache-a.css">
+</head>
+<body>
+<div id="box"></div>
+<script>
+// Each step waits for the engine to lay the page out again. The rule of step 1 arrives through an
+// @import after the first layout (the cached parse must be dropped); step 2 reuses the cached rules;
+// step 3 adds a stylesheet (a new cache key).
+const box = document.getElementById('box');
+const size = () => { const r = box.getBoundingClientRect(); return r.width + 'x' + r.height; };
+setTimeout(() => {
+  console.log('cache step 1: ' + size());
+  box.className = 'wide';
+  setTimeout(() => {
+    console.log('cache step 2: ' + size());
+    const s = document.createElement('style');
+    s.textContent = '#box { height: 77px; }';
+    document.head.appendChild(s);
+    setTimeout(() => {
+      console.log('cache step 3: ' + size());
+      // Changes to a node outside the document do not count as page changes; inserting it does.
+      const d = document.createElement('div');
+      d.setAttribute('style', 'width: 222px; height: 11px');
+      d.textContent = 'x';
+      d.textContent = 'x';
+      document.body.appendChild(d);
+      setTimeout(() => { const r = d.getBoundingClientRect(); console.log('cache step 4: ' + r.width + 'x' + r.height); }, 600);
+    }, 600);
+  }, 600);
+}, 1500);
+</script>
+</body>
+</html>

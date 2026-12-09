@@ -218,6 +218,18 @@ bool KitMediaHost::any_playing() const {
     return false;
 }
 
+bool KitMediaHost::new_picture() const {
+#if LWV_SOFT_VIDEO
+    for (const auto &[id, p] : players_) {
+        (void)id;
+        if (p.soft == nullptr) continue;
+        auto pic = p.soft->current();
+        if (pic && pic->width > 0 && static_cast<uint64_t>(pic->pts_us + 1) != p.frame_serial) return true;
+    }
+#endif
+    return false;
+}
+
 void KitMediaHost::present(int id, const wnk::Rect &logical, wnk::render::Renderer &r) {
     auto it = players_.find(id);
     if (it == players_.end() || !it->second.video) {

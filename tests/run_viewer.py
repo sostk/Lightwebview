@@ -50,6 +50,9 @@ CASES = [
      [r"other page loaded"]),
     # Six players opening their audio on six threads at once (crashed before SDL audio set-up was serialized).
     ("many.html", "wait@2500,wait@10", [r"all 6 playing"]),
+    # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.
+    ("cache.html", "wait@3800,wait@10",
+     [r"cache step 1: 300x40", r"cache step 2: 500x40", r"cache step 3: 500x77", r"cache step 4: 222x11"]),
 ]
 
 

@@ -55,8 +55,10 @@ or stop the page when a URL it wants appears.
 Not yet: text input and keyboard focus, `position: fixed` (scrolls with the
 page), native media controls (`controls` draws an empty bar), italic and
 monospace fonts, icon fonts, per-element volume on the TV, DASH with WebM
-segments. Each script change re-lays out
-the whole page (at most every 30 ms).
+segments. A change to the page builds its styles and layout again for the
+whole page (parsed stylesheets are reused); the viewer waits three times as
+long as the last build took before the next, so pages that change all the time
+keep most of a core free.
 
 ## Build
 
@@ -69,6 +71,20 @@ The viewer (host build; needs SDL2 and ffmpeg for the test media):
     cmake -S . -B build-view -DLWV_BUILD_VIEWER=ON && cmake --build build-view -j
     build-view/viewer/lwv-view '{"url":"https://example.com/"}'
     (cd build-view && ctest)       # headless fixtures and tests/run_viewer.py
+
+`tools/fetch-deps.sh` checks out the commits in `deps.lock` and applies
+`patches/<name>/*.patch` (litehtml: parsed stylesheets reused between builds,
+selectors indexed by class and tag).
+
+The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
+
+    cmake -S . -B build-webos -DLWV_BUILD_VIEWER=ON -DLWV_BUILD_CLI=OFF -DLWV_BUILD_TESTS=OFF \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$WEBOS_NDK/share/buildroot/toolchainfile.cmake
+    cmake --build build-webos --target lwv-view-ipk     # build-webos/dist/org.lwv.view_0.1.0_arm.ipk
+    cmake --build build-webos --target lwv-view-verify  # firmware library check
+
+Launch parameters: `url`, `ua` (user agent), `prof` (`"1"`: as `LWV_PROF=1`,
+which logs once a second the time spent building, laying out and drawing).
 
 ## Use
 
@@ -88,7 +104,14 @@ From C++, see `include/lightwebview.hpp`:
 Prototype. Tested on a PC: the headless fixtures in `tests/fixtures`, and in
 `tests/render` a page drawn with styles, images and a gradient, an MP4 with
 sound, an HLS stream, an MP3, a button that pauses the video, and a link.
-Not yet built for webOS.
+
+On an LG OLED65C1 (webOS 6.5.3, firmware 03.53.45), 2026-12-10: the package
+is 5.4 MB (12.8 MB installed: the viewer 8.7 MB, SDL 1.3 MB, FFmpeg 2.4 MB);
+the kit's firmware check passes for webOS 5.3.1 to 11.2.0. The Internet
+Archive and PeerTube embeds load and play through the TV's hardware decoder
+(30 and 24 fps, no dropped frames); Commons loads. While playing: about 120 MB
+and a third of one core (Internet Archive), 100 MB and half a core (PeerTube);
+an idle page about 48 MB and 2%.
 
 ## Licences
 
