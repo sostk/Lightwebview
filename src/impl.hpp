@@ -66,6 +66,10 @@ struct Frame {
     std::unordered_map<std::string, JSValue> protos;  // prototype per node kind, from the prelude
     std::map<lxb_dom_node_t *, int> media_ids;        // <video>/<audio> -> MediaHost id
     uint64_t dom_version = 0;                         // bumped by every change the page's look depends on
+    // Shadow DOM: host element -> its shadow root (a document fragment the page cannot reach by parentNode),
+    // and the CSS text of adoptedStyleSheets per document or shadow root (":host" already rewritten).
+    std::unordered_map<lxb_dom_node_t *, lxb_dom_node_t *> shadow_roots;
+    std::unordered_map<lxb_dom_node_t *, std::string> adopted_css;
 
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };
@@ -170,7 +174,13 @@ struct Browser::Impl {
 // dom.cpp
 void install_dom(Browser::Impl *b, Frame *frame, JSValue native);
 lxb_dom_node_t *node_of(Browser::Impl *b, JSValueConst value);
+// In a document, counting a shadow tree as part of its host's tree.
 bool is_connected(lxb_dom_node_t *node);
+// The host of a shadow root, or null.
+lxb_dom_node_t *shadow_host(lxb_dom_node_t *fragment);
+void forget_shadow_roots(Frame *frame);
+// A <template>'s contents (its children are not in the tree), or null.
+lxb_dom_node_t *template_content(lxb_dom_node_t *node);
 std::string tag_name(lxb_dom_node_t *node);  // lowercase local name, empty for non-elements
 std::string attr(lxb_dom_node_t *node, const char *name);
 bool has_attr(lxb_dom_node_t *node, const char *name);

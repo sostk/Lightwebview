@@ -155,7 +155,7 @@ JSValue array_of(JSContext *ctx, const std::vector<lxb_dom_node_t *> &nodes) {
 enum Get {
     G_TYPE, G_NAME, G_TAG, G_LOCAL, G_PARENT, G_PARENT_EL, G_FIRST, G_LAST, G_NEXT, G_PREV, G_FIRST_EL, G_LAST_EL,
     G_NEXT_EL, G_PREV_EL, G_CHILD_NODES, G_CHILDREN, G_TEXT, G_VALUE, G_INNER, G_OUTER, G_OWNER, G_CONNECTED,
-    G_DOC_ELEMENT, G_HEAD, G_BODY, G_ATTR_NAMES
+    G_DOC_ELEMENT, G_HEAD, G_BODY, G_ATTR_NAMES, G_CONTENT
 };
 
 JSValue get(JSContext *ctx, JSValueConst this_val, int magic) {
@@ -205,13 +205,17 @@ JSValue get(JSContext *ctx, JSValueConst this_val, int magic) {
         case G_VALUE:
             if (n->type == LXB_DOM_NODE_TYPE_TEXT || n->type == LXB_DOM_NODE_TYPE_COMMENT) return str(ctx, text_content(n));
             return JS_NULL;
-        case G_INNER: return str(ctx, serialize(n, false));
+        case G_INNER: {
+            lxb_dom_node_t *content = template_content(n);
+            return str(ctx, serialize(content != nullptr ? content : n, false));
+        }
         case G_OUTER: return str(ctx, serialize(n, true));
         case G_OWNER: return n->type == LXB_DOM_NODE_TYPE_DOCUMENT ? JS_NULL : maybe(ctx, document_node(n));
         case G_CONNECTED: return JS_NewBool(ctx, is_connected(n));
         case G_DOC_ELEMENT: return maybe(ctx, element_child(document_node(n), true));
         case G_HEAD: return maybe(ctx, find_tag(document_node(n), "head"));
         case G_BODY: return maybe(ctx, find_tag(document_node(n), "body"));
+        case G_CONTENT: return maybe(ctx, template_content(n));
         case G_ATTR_NAMES: {
             JSValue arr = JS_NewArray(ctx);
             if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return arr;
@@ -248,6 +252,24 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
             break;
         }
         case G_INNER: {
+            // A template's markup goes into its contents; a shadow root (a fragment) parses as a body would.
+            lxb_dom_node_t *into = template_content(n);
+            if (into == nullptr && n->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) into = n;
+            if (into != nullptr) {
+                lxb_dom_node_t *context = n->type == LXB_DOM_NODE_TYPE_ELEMENT ? n : find_tag(document_node(n), "body");
+                if (context == nullptr) break;
+                lxb_dom_node_t *frag = lxb_html_document_parse_fragment(f->doc, lxb_dom_interface_element(context), u(s), s.size());
+                if (frag == nullptr) return JS_ThrowSyntaxError(ctx, "innerHTML: cannot parse");
+                while (into->first_child != nullptr) lxb_dom_node_destroy_deep(into->first_child);
+                while (frag->first_child != nullptr) {
+                    lxb_dom_node_t *c = frag->first_child;
+                    lxb_dom_node_remove(c);
+                    lxb_dom_node_insert_child(into, c);
+                }
+                lxb_dom_node_destroy(frag);
+                if (into == n) f->browser->connected(f, n, false);
+                break;
+            }
             if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) break;
             if (lxb_html_element_inner_html_set(lxb_html_interface_element(n), u(s), s.size()) == nullptr) {
                 return JS_ThrowSyntaxError(ctx, "innerHTML: cannot parse");
@@ -282,8 +304,30 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
 enum Method {
     M_GET_ATTR, M_SET_ATTR, M_REMOVE_ATTR, M_HAS_ATTR, M_APPEND, M_INSERT_BEFORE, M_REMOVE_CHILD, M_REPLACE_CHILD,
     M_REMOVE, M_CLONE, M_CONTAINS, M_QS, M_QSA, M_BY_TAG, M_BY_CLASS, M_BY_ID, M_MATCHES, M_CLOSEST, M_CREATE_ELEMENT,
-    M_CREATE_TEXT, M_CREATE_COMMENT, M_CREATE_FRAGMENT, M_WRITE, M_INSERT_ADJACENT_HTML, M_SAME_NODE
+    M_CREATE_TEXT, M_CREATE_COMMENT, M_CREATE_FRAGMENT, M_WRITE, M_INSERT_ADJACENT_HTML, M_SAME_NODE,
+    M_ATTACH_SHADOW, M_ADOPTED_CSS
 };
+
+std::unordered_map<lxb_dom_node_t *, lxb_dom_node_t *> &shadow_hosts() {  // shadow root -> host, every frame
+    static std::unordered_map<lxb_dom_node_t *, lxb_dom_node_t *> m;
+    return m;
+}
+
+// Templates in a deep clone get copies of the originals' contents (lexbor clones the children only).
+void copy_template_contents(lxb_dom_node_t *from, lxb_dom_node_t *to) {
+    lxb_dom_node_t *src = template_content(from), *dst = template_content(to);
+    if (src != nullptr && dst != nullptr) {
+        for (lxb_dom_node_t *c = src->first_child; c != nullptr; c = c->next) {
+            lxb_dom_node_t *copy = lxb_dom_node_clone(c, true);
+            if (copy == nullptr) continue;
+            copy_template_contents(c, copy);
+            lxb_dom_node_insert_child(dst, copy);
+        }
+    }
+    for (lxb_dom_node_t *a = from->first_child, *b = to->first_child; a != nullptr && b != nullptr; a = a->next, b = b->next) {
+        copy_template_contents(a, b);
+    }
+}
 
 bool insertable(lxb_dom_node_t *parent, lxb_dom_node_t *child) {
     for (lxb_dom_node_t *p = parent; p != nullptr; p = p->parent) {
@@ -382,6 +426,7 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
         case M_CLONE: {
             const bool deep = argc > 0 && JS_ToBool(ctx, argv[0]);
             lxb_dom_node_t *c = lxb_dom_node_clone(n, deep);
+            if (c != nullptr && deep) copy_template_contents(n, c);
             return maybe(ctx, c);
         }
         case M_CONTAINS: {
@@ -538,6 +583,23 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             return JS_UNDEFINED;
         }
         case M_SAME_NODE: return JS_NewBool(ctx, node_arg(0) == n);
+        case M_ATTACH_SHADOW: {
+            if (!is_element(n)) return JS_ThrowTypeError(ctx, "attachShadow: not an element");
+            if (f->shadow_roots.count(n)) return JS_ThrowTypeError(ctx, "NotSupportedError: the element already has a shadow root");
+            lxb_dom_node_t *root = lxb_dom_interface_node(lxb_dom_document_create_document_fragment(lxb_dom_interface_document(f->doc)));
+            if (root == nullptr) return JS_ThrowOutOfMemory(ctx);
+            f->shadow_roots[n] = root;
+            shadow_hosts()[root] = n;
+            f->browser->dom_changed(f);
+            return maybe(ctx, root);
+        }
+        case M_ADOPTED_CSS: {
+            const std::string css = arg(0);
+            if (css.empty()) f->adopted_css.erase(n);
+            else f->adopted_css[n] = css;
+            f->browser->dom_changed(f);
+            return JS_UNDEFINED;
+        }
         default: return JS_UNDEFINED;
     }
 }
@@ -597,6 +659,9 @@ const JSCFunctionListEntry kNodeProto[] = {
     JS_CFUNC_MAGIC_DEF("write", 1, call, M_WRITE),
     JS_CFUNC_MAGIC_DEF("insertAdjacentHTML", 2, call, M_INSERT_ADJACENT_HTML),
     JS_CFUNC_MAGIC_DEF("isSameNode", 1, call, M_SAME_NODE),
+    JS_CFUNC_MAGIC_DEF("_attachShadow", 0, call, M_ATTACH_SHADOW),
+    JS_CFUNC_MAGIC_DEF("_setAdoptedCss", 1, call, M_ADOPTED_CSS),
+    JS_CGETSET_MAGIC_DEF("_templateContent", get, nullptr, G_CONTENT),
 };
 
 }  // namespace
@@ -606,8 +671,34 @@ lxb_dom_node_t *node_of(Browser::Impl *b, JSValueConst value) {
 }
 
 bool is_connected(lxb_dom_node_t *node) {
-    while (node->parent != nullptr) node = node->parent;
-    return node->type == LXB_DOM_NODE_TYPE_DOCUMENT;
+    for (;;) {
+        while (node->parent != nullptr) node = node->parent;
+        if (node->type == LXB_DOM_NODE_TYPE_DOCUMENT) return true;
+        lxb_dom_node_t *host = shadow_host(node);
+        if (host == nullptr) return false;
+        node = host;
+    }
+}
+
+lxb_dom_node_t *shadow_host(lxb_dom_node_t *fragment) {
+    if (fragment == nullptr || fragment->type != LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) return nullptr;
+    auto it = shadow_hosts().find(fragment);
+    return it != shadow_hosts().end() ? it->second : nullptr;
+}
+
+void forget_shadow_roots(Frame *frame) {
+    for (auto &[host, root] : frame->shadow_roots) {
+        (void)host;
+        shadow_hosts().erase(root);
+    }
+    frame->shadow_roots.clear();
+    frame->adopted_css.clear();
+}
+
+lxb_dom_node_t *template_content(lxb_dom_node_t *node) {
+    if (node == nullptr || node->type != LXB_DOM_NODE_TYPE_ELEMENT || node->local_name != LXB_TAG_TEMPLATE) return nullptr;
+    lxb_html_template_element_t *t = lxb_html_interface_template(node);
+    return t->content != nullptr ? lxb_dom_interface_node(t->content) : nullptr;
 }
 
 std::string tag_name(lxb_dom_node_t *node) {

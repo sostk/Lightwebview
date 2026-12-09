@@ -506,6 +506,29 @@ char *module_normalize(JSContext *ctx, const char *base, const char *name, void 
     return js_strdup(ctx, r.c_str());
 }
 
+// import.meta.url and import.meta.resolve(), which bundlers use to find their chunks.
+JSValue import_meta_resolve(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int, JSValueConst *data) {
+    const char *spec = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
+    const char *base = JS_ToCString(ctx, data[0]);
+    std::string r = spec != nullptr && base != nullptr ? resolve_url(spec, base) : std::string();
+    if (spec != nullptr) JS_FreeCString(ctx, spec);
+    if (base != nullptr) JS_FreeCString(ctx, base);
+    if (r.empty()) return JS_ThrowTypeError(ctx, "Failed to resolve module specifier");
+    return JS_NewString(ctx, r.c_str());
+}
+
+bool set_import_meta(JSContext *ctx, JSValueConst module, const std::string &url) {
+    auto *def = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(module));
+    JSValue meta = JS_GetImportMeta(ctx, def);
+    if (JS_IsException(meta)) return false;
+    JSValue u = JS_NewString(ctx, url.c_str());
+    JS_DefinePropertyValueStr(ctx, meta, "url", JS_DupValue(ctx, u), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, meta, "resolve", JS_NewCFunctionData(ctx, import_meta_resolve, 1, 0, 1, &u), JS_PROP_C_W_E);
+    JS_FreeValue(ctx, u);
+    JS_FreeValue(ctx, meta);
+    return true;
+}
+
 JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     Frame *f = frame_of_ctx(ctx);
     HttpRequest req;
@@ -518,6 +541,7 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     }
     JSValue m = JS_Eval(ctx, r.body.data(), r.body.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(m)) return nullptr;
+    set_import_meta(ctx, m, name);
     auto *def = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(m));
     JS_FreeValue(ctx, m);
     return def;
@@ -646,6 +670,7 @@ void Browser::Impl::teardown(Frame *f) {
     }
     f->media_ids.clear();
     ++dom_version;
+    forget_shadow_roots(f);
     for (auto &[el, child] : f->children) {
         (void)el;
         teardown(child);
@@ -951,7 +976,11 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script, bool dynamic) {
     f->current_script = module ? nullptr : script;
     active = f;
     if (module) {
-        JSValue r = JS_Eval(f->ctx, code.data(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE);
+        JSValue r = JS_Eval(f->ctx, code.data(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (!JS_IsException(r)) {
+            set_import_meta(f->ctx, r, name);
+            r = JS_EvalFunction(f->ctx, r);
+        }
         if (JS_IsException(r)) report_exception(f);
         JS_FreeValue(f->ctx, r);
     } else {

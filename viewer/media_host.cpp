@@ -99,6 +99,11 @@ void KitMediaHost::load(int id, bool video, const std::string &url, const std::v
         PlaybackOptions po;
         po.autoplay = autoplay;
         if (!video) po.video_track = -1;
+        // Room for a whole segment of one stream ahead of the other. HLS with separate audio playlists
+        // (PeerTube) delivers a segment of video before its audio; with the default 4 s, the reader stops
+        // with a full video lane while buffering waits for 2 s of audio, and playback never starts.
+        // The 64 MB byte limit still applies.
+        po.max_queue_us = 30000000;
         p.controller = std::make_unique<PlaybackController>(std::move(source), std::move(backend), ctx_.dispatcher(), po);
         p.controller->set_state_callback([this, id](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
             WNK_LOGI(kCat, "media %d: %s -> %s%s%s", id, play_state_name(from), play_state_name(to), snap.error.empty() ? "" : ": ",
@@ -113,7 +118,9 @@ void KitMediaHost::load(int id, bool video, const std::string &url, const std::v
             if (to == PlayState::Ended && now.duration_us != kNoTime && now.duration_us > 0) now.position_us = now.duration_us;
             report(id, now);
         });
-        WNK_LOGI(kCat, "media %d: open (%s, %s)", id, video ? "video" : "audio", p.controller->backend_name());
+        // The URL without its query: tokens and signatures stay out of the log.
+        const std::string shown = url.substr(0, std::min(url.find_first_of("?#"), static_cast<size_t>(160)));
+        WNK_LOGI(kCat, "media %d: open %s (%s, %s)", id, shown.c_str(), video ? "video" : "audio", p.controller->backend_name());
         p.controller->open(url);
     });
 }

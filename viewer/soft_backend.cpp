@@ -140,7 +140,8 @@ wnk::media::MediaBackend::Feed SoftBackend::feed(const wnk::media::Packet &p) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (decoder_ == nullptr) return Feed::Accepted;
         if (frames_.size() >= kMaxFrames) return Feed::Full;
-        if (lwv_softdec_send(decoder_, p.data.data(), p.data.size(), p.pts_us) < 0) return Feed::Accepted;  // skip a bad unit
+        const int rc = lwv_softdec_send(decoder_, p.data.data(), p.data.size(), p.pts_us);
+        if (rc < 0) return Feed::Accepted;  // skip a bad unit
     }
     drain_decoder();
     return Feed::Accepted;

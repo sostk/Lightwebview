@@ -614,6 +614,7 @@ class View : public litehtml::document_container {
 
     void build();
     void add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre);
+    std::vector<lxb_dom_node_t *> flat_children(lxb_dom_node_t *parent) const;
 
     Page::Impl &page_;
     Frame *frame_;
@@ -670,18 +671,80 @@ void View::build() {
     node_of_[top.get()] = html;
     el_of_[html] = top;
     add_children(html, top, false);
-    doc_->finalize_from_external_root(top, litehtml::master_css, kUserCss);
+    // adoptedStyleSheets of the document and of shadow roots (":host" already rewritten by the prelude).
+    std::string css = kUserCss;
+    for (const auto &[node, text] : frame_->adopted_css) {
+        (void)node;
+        css += "\n";
+        css += text;
+    }
+    doc_->finalize_from_external_root(top, litehtml::master_css, css);
+}
+
+namespace {
+
+// The shadow host a node's tree hangs from, or null in the document's own tree.
+lxb_dom_node_t *host_of(lxb_dom_node_t *n) {
+    while (n->parent != nullptr) n = n->parent;
+    return shadow_host(n);
+}
+
+std::string replace_all(std::string s, const std::string &from, const std::string &to) {
+    for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) s.replace(at, from.size(), to);
+    return s;
+}
+
+// Shadow-tree CSS as document CSS: :host(...) and :host become the host's tag, ::slotted(x) becomes x.
+// Not scoped: a shadow tree's rules apply to the whole page, which is close enough for most components.
+std::string host_css(std::string css, const std::string &tag) {
+    for (const char *fn : {":host-context(", ":host(", "::slotted("}) {
+        for (size_t at = css.find(fn); at != std::string::npos; at = css.find(fn, at)) {
+            const size_t open = at + std::strlen(fn), close = css.find(')', open);
+            if (close == std::string::npos) break;
+            const std::string inner = css.substr(open, close - open);
+            const std::string out = std::strcmp(fn, ":host(") == 0 ? tag + inner : std::strcmp(fn, "::slotted(") == 0 ? inner : inner + " " + tag;
+            css.replace(at, close + 1 - at, out);
+            at += out.size();
+        }
+    }
+    return replace_all(css, ":host", tag);
+}
+
+}  // namespace
+
+// What is drawn inside a node: a shadow host shows its shadow tree, a <slot> the host's children
+// assigned to it (or its own when none are).
+std::vector<lxb_dom_node_t *> View::flat_children(lxb_dom_node_t *parent) const {
+    std::vector<lxb_dom_node_t *> out;
+    auto sr = frame_->shadow_roots.find(parent);
+    lxb_dom_node_t *from = sr != frame_->shadow_roots.end() ? sr->second : parent;
+    if (tag_name(parent) == "slot") {
+        if (lxb_dom_node_t *host = host_of(parent)) {
+            const std::string name = attr(parent, "name");
+            for (lxb_dom_node_t *c = host->first_child; c != nullptr; c = c->next) {
+                const bool match = c->type == LXB_DOM_NODE_TYPE_ELEMENT ? attr(c, "slot") == name
+                                                                         : c->type == LXB_DOM_NODE_TYPE_TEXT && name.empty();
+                if (match) out.push_back(c);
+            }
+            if (!out.empty()) return out;
+        }
+    }
+    for (lxb_dom_node_t *c = from->first_child; c != nullptr; c = c->next) out.push_back(c);
+    return out;
 }
 
 void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre) {
     const std::string ptag = tag_name(parent);
     const bool raw = ptag == "script" || ptag == "style" || ptag == "textarea" || ptag == "title";
-    for (lxb_dom_node_t *c = parent->first_child; c != nullptr; c = c->next) {
+    for (lxb_dom_node_t *c : flat_children(parent)) {
         if (c->type == LXB_DOM_NODE_TYPE_TEXT || c->type == LXB_DOM_NODE_TYPE_CDATA_SECTION) {
-            const std::string text = text_content(c);
+            std::string text = text_content(c);
             if (text.empty()) continue;
             auto doc = doc_;
             if (raw) {
+                if (ptag == "style") {
+                    if (lxb_dom_node_t *host = host_of(parent)) text = host_css(text, tag_name(host));
+                }
                 auto t = std::make_shared<litehtml::el_text>(text.c_str(), doc);
                 into->appendChild(t);
                 continue;
@@ -690,12 +753,12 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
                 text.c_str(),
                 [&](const char *word) {
                     auto t = std::make_shared<litehtml::el_text>(word, doc);
-                    node_of_[t.get()] = parent;
+                    node_of_[t.get()] = c->parent;
                     into->appendChild(t);
                 },
                 [&](const char *space) {
                     auto t = std::make_shared<litehtml::el_space>(space, doc);
-                    node_of_[t.get()] = parent;
+                    node_of_[t.get()] = c->parent;
                     into->appendChild(t);
                 });
             continue;
@@ -703,6 +766,10 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
         if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
         const std::string tag = tag_name(c);
         if (tag.empty() || tag == "noscript" || tag == "template") continue;
+        if (tag == "slot") {  // no box of its own (display: contents)
+            add_children(c, into, in_pre);
+            continue;
+        }
         litehtml::string_map attrs;
         lxb_dom_element_t *el = lxb_dom_interface_element(c);
         for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(el); a != nullptr; a = lxb_dom_element_next_attribute(a)) {

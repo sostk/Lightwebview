@@ -137,8 +137,14 @@
     event.target = target;
     const path = [];
     if (target instanceof Node) {
-      for (let n = target.parentNode; n; n = n.parentNode) path.push(n);
-      if (target.isConnected && event.type !== 'load') path.push(G);
+      // Out of a shadow tree only for composed events, on to the host.
+      for (let n = target.parentNode; n;) {
+        path.push(n);
+        const info = shadowInfo.get(n);
+        n = info ? (event.composed ? info.host : null) : n.parentNode;
+      }
+      const top = path.length ? path[path.length - 1] : target;
+      if (top.nodeType === 9 && event.type !== 'load') path.push(G);
     }
     event._path = [target, ...path];
     for (let i = path.length - 1; i >= 0 && !event._stop; i--) { event.eventPhase = 1; invoke(path[i], event, true); }
@@ -190,6 +196,8 @@
   const CharacterData = sub('CharacterData', Node);
   const Text = sub('Text', CharacterData);
   const Comment = sub('Comment', CharacterData);
+  sub('CDATASection', Text);
+  sub('ProcessingInstruction', CharacterData);
   const DocumentType = sub('DocumentType', Node);
   const DocumentFragment = sub('DocumentFragment', Node);
   const Document = sub('Document', Node);
@@ -205,7 +213,6 @@
   value(Node.prototype, 'querySelectorAll', function (s) { return listOf(this._querySelectorAll(s)); });
   value(Node.prototype, 'getElementsByTagName', function (s) { return listOf(this._getElementsByTagName(s)); });
   value(Node.prototype, 'getElementsByClassName', function (s) { return listOf(this._getElementsByClassName(s)); });
-  value(Node.prototype, 'getRootNode', function () { let n = this; while (n.parentNode) n = n.parentNode; return n; });
   value(Node.prototype, 'isEqualNode', function (o) { return !!o && this.outerHTML === o.outerHTML; });
   value(Node.prototype, 'normalize', function () {});
   value(Node.prototype, 'compareDocumentPosition', function (other) {
@@ -368,7 +375,6 @@
   for (const m of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
   value(E, 'requestFullscreen', function () { return Promise.resolve(); });
   value(E, 'animate', function () { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; });
-  value(E, 'attachShadow', function () { const f = this.ownerDocument.createDocumentFragment(); Object.setPrototypeOf(f, ShadowRoot.prototype); f.host = this; this.shadowRoot = f; return f; });
   // What a click does when nothing prevented it.
   const activate = (target) => {
     for (let el = target; el && el.nodeType === 1; el = el.parentNode) {
@@ -515,9 +521,7 @@
   html('HTMLTableElement', ['table']); html('HTMLTableRowElement', ['tr']); html('HTMLTableCellElement', ['td', 'th']);
   html('HTMLHeadingElement', ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
   html('HTMLBRElement', ['br']); html('HTMLHRElement', ['hr']); html('HTMLPreElement', ['pre']);
-  html('HTMLTemplateElement', ['template'], (p) => define(p, 'content', function () {
-    const f = this.ownerDocument.createDocumentFragment(); f.innerHTML = this.innerHTML; return f;
-  }));
+  html('HTMLTemplateElement', ['template']);
   html('HTMLCanvasElement', ['canvas'], (p) => {
     reflect(p, 'width', 'width', 'int'); reflect(p, 'height', 'height', 'int');
     value(p, 'getContext', function (type) { return type === '2d' ? canvas2d(this) : null; });
@@ -739,14 +743,32 @@
     setStart() {}, setEnd() {}, selectNode() {}, selectNodeContents() {}, collapse() {}, getBoundingClientRect: () => rect({}),
     createContextualFragment: (h) => { const f = document.createDocumentFragment(); const d = document.createElement('div'); d.innerHTML = h; while (d.firstChild) f.appendChild(d.firstChild); return f; },
   }));
-  value(D, 'createTreeWalker', (root) => {
-    const all = [root, ...root._getElementsByTagName('*')];
-    let i = 0;
-    return { root, currentNode: root, nextNode() { i++; this.currentNode = all[i] || null; return this.currentNode; } };
-  });
   value(D, 'importNode', (n, deep) => n.cloneNode(deep));
   value(D, 'adoptNode', (n) => n);
-  define(D, 'implementation', () => ({ hasFeature: () => true, createHTMLDocument: () => document }));
+  // A new document: a detached <html> tree stands in (its nodes live in this document's memory, so they
+  // can be moved into the page), with what pages use of a document. Never the page itself: scripts write
+  // into these to test the parser (jQuery's support checks set its body's innerHTML).
+  const detachedDocument = (markup, type) => {
+    const holder = rawCreateElement.call(document, 'html');
+    holder.innerHTML = String(markup);
+    let head = holder.querySelector('head'), body = holder.querySelector('body');
+    if (!head) { head = rawCreateElement.call(document, 'head'); holder.insertBefore(head, holder.firstChild); }
+    if (!body) { body = rawCreateElement.call(document, 'body'); holder.appendChild(body); }
+    const extra = { documentElement: holder, body, head, contentType: type || 'text/html', defaultView: null,
+      getElementById: (id) => holder.querySelector('#' + CSS.escape(String(id))), location: null, readyState: 'complete' };
+    for (const k in extra) Object.defineProperty(holder, k, { value: extra[k], configurable: true });
+    Object.defineProperty(holder, 'implementation', { get: () => document.implementation, configurable: true });
+    Object.defineProperty(holder, 'title', { get: () => { const t = holder.querySelector('title'); return t ? t.textContent : ''; }, configurable: true });
+    return holder;
+  };
+  const implementation = {
+    hasFeature: () => true,
+    createHTMLDocument: (title) => detachedDocument(title === undefined ? '<head></head><body></body>'
+      : `<head><title>${String(title).replace(/[&<]/g, (c) => (c === '&' ? '&amp;' : '&lt;'))}</title></head><body></body>`),
+    createDocument: () => detachedDocument('', 'application/xml'),
+    createDocumentType: (name) => ({ nodeType: 10, name, publicId: '', systemId: '' }),
+  };
+  define(D, 'implementation', () => implementation);
 
   // --- window ----------------------------------------------------------------------------------
   let readyState = 'loading';
@@ -1499,17 +1521,11 @@
   W('Option', function Option(text, val) { const el = document.createElement('option'); if (text !== undefined) el.text = text; if (val !== undefined) el.value = val; return el; });
   W('DOMParser', class DOMParser {
     parseFromString(markup, type) {
-      // A detached element stands in for the new document (enough for querySelector and textContent).
-      const holder = document.createElement('html');
-      holder.innerHTML = String(markup);
-      const body = holder.querySelector('body') || holder;
-      const head = holder.querySelector('head');
-      return Object.assign(holder, { documentElement: holder, body, head, getElementById: (id) => holder.querySelector('#' + CSS.escape(id)), contentType: type });
+      return detachedDocument(markup, type);
     }
   });
   W('XMLSerializer', class XMLSerializer { serializeToString(n) { return n.outerHTML || ''; } });
   W('CSS', { supports: () => true, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
-  W('customElements', { define() {}, get: () => undefined, whenDefined: () => Promise.resolve(), upgrade() {} });
   W('BroadcastChannel', class extends EventTarget { constructor(n) { super(); this.name = n; } postMessage() {} close() {} });
   W('MessageChannel', class MessageChannel {
     constructor() {
@@ -1573,6 +1589,411 @@
     W('MediaSource', MediaSource); W('WebKitMediaSource', MediaSource); W('SourceBuffer', SourceBuffer);
     W('SourceBufferList', Array);
   } W('TimeRanges', TimeRanges);
+
+  // --- web components: custom elements, shadow DOM, constructable style sheets ----------------------
+  // Shadow roots are document fragments kept by the engine (Frame::shadow_roots); the layout draws them
+  // in place of their host's children, with <slot>s filled from the host.
+  const shadowOf = new WeakMap();    // host -> shadow root (open or closed)
+  const shadowInfo = new WeakMap();  // shadow root -> { host, mode, delegatesFocus }
+  value(E, 'attachShadow', function (init) {
+    const mode = init && init.mode;
+    if (mode !== 'open' && mode !== 'closed') throw new TypeError("Failed to execute 'attachShadow' on 'Element': mode must be 'open' or 'closed'");
+    const root = this._attachShadow();
+    Object.setPrototypeOf(root, ShadowRoot.prototype);
+    shadowOf.set(this, root);
+    shadowInfo.set(root, { host: this, mode, delegatesFocus: !!init.delegatesFocus, sheets: [] });
+    return root;
+  });
+  define(E, 'shadowRoot', function () { const r = shadowOf.get(this); return r && shadowInfo.get(r).mode === 'open' ? r : null; });
+  define(ShadowRoot.prototype, 'host', function () { return shadowInfo.get(this).host; });
+  define(ShadowRoot.prototype, 'mode', function () { return shadowInfo.get(this).mode; });
+  define(ShadowRoot.prototype, 'delegatesFocus', function () { return shadowInfo.get(this).delegatesFocus; });
+  define(ShadowRoot.prototype, 'activeElement', () => null);
+  define(ShadowRoot.prototype, 'slotAssignment', () => 'named');
+  value(ShadowRoot.prototype, 'getElementById', function (id) { return this.querySelector('#' + CSS.escape(String(id))); });
+  value(Node.prototype, 'getRootNode', function (opts) {
+    let n = this;
+    for (;;) {
+      while (n.parentNode) n = n.parentNode;
+      const info = shadowInfo.get(n);
+      if (!info || !(opts && opts.composed)) return n;
+      n = info.host;
+    }
+  });
+  // Slots: the host's children with a matching slot attribute (or none, for the unnamed slot).
+  const slotHost = (slot) => { const r = slot.getRootNode(); const i = shadowInfo.get(r); return i ? i.host : null; };
+  const assigned = (slot) => {
+    const host = slotHost(slot);
+    if (!host) return [];
+    const name = slot.getAttribute('name') || '';
+    return Array.prototype.filter.call(host.childNodes, (n) =>
+      n.nodeType === 1 ? (n.getAttribute('slot') || '') === name : n.nodeType === 3 && name === '' && n.data.trim() !== '');
+  };
+  html('HTMLSlotElement', ['slot'], (p) => {
+    reflect(p, 'name');
+    value(p, 'assignedNodes', function (o) {
+      const a = assigned(this);
+      if (!(o && o.flatten)) return a;
+      return a.length ? a.flatMap((n) => (n.localName === 'slot' ? n.assignedNodes(o) : [n])) : Array.from(this.childNodes);
+    });
+    value(p, 'assignedElements', function (o) { return this.assignedNodes(o).filter((n) => n.nodeType === 1); });
+    value(p, 'assign', function () {});
+  });
+  define(E, 'assignedSlot', function () {
+    const host = this.parentNode, root = host && shadowOf.get(host);
+    if (!root) return null;
+    const name = this.getAttribute('slot') || '';
+    for (const s of root.querySelectorAll('slot')) if ((s.getAttribute('name') || '') === name) return s;
+    return null;
+  });
+
+  // Constructable style sheets and adoptedStyleSheets.
+  const hostCss = (css, tag) => css
+    .replace(/:host-context\(([^)]*)\)/g, `$1 ${tag}`)
+    .replace(/:host\(([^)]*)\)/g, `${tag}$1`)
+    .replace(/:host\b/g, tag)
+    .replace(/::slotted\(([^)]*)\)/g, '$1')
+    .replace(/:defined\b/g, '');
+  const sheetOwners = new WeakMap();  // sheet -> Set of documents and shadow roots using it
+  const adoptedOf = new WeakMap();    // document or shadow root -> its adoptedStyleSheets array
+  const pushAdopted = (owner) => {
+    const css = (adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n');
+    const info = shadowInfo.get(owner);
+    owner._setAdoptedCss(info ? hostCss(css, info.host.localName) : css);
+  };
+  const splitRules = (text) => {
+    const rules = [];
+    let depth = 0, start = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}' && --depth === 0) { rules.push(text.slice(start, i + 1).trim()); start = i + 1; }
+    }
+    return rules.filter(Boolean);
+  };
+  class CSSStyleSheet {
+    constructor(opts = {}) {
+      Object.defineProperty(this, '_text', { value: '', writable: true });
+      this.disabled = !!opts.disabled;
+      this.media = { mediaText: toStr(opts.media), length: 0 };
+      this.href = null; this.ownerNode = null; this.ownerRule = null; this.parentStyleSheet = null;
+      this.title = null; this.type = 'text/css';
+    }
+    get cssRules() { return listOf(splitRules(this._text).map((cssText) => ({ cssText, parentStyleSheet: this }))); }
+    get rules() { return this.cssRules; }
+    replaceSync(text) { this._text = toStr(text); const o = sheetOwners.get(this); if (o) o.forEach(pushAdopted); }
+    replace(text) { try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
+    insertRule(rule, index = 0) {
+      const rules = splitRules(this._text);
+      if (index < 0 || index > rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
+      rules.splice(index, 0, toStr(rule));
+      this.replaceSync(rules.join('\n'));
+      return index;
+    }
+    deleteRule(index) {
+      const rules = splitRules(this._text);
+      if (!(index >= 0 && index < rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
+      rules.splice(index, 1);
+      this.replaceSync(rules.join('\n'));
+    }
+    addRule(sel, style, index) { return this.insertRule(`${sel} { ${style} }`, index === undefined ? splitRules(this._text).length : index); }
+    removeRule(i) { this.deleteRule(i || 0); }
+  }
+  W('CSSStyleSheet', CSSStyleSheet);
+  W('StyleSheet', CSSStyleSheet);
+  for (const P of [Document.prototype, ShadowRoot.prototype]) {
+    define(P, 'adoptedStyleSheets', function () { return adoptedOf.get(this) || []; }, function (list) {
+      const sheets = Array.from(list || []);
+      for (const s of sheets) if (!(s instanceof CSSStyleSheet)) throw new TypeError("Failed to set 'adoptedStyleSheets': not a CSSStyleSheet");
+      for (const s of adoptedOf.get(this) || []) { const o = sheetOwners.get(s); if (o) o.delete(this); }
+      for (const s of sheets) { if (!sheetOwners.has(s)) sheetOwners.set(s, new Set()); sheetOwners.get(s).add(this); }
+      adoptedOf.set(this, sheets);
+      pushAdopted(this);
+    });
+  }
+
+  // TreeWalker, NodeIterator and NodeFilter, as the DOM standard has them (templating libraries walk
+  // comments to find their markers).
+  const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1,
+    SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_ENTITY_REFERENCE: 0x10, SHOW_ENTITY: 0x20,
+    SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200,
+    SHOW_DOCUMENT_FRAGMENT: 0x400, SHOW_NOTATION: 0x800 };
+  W('NodeFilter', NodeFilter);
+  const filterNode = (w, n) => {
+    if (!(w.whatToShow & (1 << (n.nodeType - 1)))) return 3;
+    const f = w.filter;
+    if (!f) return 1;
+    return typeof f === 'function' ? f(n) : f.acceptNode(n);
+  };
+  class TreeWalker {
+    constructor() { illegal(); }
+    nextNode() {
+      let node = this.currentNode, result = 1;
+      for (;;) {
+        while (result !== 2 && node.firstChild) {
+          node = node.firstChild;
+          result = filterNode(this, node);
+          if (result === 1) { this.currentNode = node; return node; }
+        }
+        let temp = node, sibling = null;
+        while (temp) {
+          if (temp === this.root) return null;
+          sibling = temp.nextSibling;
+          if (sibling) { node = sibling; break; }
+          temp = temp.parentNode;
+        }
+        if (!temp) return null;
+        result = filterNode(this, node);
+        if (result === 1) { this.currentNode = node; return node; }
+      }
+    }
+    previousNode() {
+      let node = this.currentNode;
+      while (node !== this.root) {
+        let sibling = node.previousSibling;
+        while (sibling) {
+          node = sibling;
+          let result = filterNode(this, node);
+          while (result !== 2 && node.lastChild) { node = node.lastChild; result = filterNode(this, node); }
+          if (result === 1) { this.currentNode = node; return node; }
+          sibling = node.previousSibling;
+        }
+        if (node === this.root || !node.parentNode) return null;
+        node = node.parentNode;
+        if (filterNode(this, node) === 1) { this.currentNode = node; return node; }
+      }
+      return null;
+    }
+    parentNode() {
+      let node = this.currentNode;
+      while (node && node !== this.root) {
+        node = node.parentNode;
+        if (node && filterNode(this, node) === 1) { this.currentNode = node; return node; }
+      }
+      return null;
+    }
+    _child(first) {
+      for (let n = first ? this.currentNode.firstChild : this.currentNode.lastChild; n; n = first ? n.nextSibling : n.previousSibling) {
+        if (filterNode(this, n) === 1) { this.currentNode = n; return n; }
+      }
+      return null;
+    }
+    firstChild() { return this._child(true); }
+    lastChild() { return this._child(false); }
+    _sibling(next) {
+      if (this.currentNode === this.root) return null;
+      for (let n = next ? this.currentNode.nextSibling : this.currentNode.previousSibling; n; n = next ? n.nextSibling : n.previousSibling) {
+        if (filterNode(this, n) === 1) { this.currentNode = n; return n; }
+      }
+      return null;
+    }
+    nextSibling() { return this._sibling(true); }
+    previousSibling() { return this._sibling(false); }
+  }
+  W('TreeWalker', TreeWalker);
+  const makeWalker = (P, root, whatToShow, filter) => {
+    if (!(root instanceof Node)) throw new TypeError("Failed to execute: parameter 1 is not of type 'Node'.");
+    const w = Object.create(P.prototype);
+    Object.defineProperties(w, {
+      root: { value: root, enumerable: true },
+      whatToShow: { value: whatToShow === undefined ? 0xFFFFFFFF : whatToShow >>> 0, enumerable: true },
+      filter: { value: filter || null, enumerable: true },
+    });
+    w.currentNode = root;
+    return w;
+  };
+  value(D, 'createTreeWalker', (root, whatToShow, filter) => makeWalker(TreeWalker, root, whatToShow, filter));
+  class NodeIterator {
+    constructor() { illegal(); }
+    get referenceNode() { return this.currentNode; }
+    get pointerBeforeReferenceNode() { return !!this._before; }
+    nextNode() {
+      let node = this.currentNode;
+      for (;;) {
+        if (this._before) this._before = false;
+        else {
+          let next = node.firstChild;
+          if (!next) for (let t = node; t && t !== this.root && !(next = t.nextSibling); t = t.parentNode);
+          if (!next) return null;
+          node = next;
+        }
+        this.currentNode = node;
+        if (filterNode(this, node) === 1) return node;
+      }
+    }
+    previousNode() {
+      let node = this.currentNode;
+      for (;;) {
+        if (!this._before) this._before = true;
+        else {
+          if (node === this.root) return null;
+          let prev = node.previousSibling;
+          if (prev) { while (prev.lastChild) prev = prev.lastChild; node = prev; } else node = node.parentNode;
+          if (!node) return null;
+        }
+        this.currentNode = node;
+        if (filterNode(this, node) === 1) return node;
+      }
+    }
+    detach() {}
+  }
+  W('NodeIterator', NodeIterator);
+  value(D, 'createNodeIterator', (root, whatToShow, filter) => makeWalker(NodeIterator, root, whatToShow, filter));
+
+  // <template>: one contents fragment per template, kept by the engine.
+  define(byTag.get('template'), 'content', function () { return this._templateContent; });
+
+  // Custom elements. HTMLElement becomes constructible by registered classes: a constructor run to
+  // upgrade an element returns that element; any other creates a new one.
+  const ce = { defs: new Map(), byCtor: new Map(), state: new WeakMap(), tracked: new Set(), connected: new WeakMap(),
+    upgrading: null, waiting: new Map(), syncing: false };
+  const rawCreateElement = nodeProto.createElement;
+  const NativeHTMLElement = HTMLElement;
+  const HTMLElementCtor = function HTMLElement() {
+    const def = new.target && ce.byCtor.get(new.target);
+    if (!def) throw new TypeError('Illegal constructor');
+    let el = ce.upgrading;
+    ce.upgrading = null;
+    if (!el) {
+      el = rawCreateElement.call(document, def.name);
+      ce.state.set(el, 'custom');
+      ce.tracked.add(el);
+    }
+    Object.setPrototypeOf(el, new.target.prototype);
+    return el;
+  };
+  HTMLElementCtor.prototype = NativeHTMLElement.prototype;
+  value(NativeHTMLElement.prototype, 'constructor', HTMLElementCtor);
+  value(G, 'HTMLElement', HTMLElementCtor);
+  const ceCall = (el, name, ...args) => {
+    const fn = el[name];
+    if (typeof fn === 'function') { try { fn.apply(el, args); } catch (e) { reportError(e); } }
+  };
+  const ceDef = (el) => (ce.state.get(el) === 'custom' ? ce.defs.get(el.localName) : undefined);
+  const ceUpgrade = (el) => {
+    const def = ce.defs.get(el.localName);
+    if (!def || ce.state.has(el)) return;
+    ce.state.set(el, 'pending');
+    ce.upgrading = el;
+    try {
+      const r = new def.C();
+      if (r !== el) throw new TypeError('A custom element constructor must not return another object');
+    } catch (e) {
+      ce.upgrading = null;
+      ce.state.set(el, 'failed');
+      reportError(e);
+      return;
+    }
+    ce.state.set(el, 'custom');
+    ce.tracked.add(el);
+    for (const a of el.getAttributeNames()) if (def.observed.has(a)) ceCall(el, 'attributeChangedCallback', a, null, el.getAttribute(a));
+  };
+  // Upgrades the defined elements under root (shadow trees included), in tree order.
+  const ceScan = (root) => {
+    if (!ce.defs.size || !root) return;
+    const visit = (r) => {
+      const all = r.nodeType === 1 ? [r, ...r._querySelectorAll('*')] : r._querySelectorAll('*');
+      for (const el of all) {
+        if (ce.defs.has(el.localName) && !ce.state.has(el)) ceUpgrade(el);
+        const sr = shadowOf.get(el);
+        if (sr) visit(sr);
+      }
+    };
+    visit(root);
+  };
+  // connectedCallback / disconnectedCallback for every custom element whose connection changed.
+  const ceSync = () => {
+    if (ce.syncing || !ce.tracked.size) return;
+    ce.syncing = true;
+    try {
+      let changed = true;
+      for (let round = 0; changed && round < 8; round++) {
+        changed = false;
+        for (const el of ce.tracked) {
+          const now = el.isConnected;
+          if (now === (ce.connected.get(el) || false)) continue;
+          ce.connected.set(el, now);
+          changed = true;
+          ceCall(el, now ? 'connectedCallback' : 'disconnectedCallback');
+        }
+      }
+    } finally { ce.syncing = false; }
+  };
+  const ceAfter = (root) => { if (ce.defs.size) { ceScan(root); ceSync(); } };
+  for (const m of ['appendChild', 'insertBefore', 'replaceChild']) {
+    const raw = nodeProto[m];
+    value(nodeProto, m, function (...a) { const r = raw.apply(this, a); ceAfter(this); return r; });
+  }
+  for (const m of ['removeChild', 'remove']) {
+    const raw = nodeProto[m];
+    value(nodeProto, m, function (...a) { const r = raw.apply(this, a); if (ce.tracked.size) ceSync(); return r; });
+  }
+  {
+    const raw = nodeProto.insertAdjacentHTML;
+    value(nodeProto, 'insertAdjacentHTML', function (...a) { const r = raw.apply(this, a); ceAfter(this.parentNode || this); return r; });
+  }
+  for (const p of ['innerHTML', 'outerHTML', 'textContent']) {
+    const d = Object.getOwnPropertyDescriptor(nodeProto, p);
+    Object.defineProperty(nodeProto, p, { get: d.get, set(v) { const parent = this.parentNode; d.set.call(this, v); ceAfter(p === 'outerHTML' ? parent : this); }, configurable: true });
+  }
+  for (const m of ['setAttribute', 'removeAttribute']) {
+    const raw = nodeProto[m];
+    value(nodeProto, m, function (name, v) {
+      const def = ceDef(this);
+      if (!def) return raw.call(this, name, v);
+      const n = String(name).toLowerCase(), old = this.getAttribute(n);
+      const r = raw.call(this, name, v);
+      if (def.observed.has(n)) ceCall(this, 'attributeChangedCallback', n, old, this.getAttribute(n));
+      return r;
+    });
+  }
+  value(Document.prototype, 'createElement', function (name, opts) {
+    const def = this === document && ce.defs.get(String(name).toLowerCase());
+    if (def) {
+      try { return new def.C(); } catch (e) { reportError(e); }
+    }
+    const el = rawCreateElement.call(this, name);
+    if (opts && typeof opts === 'object' && opts.is) el.setAttribute('is', opts.is);
+    return el;
+  });
+  const validName = (n) => /^[a-z][.0-9_a-z\u00b7\u00c0-\uffff-]*-[.0-9_a-z\u00b7\u00c0-\uffff-]*$/.test(n) &&
+    !/^(annotation-xml|color-profile|font-face|font-face-src|font-face-uri|font-face-format|font-face-name|missing-glyph)$/.test(n);
+  class CustomElementRegistry {
+    define(name, C, options) {
+      name = String(name);
+      if (typeof C !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The provided callback is not a function.");
+      if (!validName(name)) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': "${name}" is not a valid custom element name`, 'SyntaxError');
+      if (ce.defs.has(name)) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`, 'NotSupportedError');
+      if (ce.byCtor.has(C)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError');
+      if (options && options.extends) return;  // customized built-ins: not supported (nor in Safari)
+      const observed = new Set(Array.from(C.observedAttributes || [], String));
+      const def = { name, C, observed };
+      ce.defs.set(name, def);
+      ce.byCtor.set(C, def);
+      ceScan(document);
+      ceSync();
+      const w = ce.waiting.get(name);
+      if (w) { ce.waiting.delete(name); w.resolve(C); }
+    }
+    get(name) { const d = ce.defs.get(String(name)); return d ? d.C : undefined; }
+    getName(C) { const d = ce.byCtor.get(C); return d ? d.name : null; }
+    whenDefined(name) {
+      name = String(name);
+      if (!validName(name)) return Promise.reject(new DOMException(`"${name}" is not a valid custom element name`, 'SyntaxError'));
+      const d = ce.defs.get(name);
+      if (d) return Promise.resolve(d.C);
+      if (!ce.waiting.has(name)) { let resolve; const promise = new Promise((r) => { resolve = r; }); ce.waiting.set(name, { promise, resolve }); }
+      return ce.waiting.get(name).promise;
+    }
+    upgrade(root) { ceScan(root); }
+  }
+  W('CustomElementRegistry', CustomElementRegistry);
+  W('customElements', new CustomElementRegistry());
+  value(E, 'attachInternals', function () {
+    const el = this;
+    return { form: null, labels: [], states: new Set(), validity: { valid: true }, validationMessage: '', willValidate: false,
+      shadowRoot: el.shadowRoot, setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true };
+  });
+  W('ElementInternals', function ElementInternals() { illegal(); });
 
   // --- hooks for the C++ side ------------------------------------------------------------------
   const protoFor = (type, tag) => {

@@ -1,0 +1,82 @@
+<!doctype html><html><head><title>web components</title></head><body>
+<x-card id="parsed" label="from markup"><span slot="title">Title</span><p>body text</p></x-card>
+<template id="tpl"><b class="m">a</b><!--marker--><i>b</i></template>
+<script>
+  var log = [], failed = [];
+  function check(name, ok) { if (!ok) failed.push(name); }
+  class XCard extends HTMLElement {
+    static get observedAttributes() { return ['label']; }
+    constructor() { super(); this.made = true; log.push('ctor:' + this.id); }
+    connectedCallback() {
+      log.push('connected:' + this.id);
+      if (!this.shadowRoot) {
+        var root = this.attachShadow({ mode: 'open' });
+        root.innerHTML = '<h3><slot name="title">no title</slot></h3><div class="body"><slot></slot></div><button id="b">go</button>';
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(':host { display: block; border: 1px solid red } .body { color: blue }');
+        root.adoptedStyleSheets = [sheet];
+      }
+    }
+    disconnectedCallback() { log.push('disconnected:' + this.id); }
+    attributeChangedCallback(n, o, v) { log.push('attr:' + n + ':' + o + '->' + v); }
+  }
+  var parsed = document.getElementById('parsed');
+  check('not-upgraded-before-define', !parsed.made && !(parsed instanceof XCard));
+  var defined = false;
+  customElements.whenDefined('x-card').then(function () { defined = true; });
+  customElements.define('x-card', XCard);
+  check('upgraded', parsed.made === true && parsed instanceof XCard && parsed instanceof HTMLElement);
+  check('upgrade-order', log.slice(0, 3).join() === 'ctor:parsed,attr:label:null->from markup,connected:parsed');
+  check('get', customElements.get('x-card') === XCard && customElements.getName(XCard) === 'x-card');
+  check('shadow', parsed.shadowRoot instanceof ShadowRoot && parsed.shadowRoot.host === parsed && parsed.shadowRoot.mode === 'open');
+  var b = parsed.shadowRoot.getElementById('b');
+  check('shadow-connected', b && b.isConnected && b.getRootNode() === parsed.shadowRoot && b.getRootNode({ composed: true }) === document);
+  check('not-in-document', document.getElementById('b') === null && document.querySelector('#b') === null);
+  var slots = parsed.shadowRoot.querySelectorAll('slot');
+  check('slots', slots[0].assignedNodes().length === 1 && slots[0].assignedNodes()[0].localName === 'span' &&
+    slots[1].assignedElements().length === 1 && slots[1].assignedElements()[0].localName === 'p' &&
+    parsed.querySelector('p').assignedSlot === slots[1]);
+  check('adopted', parsed.shadowRoot.adoptedStyleSheets.length === 1 && 'replace' in CSSStyleSheet.prototype &&
+    parsed.shadowRoot.adoptedStyleSheets[0].cssRules.length === 2);
+  var seen = [];
+  parsed.addEventListener('click', function () { seen.push('host-click'); });
+  parsed.addEventListener('inner', function () { seen.push('host-inner'); });
+  b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+  b.dispatchEvent(new CustomEvent('inner', { bubbles: true }));
+  check('composed-events', seen.join() === 'host-click');
+  parsed.setAttribute('label', 'changed');
+  parsed.setAttribute('other', 'x');
+  check('attr-callback', log.indexOf('attr:label:from markup->changed') >= 0 && log.join().indexOf('other') < 0);
+  var made = document.createElement('x-card');
+  made.id = 'made';
+  check('create', made instanceof XCard && made.made === true && !made.isConnected);
+  document.body.appendChild(made);
+  check('connect', log.indexOf('connected:made') >= 0 && made.shadowRoot !== null);
+  made.remove();
+  check('disconnect', log.indexOf('disconnected:made') >= 0);
+  var viaNew = new XCard();
+  check('new', viaNew.localName === 'x-card' && viaNew.made);
+  var tpl = document.getElementById('tpl');
+  check('template', tpl.content === tpl.content && tpl.content.childNodes.length === 3 && tpl.childNodes.length === 0);
+  var t2 = document.createElement('template');
+  t2.innerHTML = '<p>1</p><!--?lit$1$--><span></span>';
+  check('template-innerhtml', t2.content.childNodes.length === 3 && t2.innerHTML === '<p>1</p><!--?lit$1$--><span></span>');
+  var copy = document.importNode(t2.content, true);
+  var w = document.createTreeWalker(copy, 129 /* elements and comments */), kinds = [];
+  while (w.nextNode()) kinds.push(w.currentNode.nodeType);
+  check('treewalker', kinds.join() === '1,8,1' && NodeFilter.SHOW_COMMENT === 128);
+  var w2 = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, { acceptNode: function (n) { return n.localName === 'p' ? 1 : 3; } });
+  check('treewalker-filter', w2.nextNode() === parsed.querySelector('p') && w2.nextNode() === null);
+  var cloned = tpl.cloneNode(true);
+  check('template-clone', cloned.content.childNodes.length === 3 && cloned.content !== tpl.content);
+  var it = document.createNodeIterator(copy, NodeFilter.SHOW_COMMENT), c = it.nextNode();
+  check('nodeiterator', c && c.nodeType === 8 && it.nextNode() === null);
+  try { customElements.define('x-card', class extends HTMLElement {}); failed.push('redefine'); } catch (e) { check('redefine-error', e.name === 'NotSupportedError'); }
+  try { customElements.define('nodash', class extends HTMLElement {}); failed.push('bad-name'); } catch (e) {}
+  try { new (class extends HTMLElement {})(); failed.push('unregistered-ctor'); } catch (e) {}
+  Promise.resolve().then(function () {
+    check('when-defined', defined);
+    var url = failed.length ? '/stream/wc-fail.m3u8?failed=' + failed.join(',') : '/stream/wc-pass.m3u8';
+    fetch(url).catch(function () {});
+  });
+</script></body></html>

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <mutex>
@@ -180,6 +181,8 @@ class PageView : public wnk::ui::View {
     };
     std::unordered_map<const render::Image *, Tex> textures_;
     wnk::render::Renderer *renderer_ = nullptr;
+    bool dump_ = std::getenv("LWV_DUMP") != nullptr;
+    uint64_t dumped_ = ~0ull;
 };
 
 // The engine thread: owns the Browser and the Page; everything else reaches them through post().
@@ -281,6 +284,21 @@ void PageView::draw(wnk::ui::Ui &ui) {
     if (!dl || dl->ops.empty()) {
         r.fill_rect({0, 0, kCanvasW, kCanvasH}, wnk::render::kWhite);
         return;
+    }
+    if (dump_ && dl->version != dumped_) {  // LWV_DUMP=1: video boxes and what is drawn over them
+        dumped_ = dl->version;
+        size_t i = 0, video = SIZE_MAX;
+        for (const render::Op &op : dl->ops) {
+            if (op.kind == render::Op::Kind::Video) {
+                video = i;
+                WNK_LOGI(kCat, "dump v%llu: video %d at %.0f,%.0f %.0fx%.0f (op %zu of %zu)", static_cast<unsigned long long>(dl->version),
+                         op.media, op.box.x, op.box.y, op.box.w, op.box.h, i, dl->ops.size());
+            } else if (video != SIZE_MAX && op.kind == render::Op::Kind::Fill && op.color.a > 200 && op.box.w * op.box.h > 10000) {
+                WNK_LOGI(kCat, "dump   then fill #%02x%02x%02x a%d at %.0f,%.0f %.0fx%.0f", op.color.r, op.color.g, op.color.b, op.color.a,
+                         op.box.x, op.box.y, op.box.w, op.box.h);
+            }
+            ++i;
+        }
     }
     const float sx = engine_.scroll_x(), sy = engine_.scroll_y();
     const float vh = kCanvasH / zoom;

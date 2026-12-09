@@ -40,13 +40,22 @@ or stop the page when a URL it wants appears.
   is decoded in software by `liblwv-softdec.so` (its own static FFmpeg 9.0 with
   only the H.264, HEVC and VP9 decoders and swscale, every FFmpeg symbol hidden)
   and audio plays through SDL.
+* **Web components:** custom elements (upgrades and lifecycle callbacks),
+  shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
+  and `adoptedStyleSheets` (`:host` mapped to the host's tag; shadow styles are
+  not scoped), and a standard `TreeWalker`, so Lit components work.
+* Tested embeds: video.js and hls.js players, Internet Archive (Lit and JW
+  Player, MP4), Wikimedia Commons (VP9 WebM after its DASH offer fails),
+  PeerTube (HLS with separate audio). Vimeo needs DRM (EME) and YouTube refuses
+  embeds opened directly; neither plays.
 * Players that need `MediaSource` (hls.js, dash.js, Shaka) get none when a
   media host is present, so they fall back to giving the element the stream
   URL, which the kit plays natively.
 
 Not yet: text input and keyboard focus, `position: fixed` (scrolls with the
 page), native media controls (`controls` draws an empty bar), italic and
-monospace fonts, per-element volume on the TV. Each script change re-lays out
+monospace fonts, icon fonts, per-element volume on the TV, DASH with WebM
+segments. Each script change re-lays out
 the whole page (at most every 30 ms).
 
 ## Build
