@@ -69,11 +69,13 @@ struct Frame {
     std::unordered_map<std::string, JSValue> protos;  // prototype per node kind, from the prelude
     std::map<lxb_dom_node_t *, int> media_ids;        // <video>/<audio> -> MediaHost id
     uint64_t dom_version = 0;                         // bumped by every change the page's look depends on
-    // What changed since the renderer last took them (Page): nodes whose children or text changed, and
-    // elements whose attributes changed (by name). changes_all: a change it cannot follow node by node
-    // (a new document, document.write, style sheets adopted) or too many to list.
+    // What changed since the renderer last took them (Page): nodes whose subtree changed (text set,
+    // innerHTML), nodes that gained or lost children (the others are as they were), and elements whose
+    // attributes changed (by name). changes_all: a change it cannot follow node by node (a new document,
+    // document.write, style sheets adopted) or too many to list.
     struct NodeChange {
         bool subtree = false;
+        bool children = false;
         std::vector<std::string> attrs;
     };
     std::unordered_map<lxb_dom_node_t *, NodeChange> changes;
@@ -150,7 +152,8 @@ struct Browser::Impl {
     void work(std::function<void()> fn);  // runs fn on a worker thread
     void ensure_workers();
     void dom_changed(Frame *frame);  // anything may have changed
-    void node_changed(Frame *frame, lxb_dom_node_t *node);  // its children or text
+    void node_changed(Frame *frame, lxb_dom_node_t *node);  // its subtree (text, markup)
+    void children_changed(Frame *frame, lxb_dom_node_t *node);  // a child came or went
     void attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name);
     // Set by the layout (lwv::render::Page) when the page is drawn; without one, scripts see fixed boxes.
     std::function<bool(Frame *, lxb_dom_node_t *, double out[4])> layout_rect;  // viewport x, y, w, h

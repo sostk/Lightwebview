@@ -248,7 +248,7 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
     }
     if (!same && is_connected(n)) {
         if (magic == G_TEXT || magic == G_VALUE || magic == G_INNER) f->browser->node_changed(f, n);
-        else if (magic == G_OUTER) f->browser->node_changed(f, n->parent);
+        else if (magic == G_OUTER) f->browser->children_changed(f, n->parent);
         else f->browser->dom_changed(f);
     }
     if (same) return JS_UNDEFINED;
@@ -398,8 +398,8 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             // Into the document, or a node taken out of it.
             lxb_dom_node_t *child = node_arg(0);
             // The parent, and where a moved child comes from.
-            if (is_connected(n)) b->node_changed(f, n);
-            if (child != nullptr && child->parent != nullptr && is_connected(child)) b->node_changed(f, child->parent);
+            if (is_connected(n)) b->children_changed(f, n);
+            if (child != nullptr && child->parent != nullptr && is_connected(child)) b->children_changed(f, child->parent);
             break;
         }
         case M_REMOVE_ATTR:
@@ -410,12 +410,15 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             }
             break;
         case M_REMOVE_CHILD:
-            if (is_connected(n)) b->node_changed(f, n);
+            if (is_connected(n)) b->children_changed(f, n);
             break;
-        case M_REMOVE: case M_INSERT_ADJACENT_HTML:
+        case M_REMOVE:
+            if (is_connected(n) && n->parent != nullptr) b->children_changed(f, n->parent);
+            break;
+        case M_INSERT_ADJACENT_HTML:  // inside it or beside it
             if (is_connected(n)) {
-                b->node_changed(f, n);
-                if (n->parent != nullptr) b->node_changed(f, n->parent);
+                b->children_changed(f, n);
+                if (n->parent != nullptr) b->children_changed(f, n->parent);
             }
             break;
         case M_WRITE:

@@ -1354,6 +1354,14 @@ void Browser::Impl::node_changed(Frame *frame, lxb_dom_node_t *node) {
     if (!frame->changes_all) frame->changes[node].subtree = true;
 }
 
+void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
+    if (frame == nullptr) return;
+    if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
+    ++frame->dom_version;
+    ++dom_version;
+    if (!frame->changes_all) frame->changes[node].children = true;
+}
+
 void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name) {
     if (frame == nullptr) return;
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);

@@ -11,8 +11,13 @@
   [data-on] .inner { width: 44px; }       /* a data- attribute that a selector tests */
   .inner { display: block; width: 20px; height: 5px; }
   li:last-child { height: 17px; }         /* structural: depends on the siblings */
-  li { display: block; height: 9px; }
+  li { display: block; height: 9px; width: 50px; }
+  li:first-child { width: 31px; }
   #word { display: inline-block; }
+  .hw { display: block; width: 10px; height: 4px; }
+  .hw:has(.on) { width: 77px; }            /* an ancestor depends on a descendant's class */
+  .sib { display: block; width: 10px; height: 4px; }
+  .sib:has(+ .on) { width: 88px; }         /* an earlier sibling depends on the next one */
 </style>
 </head>
 <body>
@@ -23,6 +28,8 @@
 <ul id="list"><li id="l1"></li><li id="l2"></li></ul>
 <div id="text" style="font: 10px monospace; width: 400px"><span id="word">ab</span></div>
 <div id="styled" style="width: 10px; height: 10px"></div>
+<div id="hw" class="hw"><div><span id="deep"></span></div></div>
+<div id="s1" class="sib"></div><div id="s2"></div>
 <script>
 // Each step changes one thing and waits for the next layout: the engine restyles only the touched
 // subtrees (and the siblings after an attribute selectors test), so each result must be what a full
@@ -43,6 +50,12 @@ const steps = [
   () => console.log('partial style: ' + w('styled') + ' ' + w('inner')),
   () => { $('a').classList.remove('big'); $('l3').remove(); },
   () => console.log('partial undo: a ' + w('a') + ' b ' + w('b') + ' c ' + h('c') + ' l2 ' + h('l2')),
+  () => { $('deep').className = 'on'; $('s2').className = 'on'; },
+  () => console.log('partial has: ' + w('hw') + ' ' + w('s1')),
+  () => { $('deep').remove(); $('s2').className = ''; },
+  () => console.log('partial has undo: ' + w('hw') + ' ' + w('s1')),
+  () => { const li = document.createElement('li'); li.id = 'l0'; $('list').insertBefore(li, $('l1')); document.body.appendChild(document.createElement('div')); },
+  () => console.log('partial insert: l0 ' + w('l0') + ' l1 ' + w('l1')),
 ];
 let i = 0;
 const next = () => { if (i < steps.length) { steps[i++](); setTimeout(next, 250); } };

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <functional>
 #include <set>
 #include <cctype>
 #include <unordered_map>
@@ -698,16 +699,24 @@ class View : public litehtml::document_container {
     litehtml::element::ptr make_element(lxb_dom_node_t *node, bool in_pre);  // with its subtree; null if not shown
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
-    enum class Why { Style, Root, Big, Has, Other };
+    enum class Why { Style, Root, Big, Has, Siblings, Other };
     bool fail(Why why);  // counts why a partial update could not be made; false
     void forget(const litehtml::element::ptr &el);  // drops a subtree from node_of_ and el_of_
     std::set<std::string> selector_attrs_;  // attribute names selectors test, from the last build
     uint64_t style_signature() const;        // of everything the page's styles come from
     uint64_t style_sig_ = 0;                 // at the last build
-    std::set<std::string> has_subjects_;     // what elements :has() is tested on look like (litehtml)
-    bool has_subject(lxb_dom_node_t *n) const;
-    std::set<std::string> has_inner_;        // what :has() on any element looks for
-    bool has_inner_in(const litehtml::element::ptr &el) const;  // an element of the subtree is one
+    // The compounds with :has() of the page's selectors, with the keys of what their arguments match.
+    struct HasCompound {
+        litehtml::has_compound h;
+        std::set<std::string> subject, inner;
+    };
+    std::vector<HasCompound> has_;
+    std::set<std::string> has_inner_all_;  // every HasCompound::inner key
+    struct SiblingSelector {
+        litehtml::sibling_selector s;
+        std::set<std::string> subject;
+    };
+    std::vector<SiblingSelector> sibling_sel_;
     size_t nodes_ = 0;                      // elements in the last build
     std::vector<lxb_dom_node_t *> flat_children(lxb_dom_node_t *parent) const;
 
@@ -775,9 +784,21 @@ void View::build() {
     }
     doc_->finalize_from_external_root(top, litehtml::master_css, css);
     selector_attrs_.clear();
-    has_subjects_.clear();
-    has_inner_.clear();
-    doc_->selector_attributes(selector_attrs_, has_subjects_, has_inner_);
+    std::vector<litehtml::has_compound> has;
+    std::vector<litehtml::sibling_selector> sibs;
+    doc_->selector_attributes(selector_attrs_, has, sibs);
+    sibling_sel_.clear();
+    for (auto &x : sibs) sibling_sel_.push_back({x, {x.subject}});
+    has_.clear();
+    has_inner_all_.clear();
+    for (auto &h : has) {
+        HasCompound c;
+        c.subject.insert(h.subject);
+        c.inner.insert(h.inner.begin(), h.inner.end());
+        has_inner_all_.insert(h.inner.begin(), h.inner.end());
+        c.h = std::move(h);
+        has_.push_back(std::move(c));
+    }
     // Pseudo-classes that read attributes.
     for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir"}) {
         selector_attrs_.insert(a);
@@ -867,27 +888,6 @@ lxb_dom_node_t *flat_parent(lxb_dom_node_t *n) {
 
 }  // namespace
 
-bool View::has_subject(lxb_dom_node_t *n) const {
-    if (has_subjects_.count(tag_name(n))) return true;
-    const std::string id = attr(n, "id");
-    if (!id.empty() && has_subjects_.count("#" + id)) return true;
-    for (auto it = has_subjects_.lower_bound("["); it != has_subjects_.end() && (*it)[0] == '['; ++it) {
-        if (lxb_dom_element_has_attribute(lxb_dom_interface_element(n), reinterpret_cast<const lxb_char_t *>(it->c_str() + 1),
-                                          it->size() - 1)) {
-            return true;
-        }
-    }
-    const std::string cls = attr(n, "class");
-    for (size_t i = 0; i < cls.size();) {
-        while (i < cls.size() && std::isspace(static_cast<unsigned char>(cls[i]))) ++i;
-        size_t j = i;
-        while (j < cls.size() && !std::isspace(static_cast<unsigned char>(cls[j]))) ++j;
-        if (j > i && has_subjects_.count("." + cls.substr(i, j - i))) return true;
-        i = j;
-    }
-    return false;
-}
-
 namespace {
 
 bool key_matches(const std::set<std::string> &keys, const litehtml::element &el) {
@@ -913,21 +913,13 @@ bool key_matches(const std::set<std::string> &keys, const litehtml::element &el)
 
 }  // namespace
 
-bool View::has_inner_in(const litehtml::element::ptr &el) const {
-    if (el->is_text()) return false;
-    if (key_matches(has_inner_, *el)) return true;
-    for (const auto &c : el->children()) {
-        if (has_inner_in(c)) return true;
-    }
-    return false;
-}
-
 bool View::fail(Why why) {
     auto &st = page_.stats;
     switch (why) {
         case Why::Style: ++st.full_for_styles; break;
         case Why::Big: ++st.full_for_size; break;
         case Why::Has: ++st.full_for_has; break;
+        case Why::Siblings: ++st.full_for_siblings; break;
         case Why::Root: case Why::Other: ++st.full_for_other; break;
     }
     return false;
@@ -935,10 +927,27 @@ bool View::fail(Why why) {
 
 bool View::update() {
     if (frame_->changes.empty()) return true;  // only versions moved (nothing drawn changed)
-    // What to build again: nodes, mapped to the nearest one that has an element of its own.
+    // A parent element whose children came or went keeps the elements of the others ("relisted");
+    // anything else changed is built again from the nearest node with an element of its own.
+    auto relistable = [&](lxb_dom_node_t *n) -> lxb_dom_node_t * {
+        if (n->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) {
+            lxb_dom_node_t *host = shadow_host(n);  // a shadow root: its host shows its children
+            return host != nullptr && el_of_.count(host) ? host : nullptr;
+        }
+        if (n->type != LXB_DOM_NODE_TYPE_ELEMENT || !el_of_.count(n) || frame_->shadow_roots.count(n)) return nullptr;
+        static const std::set<std::string> kWhole = {"script", "style", "textarea", "title", "slot", "svg", "video", "iframe",
+                                                     "frame", "embed", "object", "select", "html", "head"};
+        return kWhole.count(tag_name(n)) ? nullptr : n;
+    };
     std::vector<lxb_dom_node_t *> wanted;
+    std::set<lxb_dom_node_t *> relist_set;
     for (const auto &[node, change] : frame_->changes) {
+        if (!is_connected(node)) continue;
         if (change.subtree) wanted.push_back(node);
+        if (change.children && !change.subtree) {
+            if (lxb_dom_node_t *r = relistable(node)) relist_set.insert(r);
+            else wanted.push_back(node);
+        }
         for (const std::string &a : change.attrs) {
             if (selector_attrs_.count(a)) {
                 // Selectors may test it on this element (and its descendants) and, through + and ~, on the
@@ -963,35 +972,50 @@ bool View::update() {
             continue;
         }
         lxb_dom_node_t *a = n;
+        bool fresh = false;  // under a child a relisted parent gained: built with it
         while (a != nullptr && el_of_.find(a) == el_of_.end()) {
             if (a->type == LXB_DOM_NODE_TYPE_ELEMENT && is_style_node(a)) return fail(Why::Style);  // style sheets: build everything
-            a = flat_parent(a);
-        }
-        if (a == nullptr) continue;  // not in the drawn tree (display: none ancestors are still mapped)
-        // :has(): an ancestor's style may depend on what changed under it; it is styled again with its subtree.
-        if (!has_subjects_.empty()) {
-            for (lxb_dom_node_t *p = a; p != nullptr; p = flat_parent(p)) {
-                if (p->type == LXB_DOM_NODE_TYPE_ELEMENT && el_of_.count(p) && has_subject(p)) a = p;
+            lxb_dom_node_t *up = flat_parent(a);
+            if (up != nullptr && (relist_set.count(up) || (up->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT && relist_set.count(shadow_host(up))))) {
+                fresh = true;
+                break;
             }
+            a = up;
         }
+        if (fresh || a == nullptr) continue;  // (not drawn: display: none ancestors are still mapped)
         if (is_style_node(a)) return fail(Why::Style);
         litehtml::element::ptr el = el_of_[a];
         if (!el->parent()) return fail(Why::Root);  // the root
+        // Moved into a relisted parent: built there.
+        if (lxb_dom_node_t *up = flat_parent(a)) {
+            if (up->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) up = shadow_host(up);
+            if (up != nullptr && relist_set.count(up) && el->parent() != el_of_[up]) continue;
+        }
         if (seen.insert(el.get()).second) anchors.emplace_back(a, el);
     }
-    // Only the outermost of nested anchors.
+    // Only the outermost of nested anchors, and relisted parents outside them.
+    auto inside_anchor = [&](const litehtml::element::ptr &el) {
+        for (auto p = el->parent(); p; p = p->parent()) {
+            if (seen.count(p.get())) return true;
+        }
+        return false;
+    };
     std::vector<std::pair<lxb_dom_node_t *, litehtml::element::ptr>> outer;
     for (const auto &[node, el] : anchors) {
-        bool inside = false;
-        for (auto p = el->parent(); p && !inside; p = p->parent()) inside = seen.count(p.get()) != 0;
-        if (!inside) outer.emplace_back(node, el);
+        if (!inside_anchor(el)) outer.emplace_back(node, el);
+    }
+    std::vector<lxb_dom_node_t *> relists;
+    for (lxb_dom_node_t *r : relist_set) {
+        const auto &el = el_of_[r];
+        if (!seen.count(el.get()) && !inside_anchor(el)) relists.push_back(r);
     }
     // Too much (or a style sheet among it): build everything, which is as fast and surely right.
     size_t count = 0;
-    for (const auto &[node, el] : outer) {
-        for (lxb_dom_node_t *n = node; n != nullptr;) {
+    const size_t most = nodes_ / 3 + 50;
+    auto count_dom = [&](lxb_dom_node_t *top) {
+        for (lxb_dom_node_t *n = top; n != nullptr;) {
             if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
-                if (++count > nodes_ / 3 + 50) return fail(Why::Big);
+                if (++count > most) return false;
                 const std::string t = tag_name(n);
                 if (t == "style" || t == "link") styles_touched = true;
             }
@@ -999,11 +1023,41 @@ bool View::update() {
                 n = n->first_child;
                 continue;
             }
-            while (n != node && n->next == nullptr) n = n->parent;
-            if (n == node) break;
+            while (n != top && n->next == nullptr) n = n->parent;
+            if (n == top) break;
             n = n->next;
         }
-        // Shadow trees under it count too, roughly: their hosts' subtrees are walked when built.
+        return true;
+    };
+    auto too_big = [&](lxb_dom_node_t *node) {
+        std::string d = "<" + tag_name(node) + " class=\"" + attr(node, "class").substr(0, 40) + "\"> of " +
+                        std::to_string(nodes_) + " elements; changes:";
+        for (const auto &[cn, ch] : frame_->changes) {
+            if (d.size() > 400) break;
+            d += " " + tag_name(cn);
+            const std::string c = attr(cn, "class");
+            if (!c.empty()) d += "." + c.substr(0, c.find(' '));
+            if (ch.subtree) d += "[subtree]";
+            if (ch.children) d += "[children]";
+            for (const auto &an : ch.attrs) d += "@" + an;
+        }
+        page_.stats.last_size = d;
+        return fail(Why::Big);
+    };
+    for (const auto &[node, el] : outer) {
+        if (!count_dom(node)) return too_big(node);
+    }
+    std::vector<std::vector<lxb_dom_node_t *>> relist_kids(relists.size());
+    for (size_t i = 0; i < relists.size(); ++i) {
+        const auto &pel = el_of_[relists[i]];
+        relist_kids[i] = flat_children(relists[i]);
+        for (lxb_dom_node_t *c : relist_kids[i]) {
+            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+            auto it = el_of_.find(c);
+            if (it != el_of_.end() && it->second->parent() == pel) continue;  // kept
+            if (tag_name(c) == "slot") return fail(Why::Other);
+            if (!count_dom(c)) return too_big(relists[i]);
+        }
     }
     if (styles_touched) {
         if (style_signature() != style_sig_) return fail(Why::Style);
@@ -1019,18 +1073,172 @@ bool View::update() {
         }
         if (t != nullptr) title_ = text_content(t);
     }
+    auto in_pre_at = [&](lxb_dom_node_t *node) {
+        for (lxb_dom_node_t *p = node; p != nullptr; p = flat_parent(p)) {
+            if (tag_name(p) == "pre") return true;
+        }
+        return false;
+    };
+    // The new children lists (kept elements, new ones, new text), made beside the old tree.
+    struct Relist {
+        litehtml::element::ptr el;
+        litehtml::elements_list kids;
+        std::vector<litehtml::element::ptr> added, removed, kept;
+    };
+    std::vector<Relist> lists;
+    for (size_t i = 0; i < relists.size(); ++i) {
+        lxb_dom_node_t *r = relists[i];
+        Relist l;
+        l.el = el_of_[r];
+        const bool in_pre = in_pre_at(r);
+        auto doc = doc_;
+        for (lxb_dom_node_t *c : relist_kids[i]) {
+            if (c->type == LXB_DOM_NODE_TYPE_TEXT || c->type == LXB_DOM_NODE_TYPE_CDATA_SECTION) {
+                const std::string text = text_content(c);
+                if (text.empty()) continue;
+                split_text(
+                    text.c_str(),
+                    [&](const char *word) {
+                        auto t = std::make_shared<litehtml::el_text>(word, doc);
+                        node_of_[t.get()] = c->parent;
+                        l.kids.push_back(t);
+                        l.added.push_back(t);
+                    },
+                    [&](const char *space) {
+                        auto t = std::make_shared<litehtml::el_space>(space, doc);
+                        node_of_[t.get()] = c->parent;
+                        l.kids.push_back(t);
+                        l.added.push_back(t);
+                    });
+                continue;
+            }
+            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+            auto it = el_of_.find(c);
+            if (it != el_of_.end() && it->second->parent() == l.el) {
+                l.kids.push_back(it->second);
+                l.kept.push_back(it->second);
+                continue;
+            }
+            if (auto e = make_element(c, in_pre)) {
+                l.kids.push_back(e);
+                l.added.push_back(e);
+            }
+        }
+        std::set<litehtml::element *> now;
+        for (const auto &k : l.kids) now.insert(k.get());
+        for (const auto &old : l.el->children()) {
+            if (!now.count(old.get())) l.removed.push_back(old);
+        }
+        lists.push_back(std::move(l));
+    }
+    // The new subtrees, made beside the old ones.
+    struct Swap {
+        litehtml::element::ptr old, el;
+    };
+    std::vector<Swap> swaps;
     for (const auto &[node, old] : outer) {
-        bool in_pre = false;
-        for (lxb_dom_node_t *p = flat_parent(node); p != nullptr && !in_pre; p = flat_parent(p)) in_pre = tag_name(p) == "pre";
-        auto parent = old->parent();
-        // A :has() on any element looks for what was or is now here: any ancestor's style may change.
-        if (!has_inner_.empty() && has_inner_in(old)) return fail(Why::Has);
-        forget(old);
-        auto el = make_element(node, in_pre);
+        auto el = make_element(node, in_pre_at(flat_parent(node)));
         if (!el) return fail(Why::Other);
-        if (!has_inner_.empty() && has_inner_in(el)) return fail(Why::Has);
-        if (!parent->replaceChild(old, el)) return fail(Why::Other);
-        doc_->style_subtree(el);
+        swaps.push_back({old, el});
+    }
+    // Elements outside what is built again whose selectors may match differently now: with :has(),
+    // ancestors (and with + or ~, earlier siblings) of what changed; with :first-child, + and the like,
+    // the kept siblings of children that came or went. The selector parts that could are tested on them
+    // before and after; a different result builds everything.
+    std::vector<const HasCompound *> touched;
+    if (!has_.empty()) {
+        std::vector<char> is_touched(has_.size(), 0);
+        size_t left = has_.size();
+        std::function<void(const litehtml::element::ptr &)> scan = [&](const litehtml::element::ptr &e) {
+            if (left == 0 || e->is_text()) return;
+            if (key_matches(has_inner_all_, *e)) {
+                for (size_t i = 0; i < has_.size(); ++i) {
+                    if (!is_touched[i] && key_matches(has_[i].inner, *e)) {
+                        is_touched[i] = 1;
+                        --left;
+                    }
+                }
+            }
+            for (const auto &c : e->children()) scan(c);
+        };
+        for (const auto &sw : swaps) {
+            scan(sw.old);
+            scan(sw.el);
+        }
+        for (const auto &l : lists) {
+            for (const auto &e : l.added) scan(e);
+            for (const auto &e : l.removed) scan(e);
+        }
+        for (size_t i = 0; i < has_.size(); ++i) {
+            if (is_touched[i]) touched.push_back(&has_[i]);
+        }
+    }
+    struct Probe {
+        litehtml::element::ptr el;
+        const litehtml::css_element_selector *compound;
+        const litehtml::css_selector *selector;
+        bool before;
+        bool test() const {
+            if (compound != nullptr) return el->select(*compound, true) != litehtml::select_no_match;
+            return el->select(*selector, true) != litehtml::select_no_match;
+        }
+    };
+    std::vector<Probe> probes;
+    std::set<litehtml::element *> replaced;  // styled again anyway
+    for (const auto &sw : swaps) replaced.insert(sw.old.get());
+    if (!touched.empty()) {
+        bool siblings = false;
+        for (const HasCompound *h : touched) siblings = siblings || h->h.siblings;
+        std::set<litehtml::element *> added;
+        auto add = [&](const litehtml::element::ptr &e) {
+            if (e->is_text() || replaced.count(e.get()) || !added.insert(e.get()).second) return;
+            for (const HasCompound *h : touched) {
+                if (key_matches(h->subject, *e)) probes.push_back({e, h->h.compound, nullptr, false});
+            }
+        };
+        auto up_from = [&](const litehtml::element::ptr &from, bool self) {
+            for (auto q = from; q; q = q->parent()) {
+                if (q != from || self) add(q);
+                auto parent = q->parent();
+                if (!siblings || !parent) continue;
+                for (const auto &c : parent->children()) {
+                    if (c == q) break;
+                    add(c);
+                }
+            }
+        };
+        for (const auto &sw : swaps) up_from(sw.old, false);
+        for (const auto &l : lists) {
+            up_from(l.el, true);
+            if (siblings) {
+                for (const auto &k : l.kept) add(k);
+            }
+        }
+    }
+    if (!sibling_sel_.empty()) {
+        for (const auto &l : lists) {
+            for (const auto &k : l.kept) {
+                if (k->is_text() || replaced.count(k.get())) continue;
+                for (const auto &s : sibling_sel_) {
+                    if (key_matches(s.subject, *k)) probes.push_back({k, nullptr, s.s.selector, false});
+                }
+            }
+        }
+    }
+    for (auto &pr : probes) pr.before = pr.test();
+    for (auto &l : lists) {
+        for (const auto &r : l.removed) forget(r);
+        l.el->setChildren(l.kids);
+        for (const auto &a : l.added) doc_->style_subtree(a);
+    }
+    for (const auto &sw : swaps) {
+        auto parent = sw.old->parent();
+        forget(sw.old);
+        if (!parent || !parent->replaceChild(sw.old, sw.el)) return fail(Why::Other);
+        doc_->style_subtree(sw.el);
+    }
+    for (const auto &pr : probes) {
+        if (pr.test() != pr.before) return fail(pr.compound != nullptr ? Why::Has : Why::Siblings);
     }
     doc_->finish_updates();
     return true;

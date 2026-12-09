@@ -99,13 +99,16 @@ The viewer (host build; needs SDL2 and ffmpeg for the test media):
 selectors indexed by class, id, required attribute and tag, part of a document
 styled again, each stylesheet parsed and cached on its own).
 
-A DOM change restyles only the subtrees it touched: the parent of changed
-children or text; an element whose `style` or other drawn attribute changed;
-for an attribute some selector tests, the element and its later siblings.
+A DOM change restyles only what it touched: a child added builds that child
+(its siblings keep their elements); text or markup set builds the element's
+subtree; an element whose `style` or other drawn attribute changed is built
+again, and for an attribute some selector tests, its later siblings too.
 `aria-*`, `data-*` and similar attributes no selector tests change nothing.
-`:has()` widens an update to the ancestors it could apply to. A change to the
-stylesheets, or one that covers more than a third of the page, builds
-everything again, as does `LWV_FULL_BUILDS=1` (to compare the two).
+Selectors that depend on other elements (`:has()`, `:first-child`,
+`:nth-child()`, `+`, `~`) are tested on the elements around the change before
+and after it. If one matches differently, the stylesheets changed, or the
+change covers more than a third of the page, everything is built again, as
+with `LWV_FULL_BUILDS=1` (to compare the two). `LWV_PROF=1` logs why.
 
 The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
 
@@ -155,7 +158,10 @@ first picture about 25 s; while playing about 1.1 cores (mostly rebuilds) and
 Commit 149c57f on the TV: full builds 0.35 to 4.7 s (were 3.3 to 6.3 s),
 partial updates 5 to 19 ms, but the page was still loading after 75 s and kept
 building whole, each time parsing all its CSS again (2.5 to 3 s) because it
-had added a `<style>`. Now each sheet is parsed once and cached on its own.
+had added a `<style>`. Commit 0e20db4 parses each sheet once: full builds
+about 0.9 s on the TV, but one still ran every 1.2 s while playing, because
+YouTube adds and removes children of `<body>` and that built all of it. Now
+only the children that came or went are built.
 
 On a PC: the selector index sends YouTube's
 6,300 selectors that have no class or tag in their last compound to buckets by

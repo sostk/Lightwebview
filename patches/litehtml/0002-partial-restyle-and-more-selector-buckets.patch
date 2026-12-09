@@ -1,8 +1,9 @@
 # Restyle part of a finalized document, index selectors by id and required attribute, and parse a
 # page's stylesheets one by one.
-# Lightwebview applies a DOM change to the subtrees it touched (element::replaceChild, then
-# document::style_subtree and finish_updates) when the selectors allow it (selector_attributes lists the
-# attributes they test and what :has() depends on). YouTube's main stylesheet has about 6,300 selectors
+# Lightwebview applies a DOM change to the subtrees it touched (element::replaceChild or setChildren,
+# then document::style_subtree and finish_updates) when the selectors allow it (selector_attributes
+# lists the attributes they test, the compounds with :has() and the sibling-dependent selector parts,
+# which it tests before and after). YouTube's main stylesheet has about 6,300 selectors
 # with no class or tag in their last compound; with the id and attribute buckets 87 are left, and
 # styling one element visits 130 selectors instead of 6,300.
 # Each page stylesheet's parse is cached alone and the set is put together from copies of its
@@ -10,7 +11,7 @@
 # (YouTube: 13 ms instead of 290 ms on a PC). An @import that arrives drops only sheets that import.
 
 diff --git a/include/litehtml/document.h b/include/litehtml/document.h
-index ab1c75e7..f51c7cc0 100644
+index ab1c75e7..67e67637 100644
 --- a/include/litehtml/document.h
 +++ b/include/litehtml/document.h
 @@ -1,6 +1,7 @@
@@ -21,7 +22,7 @@ index ab1c75e7..f51c7cc0 100644
  #include "stylesheet.h"
  #include "encodings.h"
  #include "font_description.h"
-@@ -55,8 +56,8 @@ namespace litehtml
+@@ -55,8 +56,27 @@ namespace litehtml
      // Parsed stylesheets are reused by documents finalized with the same container, mode and stylesheet
      // texts, so building a document again after a DOM change does not parse its CSS again. A container
      // whose CSS can change behind the same texts (an @import that finished loading) or that is going
@@ -29,10 +30,29 @@ index ab1c75e7..f51c7cc0 100644
 -    void css_cache_forget(const document_container* container);
 +    // away must forget its entries; for an import, only_imports keeps the sheets that import nothing.
 +    void css_cache_forget(const document_container* container, bool only_imports = false);
++
++    // A compound selector with :has(), whose elements' style depends on other elements (descendants, or
++    // with siblings, later siblings and theirs). Keys name one condition a compound requires: ".class",
++    // "#id", a tag name, "[attribute" (present), "html" for :root, or "*" if none of those.
++    struct has_compound
++    {
++        const css_element_selector* compound = nullptr; // test it with element::select
++        std::string                 subject;            // key of the compound
++        std::vector<std::string>    inner;              // keys of the last compound of each :has() argument
++        bool                        siblings = false;   // an argument starts with + or ~
++    };
++
++    // A selector, or the left part of one up to a compound, whose match on an element depends on the
++    // element's siblings or children: test it with element::select.
++    struct sibling_selector
++    {
++        const css_selector* selector = nullptr;
++        std::string         subject; // key of its last compound, as for has_compound
++    };
  
      class document : public std::enable_shared_from_this<document>
      {
-@@ -238,6 +239,17 @@ namespace litehtml
+@@ -238,6 +258,16 @@ namespace litehtml
          void finalize_from_external_root(const std::shared_ptr<element>& root,
                                           const std::string&              master_styles = litehtml::master_css,
                                           const std::string&              user_styles   = {});
@@ -41,25 +61,26 @@ index ab1c75e7..f51c7cc0 100644
 +        // finish_updates() once builds the render tree again.
 +        void                         style_subtree(const std::shared_ptr<element>& el);
 +        void                         finish_updates();
-+        // The attribute names any selector tests (class and id included); and the compounds :has() is in,
-+        // whose elements' styles depend on their descendants, each by one condition it requires: ".class",
-+        // "#id", a tag name, "[attribute" (present), "html" for :root, or "*" if it has none of those. Where
-+        // that is "*" (any element), has_inner gets the same for the selectors in the :has() instead.
-+        void                         selector_attributes(std::set<std::string>& names, std::set<std::string>& has_subjects,
-+                                                         std::set<std::string>& has_inner) const;
++        // The attribute names any selector tests (class and id included), the compounds :has() is in, and
++        // the parts of selectors whose match on an element depends on its siblings or children
++        // (:first-child, :nth-child() and the like, + and ~).
++        void selector_attributes(std::set<std::string>& names, std::vector<has_compound>& has,
++                                 std::vector<sibling_selector>& siblings) const;
  
        private:
          uint_ptr add_font(const font_description& descr, font_metrics* fm);
 diff --git a/include/litehtml/element.h b/include/litehtml/element.h
-index 7ae0835c..6d928901 100644
+index 7ae0835c..06e80911 100644
 --- a/include/litehtml/element.h
 +++ b/include/litehtml/element.h
-@@ -101,6 +101,8 @@ namespace litehtml
+@@ -101,6 +101,10 @@ namespace litehtml
  
          virtual bool appendChild(const ptr& el);
          virtual bool removeChild(const ptr& el);
 +        // Puts new_child where old_child is (incremental updates); false if old_child is not a child.
 +        bool         replaceChild(const ptr& old_child, const ptr& new_child);
++        // Makes these the children, in this order (incremental updates).
++        void         setChildren(const elements_list& children);
          virtual void clearRecursive();
  
          virtual string_id   id() const;
@@ -115,7 +136,7 @@ index 11826350..61179217 100644
          void parse_raw_rules(const raw_rule::vector& rules, const std::string& baseurl,
                               const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
 diff --git a/src/document.cpp b/src/document.cpp
-index d5b80daf..1be1aa00 100644
+index d5b80daf..21c64085 100644
 --- a/src/document.cpp
 +++ b/src/document.cpp
 @@ -210,7 +210,8 @@ namespace litehtml
@@ -244,7 +265,7 @@ index d5b80daf..1be1aa00 100644
                  }
                  // Sort css selectors using CSS rules.
                  e->a->sort_selectors();
-@@ -1608,6 +1663,122 @@ namespace litehtml
+@@ -1608,6 +1663,149 @@ namespace litehtml
          }
      }
  
@@ -301,11 +322,27 @@ index d5b80daf..1be1aa00 100644
 +            return "*";
 +        }
 +
-+        void collect_selector_attributes(const css_selector& sel, std::set<std::string>& names, std::set<std::string>& has_subjects,
-+                                         std::set<std::string>& has_inner)
++        void collect_selector_attributes(const css_selector& sel, std::set<std::string>& names,
++                                         std::vector<has_compound>& has, std::vector<sibling_selector>& siblings)
 +        {
 +            for(const css_selector* s = &sel; s; s = s->m_left.get())
 +            {
++                bool structural = s->m_left && (s->m_combinator == combinator_adjacent_sibling ||
++                                                s->m_combinator == combinator_general_sibling);
++                // (litehtml has no :empty.)
++                for(const auto& attr : s->m_right.m_attrs)
++                {
++                    if(attr.type == select_pseudo_class &&
++                       is_one_of(attr.name, _first_child_, _last_child_, _only_child_, _nth_child_, _nth_last_child_,
++                                 _first_of_type_, _last_of_type_, _only_of_type_, _nth_of_type_, _nth_last_of_type_))
++                    {
++                        structural = true;
++                    }
++                }
++                if(structural)
++                {
++                    siblings.push_back({s, compound_key(s->m_right)});
++                }
 +                for(const auto& attr : s->m_right.m_attrs)
 +                {
 +                    if(attr.type == select_class)
@@ -321,18 +358,29 @@ index d5b80daf..1be1aa00 100644
 +                    {
 +                        if(attr.name == _has_)
 +                        {
-+                            const std::string key = compound_key(s->m_right);
-+                            if(key != "*")
++                            has_compound h;
++                            h.compound = &s->m_right;
++                            h.subject  = compound_key(s->m_right);
++                            for(const auto& inner : attr.selector_list)
 +                            {
-+                                has_subjects.insert(key);
-+                            } else
-+                            {
-+                                // Any element may be the subject: what its argument matches is listed.
-+                                for(const auto& inner : attr.selector_list)
++                                if(!inner)
 +                                {
-+                                    has_inner.insert(inner ? compound_key(inner->m_right) : "*");
++                                    h.inner.push_back("*");
++                                    continue;
++                                }
++                                h.inner.push_back(compound_key(inner->m_right));
++                                const css_selector* first = inner.get();
++                                while(first->m_left)
++                                {
++                                    first = first->m_left.get();
++                                }
++                                if(first->m_combinator == combinator_adjacent_sibling ||
++                                   first->m_combinator == combinator_general_sibling)
++                                {
++                                    h.siblings = true;
 +                                }
 +                            }
++                            has.push_back(std::move(h));
 +                        }
 +                        // :lang() and :dir() read attributes too
 +                        if(attr.name == _lang_)
@@ -344,7 +392,7 @@ index d5b80daf..1be1aa00 100644
 +                    {
 +                        if(inner)
 +                        {
-+                            collect_selector_attributes(*inner, names, has_subjects, has_inner);
++                            collect_selector_attributes(*inner, names, has, siblings);
 +                        }
 +                    }
 +                }
@@ -352,14 +400,14 @@ index d5b80daf..1be1aa00 100644
 +        }
 +    } // namespace
 +
-+    void document::selector_attributes(std::set<std::string>& names, std::set<std::string>& has_subjects,
-+                                       std::set<std::string>& has_inner) const
++    void document::selector_attributes(std::set<std::string>& names, std::vector<has_compound>& has,
++                                       std::vector<sibling_selector>& siblings) const
 +    {
 +        for(const css* sheet : {&m_master_css, &m_styles, &m_user_css})
 +        {
 +            for(const auto& sel : sheet->selectors())
 +            {
-+                collect_selector_attributes(*sel, names, has_subjects, has_inner);
++                collect_selector_attributes(*sel, names, has, siblings);
 +            }
 +        }
 +    }
@@ -368,13 +416,26 @@ index d5b80daf..1be1aa00 100644
      {
          LITEHTML_PERF_COUNT("document: render tree rebuilds");
 diff --git a/src/element.cpp b/src/element.cpp
-index dd244ec8..2cc3893d 100644
+index dd244ec8..cb451426 100644
 --- a/src/element.cpp
 +++ b/src/element.cpp
-@@ -594,6 +594,25 @@ namespace litehtml
+@@ -594,6 +594,38 @@ namespace litehtml
      void        element::set_data(const char* /*data*/) LITEHTML_EMPTY_FUNC;
      void        element::set_attr(const char* /*name*/, const char* /*val*/) LITEHTML_EMPTY_FUNC;
      void        element::remove_attr(const char* /*name*/) LITEHTML_EMPTY_FUNC;
++    void element::setChildren(const elements_list& children)
++    {
++        for(auto& c : m_children)
++        {
++            c->parent(nullptr);
++        }
++        m_children = children;
++        for(auto& c : m_children)
++        {
++            c->parent(shared_from_this());
++        }
++    }
++
 +    bool element::replaceChild(const ptr& old_child, const ptr& new_child)
 +    {
 +        if(!old_child || !new_child)
