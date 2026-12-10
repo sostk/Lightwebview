@@ -185,7 +185,7 @@ void Browser::Impl::image_bytes(Frame *f, const std::string &url, ImageDone done
     HttpRequest req;
     req.url = url;
     req.headers.emplace_back("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
-    if (f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
     fetch_async(f, RequestKind::Image, req, [this, url](HttpResponse &r) {
         auto it = image_loads.find(url);
         if (it == image_loads.end() || it->second.done) return;

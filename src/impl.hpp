@@ -53,6 +53,14 @@ struct Frame {
     lxb_dom_node_t *element = nullptr;  // the <iframe> in the parent, null for the main frame
     uint64_t generation = 0;            // bumped on navigation; stale tasks and timers are dropped
     std::string url;                    // the document's URL
+    // The URL its requests name as Referer (and document.referrer below it): its own, or for a
+    // srcdoc or about:blank frame, which has none on the web, the nearest ancestor's; "" if none.
+    const std::string &referrer() const {
+        static const std::string none;
+        for (const Frame *f = this; f != nullptr; f = f->parent)
+            if (f->url.rfind("http", 0) == 0) return f->url;
+        return none;
+    }
     std::string base_url;               // <base href> or url
     lxb_html_document_t *doc = nullptr;
     JSContext *ctx = nullptr;

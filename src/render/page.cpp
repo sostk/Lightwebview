@@ -736,7 +736,7 @@ class View : public litehtml::document_container {
         HttpRequest req;
         req.url = full;
         req.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
-        if (frame_->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", frame_->url);
+        if (!frame_->referrer().empty()) req.headers.emplace_back("Referer", frame_->referrer());
         Page::Impl *page = &page_;
         std::weak_ptr<bool> alive = page_.alive;
         Frame *f = frame_;

@@ -331,7 +331,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 for (char &c : lk) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 if (lk == "referer") has_referer = true;
             }
-            if (!has_referer && f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
+            if (!has_referer && !f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
             if (magic == N_REQUEST_SYNC) {
                 if (req.url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
                 return response_object(ctx, b->fetch(f, kind, req));
@@ -607,7 +607,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             return JS_UNDEFINED;
         case N_URL: return JS_NewStringLen(ctx, f->url.data(), f->url.size());
         case N_REFERRER: {
-            const std::string r = f->parent != nullptr ? f->parent->url : std::string();
+            const std::string r = f->parent != nullptr ? f->parent->referrer() : std::string();
             return JS_NewStringLen(ctx, r.data(), r.size());
         }
         case N_NAVIGATE: {
@@ -901,7 +901,7 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     Frame *f = frame_of_ctx(ctx);
     HttpRequest req;
     req.url = name;
-    if (f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
     HttpResponse r = f->browser->fetch(f, RequestKind::Script, req);
     if (r.status < 200 || r.status >= 300) {
         JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
@@ -1157,7 +1157,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
             req.body = form->body;
             req.headers.emplace_back("Content-Type", form->type);
         }
-        if (f->parent != nullptr && f->parent->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->parent->url);
+        if (f->parent != nullptr && !f->parent->referrer().empty()) req.headers.emplace_back("Referer", f->parent->referrer());
         req.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         HttpResponse r = fetch(f, f->parent == nullptr ? RequestKind::Document : RequestKind::Frame, req);
         if (r.status == 0 && f == main && result != nullptr) result->error = r.error.empty() ? "no response" : r.error;
@@ -1387,7 +1387,7 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script, bool dynamic) {
         if (!name.empty()) {
             HttpRequest req;
             req.url = name;
-            if (f->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->url);
+            if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
             r = fetch(f, RequestKind::Script, req);
         }
         if (r.status < 200 || r.status >= 300) {
@@ -1681,7 +1681,7 @@ void Browser::Impl::media_load(Frame *f, lxb_dom_node_t *node, bool autoplay) {
     }
     record_media(f, node, url, RequestKind::Media);
     std::vector<std::pair<std::string, std::string>> headers;
-    if (f->url.rfind("http", 0) == 0) headers.emplace_back("Referer", f->url);
+    if (!f->referrer().empty()) headers.emplace_back("Referer", f->referrer());
     headers.emplace_back("User-Agent", opt.user_agent);
     const std::string cookie = jar.header_for(url);
     if (!cookie.empty()) headers.emplace_back("Cookie", cookie);
