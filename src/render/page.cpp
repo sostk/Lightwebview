@@ -11,6 +11,8 @@
 #include "lightwebview_render.hpp"
 #include "render/svg.hpp"
 
+#include <optional>
+
 #include <chrono>
 #include <litehtml.h>
 #include <litehtml/el_image.h>
@@ -195,12 +197,16 @@ class View : public litehtml::document_container {
     }
 
     // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
+    // Everything recorded is cut to clip: a frame's page draws nothing outside the frame's box.
     void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity) {
         if (!doc_) return;
         out_ = &ops;
         opacity_ = {opacity};
+        const auto saved = frame_clip_;
+        frame_clip_ = clip;
         litehtml::position c(clip.x, clip.y, clip.w, clip.h);
         doc_->draw(0, x, y, &c);
+        frame_clip_ = saved;
         out_ = nullptr;
     }
 
@@ -779,6 +785,7 @@ class View : public litehtml::document_container {
 
  private:
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
+    std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
 
     // the colour at t, under the element's opacity
     static Color gradient_at(const litehtml::background_layer::gradient_base &g, float t, float opacity) {
@@ -817,6 +824,10 @@ class View : public litehtml::document_container {
         });
         if (extra != nullptr && static_cast<float>(extra->width) > 0 && static_cast<float>(extra->height) > 0) {
             intersect(c, box_of(*extra));
+            clipped = true;
+        }
+        if (frame_clip_) {
+            intersect(c, *frame_clip_);
             clipped = true;
         }
         if (clipped) {
@@ -885,6 +896,7 @@ class View : public litehtml::document_container {
                 }
                 Box c = box;
                 litehtml::clipping::apply(clip, [&](const litehtml::clipping &cl) { intersect(c, box_of(cl.pos())); });
+                if (frame_clip_) intersect(c, *frame_clip_);  // a frame in a frame: inside both
                 if (c.w <= 0 || c.h <= 0) return;
                 std::vector<Op> &ops = *out_;
                 const float op_opacity = opacity();
