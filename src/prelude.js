@@ -2834,9 +2834,7 @@
     hostMessage(text) {
       const host = G.lwvHost;
       if (!host) return;
-      const ev = new MessageEvent('message', { data: text });
-      dispatch(host, ev);
-      if (typeof host.onmessage === 'function') { try { host.onmessage(ev); } catch (e) { reportError(e); } }
+      dispatch(host, new MessageEvent('message', { data: text }));  // onmessage too
     },
     ready(state) {
       readyState = state;

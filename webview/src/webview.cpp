@@ -362,6 +362,7 @@ struct WebView::Impl {
     uintptr_t focus_id = 0;
     uint64_t page_moves = 0;
     bool editing = false;  // the kit's text input is ours
+    bool ok_held = false;  // OK pressed and not yet released
     void sync_focus(const render::FocusList &dl) {
         if (dl.page_moves != page_moves) {
             page_moves = dl.page_moves;
@@ -703,6 +704,17 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
     if (impl_->stopped || page == nullptr) return View::on_action(ui, e);
     using A = wnk::input::Action;
     using P = wnk::input::Phase;
+    if (e.action == A::Confirm) {
+        // After LG's keyboard closes, the first OK comes as a repeat (the keyboard kept the release of
+        // the OK that typed): a repeat with no press before it is a press.
+        const bool held = impl_->ok_held;
+        impl_->ok_held = e.phase != P::Release;
+        if (e.phase == P::Repeat && !held) {
+            wnk::input::ActionEvent press = e;
+            press.phase = P::Press;
+            return on_action(ui, press);
+        }
+    }
     const float step = static_cast<float>(impl_->engine->options().viewport_height);
     // Scrolls; false when the page is already at that edge (the kit then moves focus on).
     auto scroll = [&](float dx, float dy) {

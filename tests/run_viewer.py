@@ -89,7 +89,7 @@ CASES = [
     ("embed:nav.html|block=blocked", "wait@4500,wait@10",
      [r"load started \S+/nav\.html", r"load finished \S+/nav\.html", r"message: hello from page",
       r"nav: page got pong: hello from page", r"title changed: Nav one", r"url \S+/nav\.html\?step=",
-      r"nav: pushed \?step=1 length 2", r"url \S+#part", r"nav: scrolled true", r"nav: hashchange to #part",
+      r"nav: pushed \?step=1 length 2", r"url \S+#part", r"nav: scrolled true", r"nav: hashchange to #part", r"nav: onmessage calls 1\n",
       r"nav: popstate \{\"n\":1\} at \?step=1", r"url \S+/nav\.html\n", r"nav: popstate null at",
       r"nav2\.html\?blocked cancelled", r"nav2\.html allowed", r"nav: still here at /nav\.html",
       r"load started \S+/nav2\.html", r"load finished \S+/nav2\.html", r"title changed: Nav two"]),
