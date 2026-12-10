@@ -163,6 +163,12 @@ about 0.9 s on the TV, but one still ran every 1.2 s while playing, because
 YouTube adds and removes children of `<body>` and that built all of it. Now
 only the children that came or went are built.
 
+Commit 0aa3b1e on the TV (75 s): while the page loads (to about 60 s) a few
+full builds of 0.9 to 1.2 s remain (large changes, stylesheets arriving);
+after that the page is updated in part (50 to 120 ms, plus 150 to 200 ms of
+layout) and the app uses about 0.2 of a core while the video plays (was 1.1
+to 1.2), 325 MB.
+
 On a PC: the selector index sends YouTube's
 6,300 selectors that have no class or tag in their last compound to buckets by
 id and attribute, so styling an element tests 130 selectors instead of 6,300.
