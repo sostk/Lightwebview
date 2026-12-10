@@ -32,12 +32,14 @@ CASES = {
                    ["-fail"]),
     "redirect-cookie.html": (["/stream/redirect-cookie-pass.m3u8"], ["redirect-cookie-fail"]),
     "texttracks.html": (["/stream/texttracks-pass.m3u8"], ["texttracks-fail"]),
+    "gaps.html": (["/stream/gaps-pass.m3u8"], ["gaps-fail"]),
+    "idb.html": (["/stream/idb-pass.m3u8"], ["idb-fail"]),
     "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),
 }
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}
 # Script errors a page causes on purpose (text each must contain).
-EXPECTED_ERRORS = {"workers.html": ["worker: Error: boom"]}
+EXPECTED_ERRORS = {"workers.html": ["worker: Error: boom"], "gaps.html": ["Error: on purpose"]}
 
 
 # What forms.html's forms must send (form.html): the fields of each encoding, unchecked box left out.

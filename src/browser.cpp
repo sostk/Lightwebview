@@ -1500,6 +1500,13 @@ void Browser::Impl::report_exception(Frame *f, const char *prefix) {
         if (JS_IsString(stack)) text += "\n" + js_string(f->ctx, stack);
         JS_FreeValue(f->ctx, stack);
     }
+    // to the page too (window "error"), unless this is an error in the page's own error handling
+    static int depth = 0;
+    if (depth == 0 && !JS_IsUndefined(f->hooks)) {
+        ++depth;
+        call_hook(f, "uncaught", e);
+        --depth;
+    }
     JS_FreeValue(f->ctx, e);
     if (result != nullptr && result->script_errors.size() < 200) result->script_errors.push_back(f->url + ": " + text);
     if (interactive && result != nullptr && result->script_errors.size() >= 200) result->script_errors.erase(result->script_errors.begin());

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>IndexedDB</title></head><body><script>
+// What pages and libraries (idb-keyval, Shaka's offline store, players' settings) do with IndexedDB.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
+const p=(req)=>new Promise((res,rej)=>{ req.onsuccess=()=>res(req.result); req.onerror=(e)=>{ e.preventDefault(); rej(req.error); }; });
+const done=(tx)=>new Promise((res,rej)=>{ tx.oncomplete=()=>res('complete'); tx.onabort=()=>rej(tx.error); });
+(async()=>{
+  const open=indexedDB.open('t',1); let upgraded=0;
+  open.onupgradeneeded=(e)=>{ upgraded=e.newVersion; const db=open.result;
+    const s=db.createObjectStore('people',{keyPath:'id',autoIncrement:true}); s.createIndex('byName','name',{unique:true});
+    s.put({name:'cara',age:30}); s.put({name:'abe',age:41}); };
+  const db=await p(open);
+  ok('upgraded', upgraded, 1); ok('stores', [...db.objectStoreNames], ['people']); ok('version', db.version, 1);
+  let tx=db.transaction('people','readwrite'); const st=tx.objectStore('people');
+  const id=await p(st.add({name:'bo',age:25})); ok('auto key', id, 3);
+  ok('get', (await p(st.get(1))).name, 'cara');
+  ok('range', (await p(st.getAll(IDBKeyRange.bound(2,3)))).map(x=>x.name), ['abe','bo']);
+  let dup=''; try { await p(st.add({name:'abe'})); } catch(e) { dup=e.name; } ok('unique', dup, 'ConstraintError');
+  ok('index', (await p(st.index('byName').get('bo'))).id, 3);
+  ok('index order', (await p(st.index('byName').getAll())).map(x=>x.name), ['abe','bo','cara']);
+  ok('complete', await done(tx), 'complete');
+  tx=db.transaction(['people'],'readwrite'); const seen=[];
+  await new Promise((res)=>{ const c=tx.objectStore('people').openCursor(null,'prev'); c.onsuccess=()=>{ const cur=c.result; if(!cur) return res();
+    seen.push(cur.key); if (cur.value.name==='bo') cur.update(Object.assign(cur.value,{age:26})); cur.continue(); }; });
+  ok('cursor prev', seen, [3,2,1]); await done(tx);
+  ok('updated', (await p(db.transaction('people').objectStore('people').get(3))).age, 26);
+  let ro=''; try { db.transaction('people').objectStore('people').put({}); } catch(e) { ro=e.name; } ok('readonly', ro, 'ReadOnlyError');
+  ok('cmp', [indexedDB.cmp(1,'a'), indexedDB.cmp([1,2],[1,1]), indexedDB.cmp('b','a')], [-1,1,1]);
+  db.close();
+  const kv=indexedDB.open('keyval-store'); kv.onupgradeneeded=()=>kv.result.createObjectStore('keyval');
+  const kdb=await p(kv); const kt=kdb.transaction('keyval','readwrite'); kt.objectStore('keyval').put({a:new Uint8Array([1,2])},'k'); await done(kt);
+  const back=await p(kdb.transaction('keyval').objectStore('keyval').get('k')); ok('keyval', back.a instanceof Uint8Array && [...back.a], [1,2]);
+  const v2=indexedDB.open('t',2); let old=-1; v2.onupgradeneeded=(e)=>{ old=e.oldVersion; v2.result.createObjectStore('more'); };
+  const db2=await p(v2); ok('v2', [old, db2.version, [...db2.objectStoreNames]], [1,2,['more','people']]);
+  ok('kept', (await p(db2.transaction('people').objectStore('people').count())), 3);
+})().catch((e)=>failed.push('threw-'+(e&&e.name)+'-'+(e&&e.message))).finally(()=>{
+  fetch(failed.length ? '/stream/idb-fail.m3u8?failed=' + failed.join(',') : '/stream/idb-pass.m3u8').catch(function () {});
+});
+</script></body></html>

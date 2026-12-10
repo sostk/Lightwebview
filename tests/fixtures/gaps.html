@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Intl, window error events, MediaSource by a source element, XML, NodeList</title></head><body><video id=v></video><script>
+// Intl (dash.js constructs a Collator at load), an uncaught error reaching window "error" listeners
+// and onerror, and a MediaSource attached as Shaka attaches it: <source src=blob:> and load().
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
+ok('number', new Intl.NumberFormat('en-US').format(1234.5), '1,234.5');
+ok('collator', ['b10','a','b9'].sort(new Intl.Collator(undefined,{numeric:true}).compare), ['a','b9','b10']);
+ok('date utc', new Intl.DateTimeFormat('en-US',{timeZone:'UTC'}).format(0), '1/1/1970');
+ok('plural', new Intl.PluralRules('en').select(1), 'one');
+const x=new DOMParser().parseFromString('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period><AdaptationSet><SegmentTemplate media="v.m4s"/><Representation id="r1"/></AdaptationSet></Period></MPD>','application/xml');
+ok('xml root', [x.documentElement.nodeName, x.documentElement.namespaceURI], ['MPD','urn:mpeg:dash:schema:mpd:2011']);
+ok('xml self-closing', x.querySelector('SegmentTemplate').nextElementSibling.getAttribute('id'), 'r1');
+ok('xml error', new DOMParser().parseFromString('<a><b></a>','text/xml').documentElement.nodeName, 'parsererror');
+ok('nodelist', document.body.childNodes instanceof NodeList, true);
+const seen=[];
+addEventListener('error', (e)=>seen.push('listener:'+(e.error&&e.error.message)));
+onerror=(m)=>{ seen.push('onerror:'+/on purpose/.test(m)); };
+setTimeout(()=>{ throw new Error('on purpose'); }, 0);
+const ms=new MediaSource(); let opened=false; ms.addEventListener('sourceopen',()=>{ opened=true; });
+const v=document.getElementById('v'), s=document.createElement('source'); s.src=URL.createObjectURL(ms); v.appendChild(s); v.load();
+setTimeout(()=>{
+  ok('error event', seen, ['listener:on purpose','onerror:true']); ok('sourceopen', opened, true); ok('attached', ms.readyState, 'open');
+  fetch(failed.length ? '/stream/gaps-fail.m3u8?failed=' + failed.join(',') : '/stream/gaps-pass.m3u8').catch(function () {});
+}, 100);
+</script></body></html>
