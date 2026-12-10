@@ -1,238 +1,145 @@
 # Lightwebview
 
-A small headless web engine for apps that need a WebView only to run a page's
-scripts: to find the stream URL a player page builds, to pass a script
-challenge, or to read what a page loads. Meant for LG webOS TVs, where an app
-cannot embed the system browser, and for any Linux device.
+A lightweight web engine and WebView for **LG webOS TVs** and other Linux devices, for apps that
+cannot embed the system browser.
 
-* **JavaScript:** [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (ES2023,
-  modules, `eval`, `with`; about 1 MB of code). Kept behind one file
-  (`src/browser.cpp`) so another engine could be swapped in.
-* **HTML, DOM, CSS selectors, URLs:** [lexbor](https://github.com/lexbor/lexbor).
-  Its DOM is the only copy of the page, so a renderer can be added on top of it
-  later (lexbor also has a CSS parser and style module).
-* **Network:** libcurl, loaded at run time (`libcurl.so.4`), with a cookie jar.
-* **The browser environment** (`src/prelude.js`): events, DOM interfaces, timers,
-  `fetch`, `XMLHttpRequest`, `URL`, storage, `postMessage`, iframes (each with
-  its own global object), `document.write`, module scripts, and media elements
-  and `MediaSource` that accept a stream without playing it (headless) or
-  play it through the app's media host.
+It runs a page's JavaScript, lays the page out and draws it, and plays its video on the TV's hardware
+decoder. On the TV it appears as an ordinary view inside a
+[webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit) app, driven by the
+remote. It also runs **headless**: load a page, run its scripts and see what it requests, for example
+to find the stream URL a player page builds.
 
-Headless, the engine records every request, and the embedding app can block one
-or stop the page when a URL it wants appears.
+> **Status: prototype.** It runs real sites on an LG C1 (Wikipedia, Internet Archive, PeerTube,
+> YouTube's watch page), but much of the web platform is still missing. See [Limitations](#limitations).
 
-## Drawing pages and playing media
+## Features
 
-* **Layout:** [litehtml](https://github.com/litehtml/litehtml), built from the
-  lexbor DOM whenever scripts change it (`lightwebview_render`,
-  `include/lightwebview_render.hpp`). The output is a display list (fills,
-  borders, text, images, video boxes) that any renderer can draw; fonts and
-  image decoding are supplied by the app.
-* **`lwv::WebView`** (`webview/`, `webview/include/lwv/webview.hpp`): a web
-  page as a view of a
-  [webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit)
-  app, laid out wherever the app's view tree puts it. Each one runs its engine
-  on its own thread; the kit's UI thread draws the latest display list scaled
-  into the view's box. It takes input the kit's way: when focused, the arrows
-  move a focus ring between the page's links, buttons and form controls (the
-  nearest one that way, on screen or just past it; else they scroll, and an
-  arrow the page cannot scroll any further moves the kit's focus on); OK
-  activates the focused element as a click, and on a text field opens the
-  keyboard (LG's on-screen one on the TV): typed text, Backspace and Enter
-  reach the page with their key and input events, Enter submits the field's
-  form. Channel up/down scroll by a screen, a pointer click is a click on the
-  page (and focuses what it hits), the wheel scrolls, Back goes back,
-  Play/Pause toggles the page's first media element. `focus()`, `blur()`,
-  `document.activeElement` and focus events work.
-  Cookies expire as their `Expires`/`Max-Age` say; persistent ones and each
-  origin's `localStorage` are kept between runs in `data_dir` (by default the
-  package's `.wnk-state/lwv`, the directory a jailed app may write; files
-  readable by the user only), `sessionStorage` for the run. The app may turn
-  cookies or DOM storage off, set and read cookies, and clear both
-  (`set_cookie`, `get_cookies`, `clear_cookies`, `clear_storage`).
-  The app hears of the main document's loads (`on_load_started`,
-  `on_load_finished`), URL changes without a load (redirects, `pushState`,
-  `#fragments`, back within the page) and title changes, may cancel the
-  navigations the page asks for (`on_navigation`), and exchanges strings with
-  it: the page calls `lwvHost.postMessage(text)` (`on_message`) and gets the
-  app's `post_message(text)` as `message` events on `lwvHost`. `pushState`,
-  `replaceState`, fragments and `history.back()` work within a document
-  (`popstate`, `hashchange`).
-* **lwv-view** (`viewer/`): one WebView filling the screen.
-  **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
-  label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.
-  On the C1 (commit 1827d8f, remote keys only): Wikipedia's webOS article
-  draws inset below the buttons; Down scrolls it, Up past the top moves focus
-  to the buttons, OK on Title shows "webOS - Wikipedia", Down goes back into
-  the page.
-* **`<video>` and `<audio>`** play through the kit's media pipeline: progressive
-  files with its FFmpeg demuxer, HLS and DASH with its adaptive source. The page
-  sees the usual events (`loadedmetadata`, `playing`, `timeupdate`, `pause`,
-  `ended`, ...) and `currentTime`, `duration`, `videoWidth`. On the TV the
-  picture is the hardware video plane under a hole in the UI. On a PC, video
-  is decoded in software by `liblwv-softdec.so` (its own static FFmpeg 9.0 with
-  only the H.264, HEVC and VP9 decoders and swscale, every FFmpeg symbol hidden)
-  and audio plays through SDL.
-* **Images:** `<img>` elements (parsed, inserted, `new Image()`) download
-  their image once, shared with drawing, and fire `load` or `error` with
-  `naturalWidth`/`naturalHeight`, `complete` and `decode()`; sites that show a
-  thumbnail only after its load event (YouTube) draw it. Downloads stay in a
-  48 MB cache. `Options::load_images = false` reports image requests without
-  making them (the `lwv` tool's default; `--images` turns loading on).
-* **SVG:** inline `<svg>` elements, SVG files in `<img>` and CSS backgrounds,
-  and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
-  transforms; `currentColor` and the CSS `fill` apply). No `<use>`, `<text>`,
-  `<style>` inside SVG, masks, clip paths or filters.
-* **Web components:** custom elements (upgrades and lifecycle callbacks),
-  shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
-  and `adoptedStyleSheets` (`:host` mapped to the host's tag; shadow styles are
-  not scoped), and a standard `TreeWalker`, so Lit components work.
-* Tested embeds: video.js and hls.js players, Internet Archive (Lit and JW
-  Player, MP4), Wikimedia Commons (VP9 WebM after its DASH offer fails),
-  PeerTube (HLS with separate audio), YouTube's watch page (MediaSource).
-  Vimeo needs DRM (EME); YouTube embeds opened directly refuse to play.
-* **`MediaSource`** (Media Source Extensions) when the media host plays it
-  (`MediaHost::mse_*`; lwv-view does): players that download segments
-  themselves (YouTube, dash.js, hls.js, Shaka) append fragmented MP4 or WebM.
-  The engine splits appends into whole segments with their times
-  (`src/mse.cpp`: `buffered`, `remove()`, update events, Chrome's quotas); the
-  WebView's `MseSource` (`webview/src/mse_source.cpp`) plays each SourceBuffer with
-  an FfmpegSource reading its init segment and media segments in time order
-  and merges them, as the kit's AdaptiveSource plays DASH. A seek reopens each
-  buffer at the segment holding the target (waiting for the page to append
-  it); a new init segment (a quality change) reopens it there. Types: H.264,
-  HEVC and AAC in MP4; VP9 (profile 0) and Opus in WebM; up to 1080p60 SDR.
-  YouTube's watch page plays (VP9 and Opus, its own player and quality
-  changes). Not done: `timestampOffset`, append windows, `sequence` mode,
-  AV1, HDR, EME.
+- **JavaScript** by [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (ES2023, modules), with a
+  browser environment written for it: DOM, events, timers, `fetch`, `XMLHttpRequest`, iframes,
+  custom elements and shadow DOM, `postMessage`, `history`, storage.
+- **HTML and CSS selectors** by [lexbor](https://github.com/lexbor/lexbor). **Layout** by
+  [litehtml](https://github.com/litehtml/litehtml), patched so that a DOM change restyles only the
+  part it touched.
+- **Media:** `<video>`, `<audio>`, HLS, DASH and **MediaSource**, so YouTube's own player works.
+  Video plays on the TV's hardware video plane, or in software on a PC.
+- **Images and SVG:** `<img>` with load events, inline SVG, SVG images and backgrounds.
+- **`lwv::WebView`**, a kit view an app places wherever it likes:
+  - **Remote control:** the arrows move a focus ring between links, buttons and fields, and scroll
+    when there is nothing to move to. OK clicks the focused element; on a text field it opens LG's
+    on-screen keyboard. Back goes back.
+  - **Page events:** load started and finished, URL changed, title changed, and a hook to cancel
+    navigations the page asks for.
+  - **App ↔ page messages:** `lwvHost.postMessage(text)` in the page, `post_message(text)` in the
+    app; plus `evaluate(script)`.
+  - **Cookies and storage:** cookies with expiry and persistent `localStorage`, kept in the app's
+    writable folder, with switches and clear functions for the app.
+- **Headless tool `lwv`:** lists every request a page makes, or stops at the first one that matches.
 
-Not yet: a caret that moves (typing and Backspace work at the end of the text),
-text selection, `:focus` styles (the ring is the WebView's), focus inside
-iframes, `<select>` lists, form POST, `position: fixed` (scrolls with the
-page), native media controls (`controls` draws an empty bar), italic and
-monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
-transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
-whole page (parsed stylesheets are reused); the viewer waits three times as
-long as the last build took before the next, so pages that change all the time
-keep most of a core free.
+## Quick start
 
-## Build
+Needs CMake, a C++20 compiler and libcurl; the viewer also needs SDL2.
 
-    tools/fetch-deps.sh
-    cmake -S . -B build && cmake --build build -j
-    python3 tests/run_fixtures.py build/lwv
+```sh
+tools/fetch-deps.sh                           # pinned dependencies (deps.lock) and patches
+cmake -S . -B build && cmake --build build -j
+python3 tests/run_fixtures.py build/lwv       # headless tests
 
-The viewer (host build; needs SDL2 and ffmpeg for the test media):
+build/lwv https://example.com/player --sniff 'm3u8|mp4'   # print the first stream URL
+build/lwv https://example.com/ --eval 'document.title' --json
+```
 
-    cmake -S . -B build-view -DLWV_BUILD_VIEWER=ON && cmake --build build-view -j
-    build-view/viewer/lwv-view '{"url":"https://example.com/"}'
-    (cd build-view && ctest)       # headless fixtures and tests/run_viewer.py
+The viewer on a PC:
 
-`tools/fetch-deps.sh` checks out the commits in `deps.lock` and applies
-`patches/<name>/*.patch` (litehtml: parsed stylesheets reused between builds,
-selectors indexed by class, id, required attribute and tag, part of a document
-styled again, each stylesheet parsed and cached on its own).
+```sh
+cmake -S . -B build-view -DLWV_BUILD_VIEWER=ON && cmake --build build-view -j
+build-view/viewer/lwv-view '{"url":"https://example.com/"}'
+(cd build-view && ctest)                      # headless and viewer tests
+```
 
-A DOM change restyles only what it touched: a child added builds that child
-(its siblings keep their elements); text or markup set builds the element's
-subtree; an element whose `style` or other drawn attribute changed is built
-again, and for an attribute some selector tests, its later siblings too.
-`aria-*`, `data-*` and similar attributes no selector tests change nothing.
-Selectors that depend on other elements (`:has()`, `:first-child`,
-`:nth-child()`, `+`, `~`) are tested on the elements around the change before
-and after it. If one matches differently, the stylesheets changed, or the
-change covers more than a third of the page, everything is built again, as
-with `LWV_FULL_BUILDS=1` (to compare the two). `LWV_PROF=1` logs why.
+The webOS packages, with the kit's NDK (`WEBOS_NDK`):
 
-The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
+```sh
+cmake -S . -B build-webos -DLWV_BUILD_VIEWER=ON -DLWV_BUILD_CLI=OFF -DLWV_BUILD_TESTS=OFF \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$WEBOS_NDK/share/buildroot/toolchainfile.cmake
+cmake --build build-webos --target lwv-view-ipk lwv-embed-ipk   # build-webos/dist/*.ipk
+ares-install -d tv build-webos/dist/org.lwv.view_0.1.0_arm.ipk
+```
 
-    cmake -S . -B build-webos -DLWV_BUILD_VIEWER=ON -DLWV_BUILD_CLI=OFF -DLWV_BUILD_TESTS=OFF \
-          -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$WEBOS_NDK/share/buildroot/toolchainfile.cmake
-    cmake --build build-webos --target lwv-view-ipk     # build-webos/dist/org.lwv.view_0.1.0_arm.ipk
-    cmake --build build-webos --target lwv-embed-ipk    # build-webos/dist/org.lwv.embed_0.1.0_arm.ipk
-    cmake --build build-webos --target lwv-view-verify  # firmware library check
+## Using it
 
-Launch parameters: `url`, `ua` (user agent), `prof` (`"1"`: as `LWV_PROF=1`,
-which logs once a second the time spent building, laying out and drawing).
+### In a webOS app
 
-## Use
+```cpp
+#include "lwv/webview.hpp"
 
-    build/lwv https://example.com/player              # every request
-    build/lwv https://example.com/player --sniff 'm3u8|mp4'   # first stream URL
-    build/lwv URL --eval 'document.title' --console --errors --json
+lwv::WebViewConfig config;
+config.url = "https://example.com/";
+config.on_title_changed = [](const std::string &title) { /* ... */ };
+config.on_message = [](const std::string &text) { /* the page called lwvHost.postMessage */ };
+config.on_back_at_start = [&ctx] { ctx.quit("done"); };
 
-From C++, see `include/lightwebview.hpp`:
+auto &web = ctx.ui().root().add<lwv::WebView>(ctx, config);
+ctx.ui().focus(&web);
+web.evaluate("document.title", [](const std::string &json) { /* ... */ });
+```
 
-    lwv::Options opt;
-    opt.on_request = [&](const lwv::RequestInfo &r) { ...; return true; };
-    lwv::Browser b(opt);
-    lwv::LoadResult r = b.load(url);
+```cmake
+target_link_libraries(my-app PRIVATE lwv_webview)
+lwv_webview_add_fonts(my-app)
+lwv_webview_add_package(TARGET my-app APPID ... TITLE ... VERSION ... VENDOR ...)
+```
 
-In a kit app, see `webview/include/lwv/webview.hpp` and `examples/embed/`:
+[`examples/embed`](examples/embed/main.cpp) puts a WebView under a row of buttons and uses most of
+the API. The full API is in [`webview/include/lwv/webview.hpp`](webview/include/lwv/webview.hpp).
 
-    lwv::WebViewConfig config;
-    config.url = "https://example.com/";
-    config.on_back_at_start = [&ctx] { ctx.quit("done"); };
-    auto &web = ctx.ui().root().add<lwv::WebView>(ctx, config);
-    ctx.ui().focus(&web);
-    web.evaluate("document.title", [](const std::string &json) { ... });
+### Headless, from C++
 
-and in CMake (inside this tree, with `LWV_BUILD_VIEWER=ON`):
+```cpp
+#include "lightwebview.hpp"
 
-    target_link_libraries(my-app PRIVATE lwv_webview)
-    lwv_webview_add_fonts(my-app)               # the WebView's fonts, as fonts/
-    lwv_webview_add_package(TARGET my-app APPID ... TITLE ... VERSION ... VENDOR ...
-                            ICON ... LARGE_ICON ... EXPECTED_NEEDED ...)  # webOS: the kit's
-                                                # package, with the fonts and FFmpeg
-## Status
+lwv::Options opt;
+opt.on_request = [](const lwv::RequestInfo &r) { /* see each request; false blocks it */ return true; };
+lwv::Browser browser(opt);
+lwv::LoadResult result = browser.load("https://example.com/player");
+```
 
-Prototype. Tested on a PC: the headless fixtures in `tests/fixtures`, and in
-`tests/render` a page drawn with styles, images and a gradient, an MP4 with
-sound, an HLS stream, an MP3, a button that pauses the video, and a link.
+See [`include/lightwebview.hpp`](include/lightwebview.hpp).
 
-On an LG OLED65C1 (webOS 6.5.3, firmware 03.53.45), 2026-12-10: the package
-is 5.4 MB (12.8 MB installed: the viewer 8.7 MB, SDL 1.3 MB, FFmpeg 2.4 MB);
-the kit's firmware check passes for webOS 5.3.1 to 11.2.0. The Internet
-Archive and PeerTube embeds load and play through the TV's hardware decoder
-(30 and 24 fps, no dropped frames); Commons loads. While playing: about 120 MB
-and a third of one core (Internet Archive), 100 MB and half a core (PeerTube);
-an idle page about 48 MB and 2%.
+## Layout of the repository
 
-YouTube's watch page (commit 914c94b, same TV): MediaSource plays VP9 480p on
-the hardware decoder (Opus decoded to PCM) with YouTube's own player and
-quality changes. The page is the problem: each rebuild of its styles takes 3
-to 6 s on the TV, which holds up its scripts, so playback buffered once, 4 s
-in, and the page's clock and the text below the player lag behind. Time to
-first picture about 25 s; while playing about 1.1 cores (mostly rebuilds) and
-270 to 330 MB.
+| Path | What |
+|---|---|
+| `src/`, `include/` | The engine: browser, DOM bindings, network, MediaSource, layout and display list |
+| `src/prelude.js` | The browser environment in JavaScript (Web APIs over the engine's native functions) |
+| `webview/` | `lwv::WebView` for kit apps: drawing, input, focus, media playback |
+| `viewer/` | `lwv-view`, a full-screen WebView app |
+| `examples/embed/` | `lwv-embed`, a WebView inside a kit screen |
+| `tools/` | `lwv` (headless tool), `fetch-deps.sh` |
+| `patches/` | Changes to litehtml and nanosvg, applied by `fetch-deps.sh` |
+| `tests/` | Headless fixtures and viewer tests (scripted keys, screenshots) |
+| `docs/NOTES.md` | Detailed notes and TV measurements |
 
-Commit 149c57f on the TV: full builds 0.35 to 4.7 s (were 3.3 to 6.3 s),
-partial updates 5 to 19 ms, but the page was still loading after 75 s and kept
-building whole, each time parsing all its CSS again (2.5 to 3 s) because it
-had added a `<style>`. Commit 0e20db4 parses each sheet once: full builds
-about 0.9 s on the TV, but one still ran every 1.2 s while playing, because
-YouTube adds and removes children of `<body>` and that built all of it. Now
-only the children that came or went are built.
+## Tested on
 
-Commit 0aa3b1e on the TV (75 s): while the page loads (to about 60 s) a few
-full builds of 0.9 to 1.2 s remain (large changes, stylesheets arriving);
-after that the page is updated in part (50 to 120 ms, plus 150 to 200 ms of
-layout) and the app uses about 0.2 of a core while the video plays (was 1.1
-to 1.2), 325 MB.
+- PC (Linux): all tests in `tests/`.
+- LG OLED65C1, webOS 6.5.3: Internet Archive and PeerTube embeds and YouTube's watch page play on
+  the hardware decoder. YouTube uses about 0.2 of a core while playing, once loaded. Remote focus,
+  the on-screen keyboard, and kept cookies and storage work.
+  Details in [docs/NOTES.md](docs/NOTES.md#status).
 
-On a PC: the selector index sends YouTube's
-6,300 selectors that have no class or tag in their last compound to buckets by
-id and attribute, so styling an element tests 130 selectors instead of 6,300.
-Full builds of the watch page take 0.1 to 0.5 s on a PC (were 0.7 to 2 s),
-small changes are applied in 2 to 7 ms, a new `<style>` is parsed in about
-13 ms (the whole set took 290 ms), and once the page has loaded nothing is built
-again while the video plays.
+## Limitations
 
-## Licences
+No DRM (EME), so Vimeo and other protected video don't play. Also missing: `position: fixed`,
+`<select>` lists, form POST, text selection and a movable caret, `:focus` styles, italic and
+monospace fonts, icon fonts and CSS `scale` transforms. A page that changes all the time is laid out
+whole on each change, which is the main cost on large pages.
 
-The engine and layout libraries (`src/`, `include/`): MIT. QuickJS-ng: MIT.
-lexbor: Apache-2.0. litehtml: BSD-3-Clause. nanosvg: zlib (altered: see
-`patches/nanosvg`). libcurl (headers; the library is the
-system's): curl licence. `webview/`, `viewer/` and `examples/` link the native
-app kit and are GPL-3.0-or-later, as is any app using `lwv::WebView`; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
-as built.
+## Licence
+
+The engine (`src/`, `include/`, `tools/`) is **MIT**. `webview/`, `viewer/` and `examples/` link the
+GPL webOS native app kit and are **GPL-3.0-or-later**, as is an app that uses `lwv::WebView`. See
+[LICENSE](LICENSE) and [LICENSE.GPL-3.0](LICENSE.GPL-3.0); the dependencies keep their own licences.
+
+## Author
+
+[sostk](https://github.com/sostk)
