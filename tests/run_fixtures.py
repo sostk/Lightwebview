@@ -30,6 +30,7 @@ CASES = {
     "images.html": (["/stream/images-pass.m3u8", "/render/logo.png"], ["images-fail"]),
     "forms.html": (["/stream/form-urlencoded-pass.m3u8", "/stream/form-multipart-pass.m3u8", "/stream/form-plain-pass.m3u8"],
                    ["-fail"]),
+    "redirect-cookie.html": (["/stream/redirect-cookie-pass.m3u8"], ["redirect-cookie-fail"]),
 }
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}
@@ -56,6 +57,24 @@ def form_ok(enc, content_type, body):
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    # /login: a 302 that sets the session cookie; /account: "pass" if it came with the next request
+    def do_GET(self):
+        if self.path == "/login":
+            self.send_response(302)
+            self.send_header("Set-Cookie", "sid=7; Path=/")
+            self.send_header("Location", "/account")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/account":
+            body = b"pass" if "sid=7" in self.headers.get("Cookie", "") else b"fail"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            super().do_GET()
 
     # /post?enc=...: a form's POST; answered with a 303 to a page that reports what was found
     def do_POST(self):

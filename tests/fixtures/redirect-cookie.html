@@ -1,0 +1,7 @@
+<!doctype html><html><body>
+<!-- /login answers 302 to /account with a session cookie; /account says whether the cookie came with it
+     (a login that sets its cookie on the redirect needs it sent on). -->
+<script>
+fetch('/login').then(r => r.text()).then(t => fetch('/stream/redirect-cookie-' + t + '.m3u8'));
+</script>
+</body></html>

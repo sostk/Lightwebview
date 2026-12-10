@@ -80,7 +80,7 @@ size_t on_body(char *p, size_t size, size_t n, void *ud) {
 struct HeaderSink {
     HttpResponse *response;
     CookieJar *jar;
-    std::string url;  // the URL this header block answers (updated on redirects)
+    std::string url;  // the URL the response answers (its Set-Cookie is kept for it)
 };
 
 size_t on_header(char *p, size_t size, size_t n, void *ud) {
@@ -94,11 +94,6 @@ size_t on_header(char *p, size_t size, size_t n, void *ud) {
     if (colon == std::string::npos) return size * n;
     std::string name = lower(trim(line.substr(0, colon))), value = trim(line.substr(colon + 1));
     if (name == "set-cookie" && sink->jar != nullptr) sink->jar->set_from_header(sink->url, value);
-    if (name == "location" && !value.empty()) {
-        // Cookies on a redirect belong to the URL being left; the next block answers the new one.
-        // (Relative locations keep the old origin, which is what cookie matching needs.)
-        if (value.find("://") != std::string::npos) sink->url = value;
-    }
     sink->response->headers.emplace_back(std::move(name), std::move(value));
     return size * n;
 }
@@ -323,16 +318,30 @@ bool Http::available(std::string *why) {
     return api.ok;
 }
 
-HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
+namespace {
+
+// A redirect's Location against the URL it answered.
+std::string resolve_location(const std::string &location, const std::string &base) {
+    if (location.find("://") != std::string::npos) return location;
+    const size_t s = base.find("://");
+    if (s == std::string::npos) return location;
+    if (location.rfind("//", 0) == 0) return base.substr(0, s) + ":" + location;
+    const size_t path = base.find('/', s + 3);
+    const std::string origin = path == std::string::npos ? base : base.substr(0, path);
+    if (!location.empty() && location[0] == '/') return origin + location;
+    std::string dir = path == std::string::npos ? "/" : base.substr(path, base.find_first_of("?#", path) - path);
+    dir = dir.substr(0, dir.rfind('/') + 1);
+    return origin + dir + location;
+}
+
+// One request, redirects not followed: its status, headers (Set-Cookie kept in the jar for its URL) and
+// body. request.headers are sent as they are (the Cookie header included).
+HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
     HttpResponse r;
+    r.url = request.url;
     const CurlApi &api = curl_api();
     if (!api.ok) {
         r.error = api.error;
-        return r;
-    }
-    const std::string scheme = split_url(request.url).scheme;
-    if (scheme != "http" && scheme != "https") {
-        r.error = "unsupported URL scheme";
         return r;
     }
     CURL *c = api.easy_init();
@@ -341,20 +350,9 @@ HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std
         return r;
     }
     curl_slist *headers = nullptr;
-    bool has_cookie = false;
-    for (const auto &[k, v] : request.headers) {
-        if (lower(k) == "cookie") has_cookie = true;
-        headers = api.slist_append(headers, (k + ": " + v).c_str());
-    }
-    // Cookies for the first URL; redirects to another site get none from us (a known limit).
-    if (jar != nullptr && !has_cookie) {
-        const std::string cookie = jar->header_for(request.url);
-        if (!cookie.empty()) headers = api.slist_append(headers, ("Cookie: " + cookie).c_str());
-    }
+    for (const auto &[k, v] : request.headers) headers = api.slist_append(headers, (k + ": " + v).c_str());
     HeaderSink sink{&r, jar, request.url};
     api.easy_setopt(c, CURLOPT_URL, request.url.c_str());
-    api.easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    api.easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
     api.easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     api.easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     api.easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
@@ -373,23 +371,68 @@ HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std
     if (request.method == "HEAD") {
         api.easy_setopt(c, CURLOPT_NOBODY, 1L);
     } else if (request.method != "GET") {
-        // POST is libcurl's own method: after a 301, 302 or 303 it follows with GET, as browsers do. A
-        // custom method would be kept across the redirect.
         if (request.method != "POST") api.easy_setopt(c, CURLOPT_CUSTOMREQUEST, request.method.c_str());
         api.easy_setopt(c, CURLOPT_POSTFIELDS, request.body.data());
         api.easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
     }
     const CURLcode rc = api.easy_perform(c);
-    if (rc != CURLE_OK) {
-        r.error = api.easy_strerror(rc);
-    } else {
-        api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
-    }
-    char *effective = nullptr;
-    api.easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &effective);
-    r.url = effective != nullptr ? effective : request.url;
+    if (rc != CURLE_OK) r.error = api.easy_strerror(rc);
+    else api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
     api.easy_cleanup(c);
     api.slist_free_all(headers);
+    return r;
+}
+
+}  // namespace
+
+// Redirects are followed here, one request per hop rather than by libcurl, so each hop gets the jar's
+// cookies for its own URL and a cookie set by a redirect is sent on (a login that sets its session
+// cookie on a 302 needs it). A 303, or a 301/302 after a POST, continues with GET, as browsers do.
+HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
+    HttpResponse r;
+    HttpRequest req = request;
+    // a Cookie header the caller set itself: sent as it is, to the first URL only
+    bool own_cookie = false;
+    for (const auto &h : req.headers) own_cookie = own_cookie || lower(h.first) == "cookie";
+    auto drop = [](std::vector<std::pair<std::string, std::string>> &headers, std::initializer_list<const char *> names) {
+        std::vector<std::pair<std::string, std::string>> kept;
+        for (auto &h : headers) {
+            bool named = false;
+            for (const char *n : names) named = named || lower(h.first) == n;
+            if (!named) kept.push_back(std::move(h));
+        }
+        headers = std::move(kept);
+    };
+    for (int hop = 0; hop <= 10; ++hop) {
+        const std::string scheme = split_url(req.url).scheme;
+        if (scheme != "http" && scheme != "https") {
+            r = HttpResponse{};
+            r.url = req.url;
+            r.error = "unsupported URL scheme";
+            return r;
+        }
+        HttpRequest one = req;
+        if (jar != nullptr && !own_cookie) {
+            const std::string cookie = jar->header_for(one.url);
+            if (!cookie.empty()) one.headers.emplace_back("Cookie", cookie);
+        }
+        r = transfer(one, jar, user_agent);
+        const std::string location = r.header("location");
+        if (r.status < 300 || r.status > 399 || r.status == 304 || location.empty()) return r;
+        if (request.cancel != nullptr && request.cancel->load()) return r;
+        req.url = resolve_location(location, one.url);
+        if (r.status == 303 || ((r.status == 301 || r.status == 302) && req.method == "POST")) {
+            req.method = "GET";
+            req.body.clear();
+            drop(req.headers, {"content-type", "content-length", "origin"});
+        }
+        if (own_cookie) {
+            drop(req.headers, {"cookie"});
+            own_cookie = false;
+        }
+    }
+    r.status = 0;
+    r.error = "too many redirects";
     return r;
 }
 
