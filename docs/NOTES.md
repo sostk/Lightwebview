@@ -70,7 +70,10 @@ or stop the page when a URL it wants appears.
   (`set_user_scripts`), resize the page (`Page::set_viewport`, a `resize`
   event) and ask `can_go_back()`. The remote skips elements that can't be
   seen (`visibility: hidden`, opacity 0) and stops on `<video controls>` and
-  `<audio controls>`, where OK plays or pauses them; icons drawn with CSS masks show (a
+  `<audio controls>`, where OK plays or pauses them. Those draw the
+  browser's controls (play or pause, the time, a progress bar; a playing
+  video's only while focused), a video its `poster` until it plays, and
+  `playbackRate` goes to the host (`MediaHost::set_rate`); icons drawn with CSS masks show (a
   solid colour cut out by one `mask-image`, or `-webkit-mask-image`; other
   masks are drawn unmasked), and `body`'s overflow is the
   viewport's when the root's is visible (pages with `html, body { height:
@@ -126,7 +129,7 @@ or stop the page when a URL it wants appears.
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
 text selection, `:focus` styles (the ring is the WebView's), focus inside
 iframes, `<select>` lists, `position: fixed` (scrolls with the
-page), native media controls' bar (`<audio controls>` draws an empty one), italic and
+page), seeking from the media controls, italic and
 monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
 whole page (parsed stylesheets are reused); the viewer waits three times as

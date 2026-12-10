@@ -783,6 +783,8 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 host.seek(known->second, x);
             } else if (cmd == "volume") {
                 host.set_volume(b->media_id(f, n), x, y != 0);
+            } else if (cmd == "rate" && std::isfinite(x) && x > 0) {
+                host.set_rate(b->media_id(f, n), x);
             }
             return JS_TRUE;
         }
@@ -1695,8 +1697,13 @@ void Browser::Impl::media_report(int id, const MediaState &st) {
     Frame *f = m.frame;
     if (f->ctx == nullptr || f->generation != m.generation) return;
     const bool resized = st.video_width != m.state.video_width || st.video_height != m.state.video_height;
+    const bool poster = shows_poster(st) != shows_poster(m.state);
+    // the browser's controls show the phase and the time in whole seconds
+    const bool controls = has_attr(m.node, "controls") &&
+                          (st.phase != m.state.phase || std::floor(st.position) != std::floor(m.state.position) ||
+                           !(st.duration == m.state.duration || (std::isnan(st.duration) && std::isnan(m.state.duration))));
     m.state = st;
-    if (resized) node_changed(f, m.node);
+    if (resized || poster || controls) node_changed(f, m.node);
     JSValue el = wrap(f, m.node);
     JSValue o = JS_NewObject(f->ctx);
     static const char *const kPhase[] = {"idle", "opening", "ready", "playing", "paused", "seeking", "ended", "error"};

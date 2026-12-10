@@ -679,7 +679,13 @@
     const volume = (el) => { const st = state(el); native.mediaCommand(el, 'volume', st.volume, st.muted); later(el, 'volumechange'); };
     define(p, 'volume', function () { return state(this).volume; }, function (v) { state(this).volume = Math.max(0, Math.min(1, +v)); volume(this); });
     define(p, 'muted', function () { return state(this).muted; }, function (v) { state(this).muted = !!v; volume(this); });
-    define(p, 'playbackRate', function () { return state(this).rate; }, function (v) { state(this).rate = +v; later(this, 'ratechange'); });
+    define(p, 'playbackRate', function () { return state(this).rate; }, function (v) {
+      const st = state(this);
+      if (+v === st.rate) return;
+      st.rate = +v;
+      if (host && st.rate > 0) native.mediaCommand(this, 'rate', st.rate);
+      later(this, 'ratechange');
+    });
     define(p, 'defaultPlaybackRate', () => 1, () => {});
     const ranges = (end) => timeRangesOf(end > 0 ? [[0, end]] : []);
     // A MediaSource: what all its buffers hold (the intersection of their ranges).

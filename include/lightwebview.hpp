@@ -60,6 +60,8 @@ class MediaHost {
     virtual void pause(int id) = 0;
     virtual void seek(int id, double seconds) = 0;
     virtual void set_volume(int id, double volume, bool muted) = 0;
+    // playbackRate (1 normal; the host may play other rates without sound, as TVs do)
+    virtual void set_rate(int /*id*/, double /*rate*/) {}
     // The element's document went away (navigation, closed frame) or its source was removed.
     virtual void unload(int id) = 0;
 

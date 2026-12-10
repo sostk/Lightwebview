@@ -126,6 +126,10 @@ struct Page::Impl {
     };
     std::vector<FontEntry> font_entries;
     std::map<std::string, size_t> font_index;
+    // The media controls' font and icons (play, pause; light and dark), made when first drawn
+    int controls_font = 0;
+    FontInfo controls_info;
+    std::shared_ptr<const Image> controls_icons[4];
 
     View *view(Frame *f);
     size_t image_id(Frame *f, const std::string &src, const std::string &base);
@@ -751,7 +755,8 @@ class View : public litehtml::document_container {
     }
     litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &,
                                           const std::shared_ptr<litehtml::document> &doc) override {
-        if (!std::strcmp(tag, "video") || !std::strcmp(tag, "iframe") || !std::strcmp(tag, "frame") || !std::strcmp(tag, "embed")) {
+        if (!std::strcmp(tag, "video") || !std::strcmp(tag, "audio") || !std::strcmp(tag, "iframe") || !std::strcmp(tag, "frame") ||
+            !std::strcmp(tag, "embed")) {
             return std::make_shared<litehtml::el_image>(doc);
         }
         return nullptr;
@@ -834,11 +839,37 @@ class View : public litehtml::document_container {
                 op.image = e.image;
                 push(op, clip, extra);
                 return;
-            case Page::Impl::ImageEntry::Kind::Media:
-                op.kind = Op::Kind::Video;
-                op.media = e.media;
-                push(op, clip, extra);
+            case Page::Impl::ImageEntry::Kind::Media: {
+                const int media = e.media;  // (e goes when image_id below adds an entry)
+                auto m = page_.b.media.find(media);
+                if (m != page_.b.media.end() && shows_poster(m->second.state) && has_attr(m->second.node, "poster") &&
+                    tag_name(m->second.node) == "video") {
+                    // its poster, fitted in the box (object-fit: contain) on black
+                    Op bg;
+                    bg.kind = Op::Kind::Fill;
+                    bg.box = box;
+                    bg.color = Color{0, 0, 0, static_cast<uint8_t>(std::lround(255 * opacity()))};
+                    push(bg, clip, extra);
+                    const size_t pid = page_.image_id(frame_, attr(m->second.node, "poster"), "");
+                    const auto img = pid != 0 && pid <= page_.images.size() ? page_.images[pid - 1].image : nullptr;
+                    if (!img || img->width <= 0 || img->height <= 0) return;
+                    const float iw = img->width / img->density, ih = img->height / img->density;
+                    const float k = std::min(box.w / iw, box.h / ih);
+                    op.kind = Op::Kind::Image;
+                    op.image = img;
+                    op.box = Box{box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k};
+                    push(op, clip, extra);
+                    if (has_attr(m->second.node, "controls")) draw_controls(box, m->second, clip, extra);
+                    return;
+                }
+                if (m == page_.b.media.end() || tag_name(m->second.node) != "audio") {
+                    op.kind = Op::Kind::Video;
+                    op.media = media;
+                    push(op, clip, extra);
+                }
+                if (m != page_.b.media.end() && has_attr(m->second.node, "controls")) draw_controls(box, m->second, clip, extra);
                 return;
+            }
             case Page::Impl::ImageEntry::Kind::Frame: {
                 View *child = e.frame != nullptr ? page_.view(e.frame) : nullptr;
                 if (child == nullptr || out_ == nullptr) return;
@@ -862,6 +893,87 @@ class View : public litehtml::document_container {
                 // Everything the child drew stays inside the iframe's box.
                 return;
             }
+        }
+    }
+
+    // The browser's controls of a <video controls> or <audio controls>: play or pause, the time and a
+    // progress bar, along the bottom of a video (shown while it is not playing or has the remote's focus)
+    // or across an audio element's own bar. The remote's OK plays and pauses (the prelude's click).
+    void draw_controls(const Box &box, const Browser::Impl::MediaElement &m, const litehtml::clipping *clip,
+                       const litehtml::position *extra) {
+        const bool audio = tag_name(m.node) == "audio";
+        const auto phase = m.state.phase;
+        const bool playing = phase == MediaState::Phase::Playing || phase == MediaState::Phase::Seeking;
+        if (!audio && playing && frame_->focused != m.node) return;
+        const float h = audio ? box.h : std::min(box.h, 36.0f);
+        if (h < 16 || box.w < 60) return;
+        const Box bar{box.x, box.y + box.h - h, box.w, h};
+        const float a = opacity();
+        const Color ink = audio ? Color{51, 51, 51, 255} : Color{255, 255, 255, 255};
+        auto fill = [&](const Box &b, Color c, float radius = 0) {
+            Op op;
+            op.kind = Op::Kind::Fill;
+            op.box = b;
+            op.color = Color{c.r, c.g, c.b, static_cast<uint8_t>(std::lround(c.a * a))};
+            op.radius = radius;
+            push(op, clip, extra);
+        };
+        if (!audio) fill(bar, Color{0, 0, 0, 150});
+        // play or pause
+        auto &P = page_;
+        const int icon = (playing ? 1 : 0) + (audio ? 2 : 0);
+        if (!P.controls_icons[icon]) {
+            const char *colour = audio ? "#333" : "#fff";
+            const std::string svg = std::string("<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>") +
+                                    (playing ? "<rect x='6' y='5' width='4' height='14' fill='" + std::string(colour) +
+                                                   "'/><rect x='14' y='5' width='4' height='14' fill='" + colour + "'/>"
+                                             : "<path d='M7 4.5v15l12.5-7.5z' fill='" + std::string(colour) + "'/>") +
+                                    "</svg>";
+            if (auto pic = Svg::parse(svg)) P.controls_icons[icon] = pic->raster(48, 48, ink, Svg::Fill::Keep, {}, kSvgDensity);
+        }
+        const float is = std::min(24.0f, h - 8);
+        float x = bar.x + 10;
+        if (P.controls_icons[icon]) {
+            Op op;
+            op.kind = Op::Kind::Image;
+            op.box = Box{x, bar.y + (h - is) / 2, is, is};
+            op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * a))};
+            op.image = P.controls_icons[icon];
+            push(op, clip, extra);
+        }
+        x += is + 10;
+        // the time
+        if (P.controls_font == 0) P.controls_font = P.fonts.open("sans-serif", 13, 400, false, &P.controls_info);
+        auto clock = [](double t) {
+            if (!std::isfinite(t) || t < 0) return std::string("--:--");
+            const long s = static_cast<long>(t);
+            char out[24];
+            if (s >= 3600) std::snprintf(out, sizeof out, "%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60);
+            else std::snprintf(out, sizeof out, "%ld:%02ld", s / 60, s % 60);
+            return std::string(out);
+        };
+        const double d = m.state.duration;
+        const double t = phase == MediaState::Phase::Ended && std::isfinite(d) ? d : m.state.position;
+        const bool live = std::isinf(d);
+        const std::string text = live ? clock(t) + " / live" : clock(t) + " / " + clock(d);
+        const float tw = P.fonts.width(P.controls_font, text);
+        Op op;
+        op.kind = Op::Kind::Text;
+        op.font = P.controls_font;
+        op.text = text;
+        op.box = Box{x, bar.y + h / 2 + (P.controls_info.ascent - P.controls_info.descent) / 2, tw, P.controls_info.height};
+        op.color = Color{ink.r, ink.g, ink.b, static_cast<uint8_t>(std::lround(255 * a))};
+        push(op, clip, extra);
+        x += tw + 14;
+        // how far it has played
+        const float right = bar.x + bar.w - 14;
+        if (live || right - x < 30) return;
+        const Color track = audio ? Color{0, 0, 0, 50} : Color{255, 255, 255, 90};
+        fill(Box{x, bar.y + h / 2 - 2, right - x, 4}, track, 2);
+        if (std::isfinite(d) && d > 0) {
+            const float done = static_cast<float>(std::clamp(t / d, 0.0, 1.0)) * (right - x);
+            fill(Box{x, bar.y + h / 2 - 2, done, 4}, ink, 2);
+            fill(Box{x + done - 6, bar.y + h / 2 - 6, 12, 12}, ink, 6);
         }
     }
 
@@ -1122,7 +1234,7 @@ bool View::update() {
             return host != nullptr && el_of_.count(host) ? host : nullptr;
         }
         if (n->type != LXB_DOM_NODE_TYPE_ELEMENT || !el_of_.count(n) || frame_->shadow_roots.count(n)) return nullptr;
-        static const std::set<std::string> kWhole = {"script", "style", "textarea", "title", "slot", "svg", "video", "iframe",
+        static const std::set<std::string> kWhole = {"script", "style", "textarea", "title", "slot", "svg", "video", "audio", "iframe",
                                                      "frame", "embed", "object", "select", "html", "head"};
         return kWhole.count(tag_name(n)) ? nullptr : n;
     };
@@ -1535,7 +1647,7 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             attrs[std::string(reinterpret_cast<const char *>(n), nl)] =
                 v != nullptr ? std::string(reinterpret_cast<const char *>(v), vl) : "";
         }
-        if (tag == "video") {
+        if (tag == "video" || tag == "audio") {
             auto it = frame_->media_ids.find(c);
             attrs["src"] = "lwv-media:" + std::to_string(it != frame_->media_ids.end() ? it->second : 0);
         } else if (tag == "iframe" || tag == "frame") {
@@ -1559,7 +1671,7 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             e->set_svg_source(serialize(c, true));
             return e;
         }
-        if (tag == "video" || tag == "iframe" || tag == "frame" || tag == "embed") return e;  // replaced: no children shown
+        if (tag == "video" || tag == "audio" || tag == "iframe" || tag == "frame" || tag == "embed") return e;  // replaced: no children shown
         add_children(c, e, in_pre || tag == "pre");
         return e;
     }

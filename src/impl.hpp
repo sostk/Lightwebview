@@ -92,6 +92,13 @@ struct Frame {
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };
 
+// A <video> shows its poster until it has a picture to show: not loaded yet, failed, or loaded and not
+// played (as browsers show it until the first frame plays).
+inline bool shows_poster(const MediaState &s) {
+    using P = MediaState::Phase;
+    return s.phase == P::Idle || s.phase == P::Opening || s.phase == P::Error || (s.phase == P::Ready && s.position <= 0);
+}
+
 struct Browser::Impl {
     explicit Impl(Options o);
     ~Impl();
