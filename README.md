@@ -28,11 +28,18 @@ or stop the page when a URL it wants appears.
   `include/lightwebview_render.hpp`). The output is a display list (fills,
   borders, text, images, video boxes) that any renderer can draw; fonts and
   image decoding are supplied by the app.
-* **lwv-view** (`viewer/`): a page viewer on the
-  [webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit).
-  The engine runs on its own thread; the kit's UI thread draws the latest
-  display list. Pointer clicks and the wheel go to the page; the remote's arrows
-  scroll, Back goes back, Play/Pause toggles the page's first media element.
+* **`lwv::WebView`** (`webview/`, `webview/include/lwv/webview.hpp`): a web
+  page as a view of a
+  [webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit)
+  app, laid out wherever the app's view tree puts it. Each one runs its engine
+  on its own thread; the kit's UI thread draws the latest display list scaled
+  into the view's box. It takes input the kit's way: when focused, arrows and
+  channel up/down scroll the page (an arrow the page cannot scroll any further
+  moves focus on), a pointer click is a click on the page, the wheel scrolls,
+  Back goes back, Play/Pause toggles the page's first media element.
+* **lwv-view** (`viewer/`): one WebView filling the screen.
+  **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
+  label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.
 * **`<video>` and `<audio>`** play through the kit's media pipeline: progressive
   files with its FFmpeg demuxer, HLS and DASH with its adaptive source. The page
   sees the usual events (`loadedmetadata`, `playing`, `timeupdate`, `pause`,
@@ -64,7 +71,7 @@ or stop the page when a URL it wants appears.
   themselves (YouTube, dash.js, hls.js, Shaka) append fragmented MP4 or WebM.
   The engine splits appends into whole segments with their times
   (`src/mse.cpp`: `buffered`, `remove()`, update events, Chrome's quotas); the
-  viewer's `MseSource` (`viewer/mse_source.cpp`) plays each SourceBuffer with
+  WebView's `MseSource` (`webview/src/mse_source.cpp`) plays each SourceBuffer with
   an FfmpegSource reading its init segment and media segments in time order
   and merges them, as the kit's AdaptiveSource plays DASH. A seek reopens each
   buffer at the segment holding the target (waiting for the page to append
@@ -115,6 +122,7 @@ The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
     cmake -S . -B build-webos -DLWV_BUILD_VIEWER=ON -DLWV_BUILD_CLI=OFF -DLWV_BUILD_TESTS=OFF \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$WEBOS_NDK/share/buildroot/toolchainfile.cmake
     cmake --build build-webos --target lwv-view-ipk     # build-webos/dist/org.lwv.view_0.1.0_arm.ipk
+    cmake --build build-webos --target lwv-embed-ipk    # build-webos/dist/org.lwv.embed_0.1.0_arm.ipk
     cmake --build build-webos --target lwv-view-verify  # firmware library check
 
 Launch parameters: `url`, `ua` (user agent), `prof` (`"1"`: as `LWV_PROF=1`,
@@ -133,6 +141,22 @@ From C++, see `include/lightwebview.hpp`:
     lwv::Browser b(opt);
     lwv::LoadResult r = b.load(url);
 
+In a kit app, see `webview/include/lwv/webview.hpp` and `examples/embed/`:
+
+    lwv::WebViewConfig config;
+    config.url = "https://example.com/";
+    config.on_back_at_start = [&ctx] { ctx.quit("done"); };
+    auto &web = ctx.ui().root().add<lwv::WebView>(ctx, config);
+    ctx.ui().focus(&web);
+    web.evaluate("document.title", [](const std::string &json) { ... });
+
+and in CMake (inside this tree, with `LWV_BUILD_VIEWER=ON`):
+
+    target_link_libraries(my-app PRIVATE lwv_webview)
+    lwv_webview_add_fonts(my-app)               # the WebView's fonts, as fonts/
+    lwv_webview_add_package(TARGET my-app APPID ... TITLE ... VERSION ... VENDOR ...
+                            ICON ... LARGE_ICON ... EXPECTED_NEEDED ...)  # webOS: the kit's
+                                                # package, with the fonts and FFmpeg
 ## Status
 
 Prototype. Tested on a PC: the headless fixtures in `tests/fixtures`, and in
@@ -182,6 +206,6 @@ again while the video plays.
 The engine and layout libraries (`src/`, `include/`): MIT. QuickJS-ng: MIT.
 lexbor: Apache-2.0. litehtml: BSD-3-Clause. nanosvg: zlib (altered: see
 `patches/nanosvg`). libcurl (headers; the library is the
-system's): curl licence. `viewer/` links the native app kit and is
-GPL-3.0-or-later; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
+system's): curl licence. `webview/`, `viewer/` and `examples/` link the native
+app kit and are GPL-3.0-or-later, as is any app using `lwv::WebView`; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
 as built.

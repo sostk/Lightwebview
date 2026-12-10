@@ -9,7 +9,7 @@
 #include "softdec/softdec.h"
 #include "wnk/log.hpp"
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 using wnk::media::BackendEvent;
 using wnk::media::CodecId;
@@ -241,4 +241,4 @@ std::shared_ptr<const Picture> SoftBackend::current() {
     return out;
 }
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview

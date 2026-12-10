@@ -76,6 +76,11 @@ CASES = [
      [r"cache step 1: 300x40", r"cache step 2: 500x40", r"cache step 3: 500x77", r"cache step 4: 222x11",
       r"cache step 5: 345x77"]),
     # Partial updates: only the changed subtrees are styled again, and each result matches a full build.
+    # lwv-embed (--embed): a WebView below kit buttons, inset from the screen's edges. Its viewport is the
+    # view's shape; a click on the page, after three wheel notches, lands in page pixels (canvas 1920
+    # wide, 48 px margins: x 960 is (960 - 48) / 1.425 = 640); the Title button asks the page.
+    ("embed:embed.html", "wait@2500,move@580:80,click@580:80,wait@600,move@960:700,wheel@-3,wait@300,click@960:700,wait@800,wait@10",
+     [r"embed viewport 1280x6\d\d", r'title: "Embedded page"', r"embed click at 640,\d+ scrolled 360"]),
     ("partial.html", "wait@6400,wait@10",
      [r"partial class: a 300 b 150 c 33", r"partial data: 44", r"partial append: l2 9 l3 17", r"partial text: 4\d",
       r"partial style: 61 44", r"partial undo: a 100 b 100 c 10 l2 17",
@@ -86,6 +91,7 @@ CASES = [
 
 def main():
     viewer = os.path.abspath(sys.argv[1])
+    embed = os.path.abspath(sys.argv[sys.argv.index("--embed") + 1]) if "--embed" in sys.argv else None
     shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
     if shutil.which("ffmpeg") is None:
         print("SKIP: ffmpeg not found")
@@ -96,10 +102,17 @@ def main():
     base = "http://127.0.0.1:%d/" % server.server_address[1]
     failed = 0
     for i, (page, keys, expect) in enumerate(CASES):
+        exe = viewer
+        if page.startswith("embed:"):
+            page = page[len("embed:"):]
+            if embed is None:
+                print("SKIP %d %s (no --embed)" % (i, page))
+                continue
+            exe = embed
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=keys)
         if shots:
             env["WNK_SHOT"] = os.path.join(shots, "case%d.bmp" % i)
-        r = subprocess.run([viewer, '{"url":"%s%s"}' % (base, page)], env=env, cwd=os.path.dirname(viewer),
+        r = subprocess.run([exe, '{"url":"%s%s"}' % (base, page)], env=env, cwd=os.path.dirname(exe),
                            capture_output=True, text=True, timeout=60)
         log = r.stdout + r.stderr
         pos, missing = 0, None

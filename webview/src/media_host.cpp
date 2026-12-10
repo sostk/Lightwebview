@@ -21,7 +21,7 @@
 #include "wnk/media/starfish_backend.hpp"
 #endif
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 using namespace wnk::media;
 
@@ -329,4 +329,4 @@ void KitMediaHost::stop_all() {
     players_.clear();
 }
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview

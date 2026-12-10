@@ -10,7 +10,7 @@
 #include "wnk/log.hpp"
 #include "wnk/net/byte_reader.hpp"
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 using namespace wnk::media;
 
@@ -424,4 +424,4 @@ void MseSource::reset_interrupt() {
     interrupted_ = false;
 }
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview

@@ -27,7 +27,7 @@
 #include "lightwebview.hpp"
 #include "wnk/media/ffmpeg_source.hpp"
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 class MseSource : public wnk::media::MediaSource {
  public:
@@ -88,4 +88,4 @@ class MseSource : public wnk::media::MediaSource {
     wnk::media::BackendCaps caps_;
 };
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview

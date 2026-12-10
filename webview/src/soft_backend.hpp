@@ -15,7 +15,7 @@
 
 struct lwv_softdec;
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 struct Picture {
     int width = 0, height = 0;
@@ -68,4 +68,4 @@ class SoftBackend : public wnk::media::MediaBackend {
     int64_t paused_at_ = wnk::media::kNoTime;
 };
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview

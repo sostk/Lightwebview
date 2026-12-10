@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// lwv-embed: an lwv::WebView as one part of a kit app's screen. A header of kit buttons and a label
+// sits above the page; the page lays out in what is left, away from the screen's edges.
+//
+//   Back / Home        the page's history; the start page
+//   Title              asks the page for document.title (WebView::evaluate) and shows it
+//   the label          the page's last console message (WebViewConfig::on_console)
+//
+// Launch parameters {"url": "..."} as for lwv-view.
+#include <string>
+
+#include "lwv/webview.hpp"
+#include "wnk/app/app.hpp"
+#include "wnk/log.hpp"
+#include "wnk/ui/ui.hpp"
+#include "wnk/ui/widgets.hpp"
+
+namespace {
+
+std::string url_param(const std::string &params_json) {
+    const size_t k = params_json.find("\"url\"");
+    if (k == std::string::npos) return {};
+    const size_t q = params_json.find('"', params_json.find(':', k) + 1);
+    const size_t e = q == std::string::npos ? q : params_json.find('"', q + 1);
+    return e == std::string::npos ? std::string() : params_json.substr(q + 1, e - q - 1);
+}
+
+class Embed : public wnk::app::Delegate {
+ public:
+    void on_start(wnk::app::Context &ctx) override {
+        home_ = url_param(ctx.launch().params_json);
+        if (home_.empty()) home_ = "https://example.com/";
+
+        auto &screen = ctx.ui().root().add<wnk::ui::Column>(24);
+        screen.set_width(wnk::ui::Dim::fill()).set_height(wnk::ui::Dim::fill());
+        screen.set_padding(wnk::ui::Insets::all(48));
+        screen.set_background(wnk::render::Color{0.12f, 0.14f, 0.18f, 1});
+
+        auto &bar = screen.add<wnk::ui::Row>(16);
+        bar.set_width(wnk::ui::Dim::fill());
+        bar.add<wnk::ui::Button>("Back", [this](wnk::ui::Ui &) { web_->go_back(); });
+        bar.add<wnk::ui::Button>("Home", [this](wnk::ui::Ui &) { web_->load(home_); });
+        bar.add<wnk::ui::Button>("Title", [this](wnk::ui::Ui &) {
+            web_->evaluate("document.title", [this](const std::string &title) {
+                WNK_LOGI("embed", "title: %s", title.c_str());
+                status_->set_text("Title: " + title);
+            });
+        });
+        status_ = &bar.add<wnk::ui::Label>("Loading…");
+        status_->set_width(wnk::ui::Dim::fill());
+
+        lwv::WebViewConfig config;
+        config.url = home_;
+        config.on_console = [this](const std::string &level, const std::string &text) {
+            WNK_LOGI("console", "%s: %.2000s", level.c_str(), text.c_str());
+            status_->set_text(text);
+        };
+        wnk::app::Context *c = &ctx;
+        config.on_back_at_start = [c] { c->quit("back at the first page"); };
+        web_ = &screen.add<lwv::WebView>(ctx, config);
+        ctx.ui().focus(web_);
+    }
+
+    void on_stop(wnk::app::Context &) override {
+        if (web_ != nullptr) web_->stop();
+    }
+
+ private:
+    std::string home_;
+    lwv::WebView *web_ = nullptr;
+    wnk::ui::Label *status_ = nullptr;
+};
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    wnk::app::AppConfig config;
+    config.fallback_app_id = "org.lwv.embed";
+    config.title = "Lightwebview embedded";
+    config.http = true;  // the media sources' transport
+    config.images = false;
+    config.double_back_exit = false;
+    return wnk::app::run(argc, argv, config, [] { return std::make_unique<Embed>(); });
+}

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Embedded page</title>
+<style>
+  body { margin: 0; background: #fff; }
+  #pad { position: absolute; left: 0; top: 0; width: 100%; height: 2000px; background: #cde; }
+</style>
+</head>
+<body>
+<div id="pad"></div>
+<script>
+// lwv-embed puts this page in a WebView below a header and away from the screen's edges: a click is
+// reported in the page's own CSS pixels, and the viewport is the view's shape.
+document.getElementById('pad').addEventListener('click', (e) => {
+  console.log('embed click at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY) + ' scrolled ' + Math.round(scrollY));
+});
+console.log('embed viewport ' + innerWidth + 'x' + innerHeight);
+</script>
+</body>
+</html>

@@ -16,7 +16,7 @@
 #include "wnk/app/app.hpp"
 #include "wnk/media/controller.hpp"
 
-namespace lwv::viewer {
+namespace lwv::webview {
 
 class SoftBackend;
 class MseSource;
@@ -83,4 +83,4 @@ class KitMediaHost : public MediaHost {
     std::map<int, Player> players_;
 };
 
-}  // namespace lwv::viewer
+}  // namespace lwv::webview
