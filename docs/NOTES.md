@@ -69,7 +69,9 @@ or stop the page when a URL it wants appears.
   its own scripts in each document before and after the page's
   (`set_user_scripts`), resize the page (`Page::set_viewport`, a `resize`
   event) and ask `can_go_back()`. The remote skips elements that can't be
-  seen (`visibility: hidden`, opacity 0), and `body`'s overflow is the
+  seen (`visibility: hidden`, opacity 0), icons drawn with CSS masks show (a
+  solid colour cut out by one `mask-image`, or `-webkit-mask-image`; other
+  masks are drawn unmasked), and `body`'s overflow is the
   viewport's when the root's is visible (pages with `html, body { height:
   100% }` scroll whole).
 * **lwv-view** (`viewer/`): one WebView filling the screen.

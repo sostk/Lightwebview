@@ -108,6 +108,12 @@ struct Page::Impl {
     };
     std::vector<ImageEntry> images;
     std::map<std::string, size_t> image_index;
+    // Mask images coloured for a masked fill (an icon: a box of colour cut out by mask-image), by the
+    // mask image and the colour; the source is kept so its address is not reused.
+    struct Tinted {
+        std::shared_ptr<const Image> source, image;
+    };
+    std::map<std::pair<const Image *, uint32_t>, Tinted> tinted;
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading;
@@ -599,6 +605,83 @@ class View : public litehtml::document_container {
         side(bd.left, Box{p.x, p.y, static_cast<float>(bd.left.width), p.h});
         side(bd.right, Box{p.x + p.w - bd.right.width, p.y, static_cast<float>(bd.right.width), p.h});
     }
+    // CSS masks, in their commonest use: icons, a box of solid colour cut out by one mask image
+    // (mask-image: url(icon.svg); background: currentColor). What an element drew between push_mask and
+    // pop_mask becomes the mask image in that colour; a mask image not loaded yet hides it, as in
+    // browsers. Other masked drawing (text, images, gradients, several layers) is left unmasked.
+    void push_mask(litehtml::uint_ptr, const std::vector<litehtml::mask_layer> &layers) override {
+        masks_.push_back({out_ != nullptr ? out_->size() : 0, layers});
+    }
+    void pop_mask(litehtml::uint_ptr) override {
+        if (masks_.empty()) return;
+        MaskScope m = std::move(masks_.back());
+        masks_.pop_back();
+        if (out_ == nullptr || m.start > out_->size() || m.layers.size() != 1) return;
+        const litehtml::mask_layer &layer = m.layers[0];
+        if (layer.source.type != litehtml::image::type_url || !layer.source.image_id) return;
+        std::vector<Op> &ops = *out_;
+        for (size_t i = m.start; i < ops.size(); ++i)
+            if (ops[i].kind != Op::Kind::Fill) return;
+        const size_t id = *layer.source.image_id;
+        std::vector<Op> fills(std::make_move_iterator(ops.begin() + static_cast<std::ptrdiff_t>(m.start)),
+                              std::make_move_iterator(ops.end()));
+        ops.resize(m.start);
+        if (id == 0 || id > page_.images.size() || page_.images[id - 1].kind != Page::Impl::ImageEntry::Kind::Url) return;
+        const auto &mask = page_.images[id - 1].image;
+        if (!mask || mask->width <= 0 || mask->height <= 0) return;  // not loaded (yet): nothing shows
+        const Box o = box_of(layer.origin_box);
+        if (o.w <= 0 || o.h <= 0) return;
+        Box area = layer.no_clip ? box_of(layer.border_box) : box_of(layer.clip_box);
+        const bool rx = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_x;
+        const bool ry = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_y;
+        float x0 = o.x, y0 = o.y;
+        if (rx) x0 -= std::ceil((o.x - area.x) / o.w) * o.w;
+        if (ry) y0 -= std::ceil((o.y - area.y) / o.h) * o.h;
+        for (const Op &fill : fills) {
+            Box c = fill.box;  // the coloured box, within its own clip and the mask's painting area
+            if (fill.clipped) intersect(c, fill.clip);
+            intersect(c, area);
+            if (c.w <= 0 || c.h <= 0) continue;
+            std::shared_ptr<const Image> image = tint(mask, fill.color);
+            int tiles = 0;
+            for (float y = y0; y < (ry ? c.y + c.h : y0 + 1); y += o.h) {
+                for (float x = x0; x < (rx ? c.x + c.w : x0 + 1); x += o.w) {
+                    if (++tiles > 400) break;
+                    Op op;
+                    op.kind = Op::Kind::Image;
+                    op.box = Box{x, y, o.w, o.h};
+                    op.color = Color{255, 255, 255, fill.color.a};
+                    op.image = image;
+                    op.clipped = true;
+                    op.clip = c;
+                    ops.push_back(std::move(op));
+                }
+            }
+        }
+    }
+    // The mask image in a colour: its alpha (CSS mask-mode: match-source, an image's alpha) over that
+    // colour, opaque; the op's alpha carries the colour's own.
+    std::shared_ptr<const Image> tint(const std::shared_ptr<const Image> &mask, Color color) {
+        const uint32_t rgb = (uint32_t(color.r) << 16) | (uint32_t(color.g) << 8) | color.b;
+        auto &cache = page_.tinted;
+        auto it = cache.find({mask.get(), rgb});
+        if (it != cache.end()) return it->second.image;
+        if (cache.size() >= 512) cache.clear();
+        auto out = std::make_shared<Image>();
+        out->width = mask->width;
+        out->height = mask->height;
+        out->density = mask->density;
+        out->rgba.resize(mask->rgba.size());
+        for (size_t i = 0; i + 3 < mask->rgba.size(); i += 4) {
+            out->rgba[i] = color.r;
+            out->rgba[i + 1] = color.g;
+            out->rgba[i + 2] = color.b;
+            out->rgba[i + 3] = mask->rgba[i + 3];
+        }
+        cache[{mask.get(), rgb}] = {mask, out};
+        return out;
+    }
+
     void push_opacity(litehtml::uint_ptr, float o) override { opacity_.push_back(opacity() * o); }
     void pop_opacity(litehtml::uint_ptr) override {
         if (opacity_.size() > 1) opacity_.pop_back();
@@ -825,6 +908,11 @@ class View : public litehtml::document_container {
     float width_ = 0, vh_ = 0;
     std::vector<Op> *out_ = nullptr;
     std::vector<float> opacity_{1};
+    struct MaskScope {
+        size_t start;  // the first op the masked element drew
+        std::vector<litehtml::mask_layer> layers;
+    };
+    std::vector<MaskScope> masks_;
     Color background_{255, 255, 255, 255};
     std::string title_;
     std::unordered_map<const litehtml::element *, lxb_dom_node_t *> node_of_;

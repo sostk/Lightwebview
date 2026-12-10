@@ -1,0 +1,17 @@
+diff --git a/src/style.cpp b/src/style.cpp
+index 6a7039a3..d1f9616a 100644
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -332,6 +332,12 @@ namespace litehtml
+             // Note: decl.value is already componentized, see consume_qualified_rule and consume_style_block_contents.
+             // Note: decl.value may be empty.
+             std::string name = decl.name.substr(0, 2) == "--" ? decl.name : lowcase(decl.name);
++            // -webkit-mask and -webkit-mask-*: the mask properties under their old names, which browsers
++            // still take and many pages use alone (icons drawn with -webkit-mask-image).
++            if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask")
++            {
++                name.erase(0, 8);
++            }
+             add_property(_id(name), decl.value, baseurl, decl.important, container);
+         }
+     }
