@@ -555,7 +555,7 @@ class View : public litehtml::document_container {
             Op op;
             op.kind = Op::Kind::Fill;
             op.box = band;
-            op.color = gradient_at(g, t);
+            op.color = gradient_at(g, t, opacity());
             push(op, clip, &layer.clip_box);
         }
     }
@@ -566,7 +566,7 @@ class View : public litehtml::document_container {
         op.kind = Op::Kind::Fill;
         op.box = box_of(layer.border_box);
         op.radius = layer.border_radius.top_left_x;
-        op.color = gradient_at(g, 0.5f);
+        op.color = gradient_at(g, 0.5f, opacity());
         push(op, clip, &layer.clip_box);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
@@ -575,7 +575,7 @@ class View : public litehtml::document_container {
         Op op;
         op.kind = Op::Kind::Fill;
         op.box = box_of(layer.border_box);
-        op.color = gradient_at(g, 0.5f);
+        op.color = gradient_at(g, 0.5f, opacity());
         push(op, clip, &layer.clip_box);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &pos, bool,
@@ -780,19 +780,21 @@ class View : public litehtml::document_container {
  private:
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
 
-    static Color gradient_at(const litehtml::background_layer::gradient_base &g, float t) {
+    // the colour at t, under the element's opacity
+    static Color gradient_at(const litehtml::background_layer::gradient_base &g, float t, float opacity) {
         const auto &pts = g.color_points;
-        if (t <= pts.front().offset) return color_of(pts.front().color, 1);
+        if (t <= pts.front().offset) return color_of(pts.front().color, opacity);
         for (size_t i = 1; i < pts.size(); ++i) {
             if (t <= pts[i].offset) {
                 const float span = pts[i].offset - pts[i - 1].offset;
                 const float k = span > 0 ? (t - pts[i - 1].offset) / span : 1;
                 auto mix = [k](uint8_t a, uint8_t b) { return static_cast<uint8_t>(std::lround(a + (b - a) * k)); };
                 const auto &a = pts[i - 1].color, &b = pts[i].color;
-                return Color{mix(a.red, b.red), mix(a.green, b.green), mix(a.blue, b.blue), mix(a.alpha, b.alpha)};
+                return Color{mix(a.red, b.red), mix(a.green, b.green), mix(a.blue, b.blue),
+                             static_cast<uint8_t>(std::lround(mix(a.alpha, b.alpha) * opacity))};
             }
         }
-        return color_of(pts.back().color, 1);
+        return color_of(pts.back().color, opacity);
     }
 
     void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
