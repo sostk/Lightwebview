@@ -40,6 +40,10 @@ or stop the page when a URL it wants appears.
 * **lwv-view** (`viewer/`): one WebView filling the screen.
   **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
   label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.
+  On the C1 (commit 1827d8f, remote keys only): Wikipedia's webOS article
+  draws inset below the buttons; Down scrolls it, Up past the top moves focus
+  to the buttons, OK on Title shows "webOS - Wikipedia", Down goes back into
+  the page.
 * **`<video>` and `<audio>`** play through the kit's media pipeline: progressive
   files with its FFmpeg demuxer, HLS and DASH with its adaptive source. The page
   sees the usual events (`loadedmetadata`, `playing`, `timeupdate`, `pause`,
