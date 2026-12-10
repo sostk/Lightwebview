@@ -172,6 +172,9 @@ class Browser {
     std::string title() const;
     bool back();
     bool can_go_back() const;
+    // The main document again, as location.reload() does: its URL fetched again, or the markup the app
+    // gave (open_html) parsed again; no history entry.
+    void reload();
     // A "message" event with data = text on the main document's lwvHost object.
     void post_message(const std::string &text);
 

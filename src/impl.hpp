@@ -221,6 +221,7 @@ struct Browser::Impl {
     void load_frame(Frame *frame, const std::string &url, const std::string *srcdoc,
                     const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form = nullptr);
     void teardown(Frame *frame);  // frees the document and context; the Frame object stays
+    void reload(Frame *frame);  // location.reload(): the same document again, no history entry
     void navigate(Frame *frame, const std::string &url, std::shared_ptr<const FormPost> post = nullptr,
                   std::shared_ptr<const std::string> html = nullptr);
     void setup_context(Frame *frame);

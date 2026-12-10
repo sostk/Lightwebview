@@ -241,7 +241,7 @@ namespace {
 
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
-    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
+    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
@@ -623,6 +623,9 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             b->navigate(f, url, std::move(post));
             return JS_UNDEFINED;
         }
+        case N_RELOAD:
+            b->reload(f);
+            return JS_UNDEFINED;
         case N_HISTORY_PUSH: {
             // pushState / replaceState / a #fragment: the document's URL changes, the document stays.
             // Same origin only, as in browsers.
@@ -829,6 +832,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("url", 0, native, N_URL),
     JS_CFUNC_MAGIC_DEF("referrer", 0, native, N_REFERRER),
     JS_CFUNC_MAGIC_DEF("navigate", 1, native, N_NAVIGATE),
+    JS_CFUNC_MAGIC_DEF("reload", 0, native, N_RELOAD),
     JS_CFUNC_MAGIC_DEF("historyPush", 2, native, N_HISTORY_PUSH),
     JS_CFUNC_MAGIC_DEF("historyBack", 0, native, N_HISTORY_BACK),
     JS_CFUNC_MAGIC_DEF("hostMessage", 1, native, N_HOST_MESSAGE),
@@ -1118,6 +1122,17 @@ void Browser::Impl::navigate(Frame *f, const std::string &url, std::shared_ptr<c
         if (form && origin != "null") headers.emplace_back("Origin", origin);
         load_frame(f, url, html.get(), headers, form.get());
     });
+}
+
+// The main document with the app's markup is that markup again, not a fetch of its URL.
+void Browser::Impl::reload(Frame *f) {
+    if (f == nullptr || f->url.empty()) return;
+    navigate(f, f->url, nullptr, f == main ? main_html : nullptr);
+}
+
+void Browser::reload() {
+    Impl *b = impl_.get();
+    if (b->main != nullptr) b->reload(b->main);
 }
 
 void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::string *srcdoc,

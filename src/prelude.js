@@ -384,6 +384,7 @@
     if (el.hasAttribute('tabindex')) return true;
     if (t === 'a' || t === 'area') return el.hasAttribute('href');
     if (t === 'input') return (el.getAttribute('type') || '').toLowerCase() !== 'hidden';
+    if (t === 'video' || t === 'audio') return el.hasAttribute('controls');
     const ce = el.getAttribute('contenteditable');
     return /^(button|select|textarea|summary|iframe)$/.test(t) || ce === '' || ce === 'true';
   };
@@ -446,6 +447,12 @@
         return;
       }
       if (tag === 'summary' && el.parentNode && el.parentNode.localName === 'details') { el.parentNode.toggleAttribute('open'); return; }
+      // A media element with the browser's controls: a click (OK on the remote) plays or pauses it.
+      if ((tag === 'video' || tag === 'audio') && el.hasAttribute('controls')) {
+        if (el.paused || el.ended) el.play().catch(() => {});
+        else el.pause();
+        return;
+      }
       if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) {
         const href = el.getAttribute('href');
         if (/^\s*javascript:/i.test(href)) {
@@ -1548,7 +1555,7 @@
       native.navigate(target.href);
     }
     replace(v) { this.assign(v); }
-    reload() { native.navigate(native.url()); }
+    reload() { native.reload(); }
     toString() { return this.href; }
     get ancestorOrigins() { return listOf([]); }
   }

@@ -133,6 +133,8 @@ struct Page::Impl {
     void collect_focusables(View *v, FocusList &list);
     lxb_dom_node_t *focusable_node(uintptr_t id) const;  // of the last list, or null
     std::vector<lxb_dom_node_t *> focus_nodes;         // the last list's focusables
+    lxb_html_document_t *focus_doc = nullptr;           // the document they are in (its generation)
+    uint64_t focus_gen = 0;
     std::shared_ptr<const FocusList> focus_list = std::make_shared<FocusList>();  // under list_mutex
     bool focus_dirty = false;
     std::chrono::steady_clock::time_point focus_made{};
@@ -1663,6 +1665,7 @@ static bool focusable(lxb_dom_node_t *n) {
     if (has_attr(n, "tabindex")) return attr(n, "tabindex").find('-') == std::string::npos;  // -1: by script only
     if (t == LXB_TAG_A || t == LXB_TAG_AREA) return has_attr(n, "href");
     if (t == LXB_TAG_INPUT) return attr(n, "type") != "hidden";
+    if (t == LXB_TAG_VIDEO || t == LXB_TAG_AUDIO) return has_attr(n, "controls");  // OK plays and pauses
     if (has_attr(n, "contenteditable")) {
         const std::string ce = attr(n, "contenteditable");
         if (ce.empty() || ce == "true") return true;
@@ -1683,6 +1686,8 @@ static bool typed_into(lxb_dom_node_t *n) {
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
     focus_nodes.clear();
     Frame *f = b.main;
+    focus_doc = f->doc;
+    focus_gen = f->generation;
     View::Placements memo;
     for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
         bool descend = true;
@@ -1739,6 +1744,8 @@ std::shared_ptr<const FocusList> Page::focus_list() const {
 }
 
 lxb_dom_node_t *Page::Impl::focusable_node(uintptr_t id) const {
+    // Only the current document's: an id from a list made before a navigation names freed nodes.
+    if (b.main == nullptr || b.main->doc != focus_doc || b.main->generation != focus_gen) return nullptr;
     for (lxb_dom_node_t *n : focus_nodes) {
         if (reinterpret_cast<uintptr_t>(n) == id) return n;
     }
@@ -1840,6 +1847,17 @@ bool Page::update() {
         p.css.clear();
         p.css_loading.clear();
         p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
+        // The old document's focusables are freed: no list names them, and the new one comes at once.
+        p.focus_nodes.clear();
+        p.focus_doc = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(p.list_mutex);
+            auto empty = std::make_shared<FocusList>();
+            empty->page_moves = p.page_moves;
+            p.focus_list = std::move(empty);
+        }
+        p.focus_made = {};
+        p.focus_seen = p.focus_asked = nullptr;
         p.sx = 0;
         p.sy = 0;
         p.seen_dom = ~0ull;
