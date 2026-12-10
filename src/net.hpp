@@ -38,11 +38,23 @@ class CookieJar {
     // The Cookie header for url; for_script leaves out HttpOnly cookies.
     std::string header_for(const std::string &url, bool for_script = false) const;
 
+    // Off: cookies are neither stored nor sent (those already stored stay).
+    void set_accept(bool accept);
+    // Removes every cookie, or only session ones (no Expires or Max-Age).
+    void clear(bool session_only = false);
+    // Persistent cookies as text (one per line, tab-separated), and back; changed() is true after a
+    // change to persistent cookies since the last save().
+    std::string save();
+    void load(const std::string &text);
+    bool changed() const;
+
  private:
     struct Cookie {
         std::string name, value, domain, path;
         bool host_only = true, secure = false, http_only = false;
+        int64_t expires = 0;  // Unix time; 0: a session cookie
     };
+    bool accept_ = true, changed_ = false;
     void set(const std::string &url, const std::string &value, bool from_script);
     mutable std::mutex mutex_;
     std::vector<Cookie> cookies_;

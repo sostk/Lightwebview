@@ -793,6 +793,8 @@ std::string serialize(lxb_dom_node_t *node, bool outer) {
 
 void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
     if (!frame->changes.empty()) frame->changes.erase(node);  // a removed node: its parent is listed
+    if (!frame->values.empty()) frame->values.erase(node);
+    if (frame->focused == node) frame->focused = nullptr;
     auto it = frame->wrappers.find(node);
     if (it == frame->wrappers.end()) return;
     JS_SetOpaque(it->second, nullptr);  // the JavaScript object stays; it no longer reaches the node

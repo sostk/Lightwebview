@@ -124,6 +124,15 @@ struct Page::Impl {
     View *view(Frame *f);
     size_t image_id(Frame *f, const std::string &src, const std::string &base);
     void publish(DisplayList dl);
+    void collect_focusables(View *v, FocusList &list);
+    lxb_dom_node_t *focusable_node(uintptr_t id) const;  // of the last list, or null
+    std::vector<lxb_dom_node_t *> focus_nodes;         // the last list's focusables
+    std::shared_ptr<const FocusList> focus_list = std::make_shared<FocusList>();  // under list_mutex
+    bool focus_dirty = false;
+    std::chrono::steady_clock::time_point focus_made{};
+    lxb_dom_node_t *focus_seen = nullptr, *focus_asked = nullptr;  // focused at the last list; by Page::focus
+    uint64_t page_moves = 0;
+    void call(const char *hook, JSValue arg);           // the main document's hooks.<hook>(arg)
 };
 
 class View : public litehtml::document_container {
@@ -211,11 +220,88 @@ class View : public litehtml::document_container {
         return nullptr;
     }
 
+    // Form controls draw the value typed or set (Frame::values), with a caret when focused.
+    void get_text_data(const litehtml::element::ptr &el, litehtml::text_control_data &data) override {
+        if (frame_->values.empty()) return;
+        auto n = node_of_.find(el.get());
+        if (n == node_of_.end()) return;
+        auto v = frame_->values.find(n->second);
+        if (v == frame_->values.end()) return;
+        data.text = v->second;
+        data.caret = data.selection_start = data.selection_end = data.text.size();
+    }
+    // litehtml's focus follows the document's (for the caret).
+    void sync_focus() {
+        if (!doc_) return;
+        litehtml::element::ptr el;
+        if (frame_->focused != nullptr) {
+            auto it = el_of_.find(frame_->focused);
+            if (it != el_of_.end()) el = it->second;
+        }
+        if (doc_->get_focused_element() != el) doc_->set_focus(el, true, nullptr);
+    }
+
+    // For rect_of over many nodes: the offsets of shared ancestors, worked out once (litehtml's
+    // get_placement walks every ancestor of every node).
+    struct Placements {
+        std::unordered_map<const litehtml::render_item *, litehtml::position> offset;
+    };
+    // What a render item adds to its descendants' positions: its own and its ancestors' (litehtml's
+    // get_placement, which stops at a viewport-fixed one).
+    litehtml::position offset_of(const std::shared_ptr<litehtml::render_item> &ri, Placements &m) {
+        if (!ri) return {};
+        if (auto it = m.offset.find(ri.get()); it != m.offset.end()) return it->second;
+        litehtml::position o = ri->calc_placement();
+        const litehtml::position up = ri->is_viewport_fixed() ? viewport_origin() : offset_of(ri->parent(), m);
+        o.x += up.x;
+        o.y += up.y;
+        m.offset.emplace(ri.get(), o);
+        return o;
+    }
+    litehtml::position viewport_origin() const {
+        litehtml::position vp;
+        get_viewport(vp);
+        return litehtml::position(vp.left(), vp.top(), 0, 0);
+    }
+    litehtml::position placement(const std::shared_ptr<litehtml::render_item> &ri, Placements *m) {
+        if (m == nullptr) return ri->get_placement();
+        litehtml::position p = ri->pos();
+        const litehtml::position up = ri->is_viewport_fixed() ? viewport_origin() : offset_of(ri->parent(), *m);
+        p.x += up.x;
+        p.y += up.y;
+        return p;
+    }
+
     // The node's border box in this document's coordinates.
-    bool rect_of(lxb_dom_node_t *node, double out[4]) {
+    bool rect_of(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
         auto it = el_of_.find(node);
         if (it == el_of_.end()) return false;
-        const litehtml::position p = it->second->get_placement();
+        auto main_ri = it->second->get_render_item();
+        litehtml::position p = memo != nullptr && main_ri ? placement(main_ri, memo) : it->second->get_placement();
+        // An inline element's box is its line boxes (relative to its parent's position): their union.
+        if (auto ri = it->second->get_render_item()) {
+            bool any = false;
+            litehtml::position u;
+            ri->for_inline_boxes([&](const litehtml::position &b, bool, bool) {
+                if (static_cast<float>(b.width) <= 0 && static_cast<float>(b.height) <= 0) return true;
+                if (!any) {
+                    u = b;
+                    any = true;
+                } else {
+                    const auto r = std::max(u.right(), b.right()), btm = std::max(u.bottom(), b.bottom());
+                    u.x = std::min(u.x, b.x);
+                    u.y = std::min(u.y, b.y);
+                    u.width = r - u.x;
+                    u.height = btm - u.y;
+                }
+                return true;
+            });
+            if (any) {
+                litehtml::position base;
+                if (auto parent = ri->parent()) base = placement(parent, memo);
+                p = litehtml::position(base.x + u.x, base.y + u.y, u.width, u.height);
+            }
+        }
         out[0] = p.x;
         out[1] = p.y;
         out[2] = p.width;
@@ -1463,6 +1549,161 @@ void Page::Impl::publish(DisplayList dl) {
     list = std::move(p);
 }
 
+// --- remote focus ------------------------------------------------------------------------------------
+
+static bool focusable(lxb_dom_node_t *n) {
+    if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return false;
+    lxb_dom_element_t *e = lxb_dom_interface_element(n);
+    if (e->first_attr == nullptr) {  // most elements: no attributes to look at
+        return n->local_name == LXB_TAG_BUTTON || n->local_name == LXB_TAG_SELECT || n->local_name == LXB_TAG_TEXTAREA ||
+               n->local_name == LXB_TAG_INPUT || n->local_name == LXB_TAG_SUMMARY || n->local_name == LXB_TAG_IFRAME;
+    }
+    const auto t = n->local_name;
+    const bool control = t == LXB_TAG_BUTTON || t == LXB_TAG_INPUT || t == LXB_TAG_SELECT || t == LXB_TAG_TEXTAREA;
+    if (control && has_attr(n, "disabled")) return false;
+    if (has_attr(n, "tabindex")) return attr(n, "tabindex").find('-') == std::string::npos;  // -1: by script only
+    if (t == LXB_TAG_A || t == LXB_TAG_AREA) return has_attr(n, "href");
+    if (t == LXB_TAG_INPUT) return attr(n, "type") != "hidden";
+    if (has_attr(n, "contenteditable")) {
+        const std::string ce = attr(n, "contenteditable");
+        if (ce.empty() || ce == "true") return true;
+    }
+    return control || t == LXB_TAG_SUMMARY || t == LXB_TAG_IFRAME;
+}
+
+static bool typed_into(lxb_dom_node_t *n) {
+    const std::string t = tag_name(n);
+    if (t == "textarea") return true;
+    if (t != "input") return false;
+    std::string type = attr(n, "type");
+    for (char &c : type) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return type.empty() || type == "text" || type == "search" || type == "email" || type == "url" || type == "tel" ||
+           type == "password" || type == "number";
+}
+
+void Page::Impl::collect_focusables(View *v, FocusList &dl) {
+    focus_nodes.clear();
+    Frame *f = b.main;
+    View::Placements memo;
+    for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
+        bool descend = true;
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            const auto t = n->local_name;
+            if (t == LXB_TAG_HEAD || t == LXB_TAG_TEMPLATE || t == LXB_TAG_SCRIPT || t == LXB_TAG_STYLE || t == LXB_TAG_SVG) {
+                descend = false;  // nothing the remote focuses
+            } else if (focusable(n)) {
+                double r[4];
+                if (v->rect_of(n, r, &memo) && r[2] > 0 && r[3] > 0) {
+                    dl.items.push_back({Box{static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]),
+                                                 static_cast<float>(r[3])},
+                                             reinterpret_cast<uintptr_t>(n), typed_into(n)});
+                    focus_nodes.push_back(n);
+                    if (n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
+                }
+            }
+        }
+        if (descend && n->first_child != nullptr) {
+            n = n->first_child;
+        } else {
+            while (n != nullptr && n->next == nullptr) n = n->parent;
+            if (n != nullptr) n = n->next;
+        }
+    }
+}
+
+bool Page::update_focus_list(int interval_ms) {
+    Impl &p = *impl_;
+    if (!p.focus_dirty) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - p.focus_made < std::chrono::milliseconds(interval_ms)) return false;
+    p.focus_dirty = false;
+    p.focus_made = now;
+    auto list = std::make_shared<FocusList>();
+    Frame *f = p.b.main;
+    auto it = f != nullptr ? p.views.find(f) : p.views.end();
+    if (it != p.views.end() && f->doc != nullptr) p.collect_focusables(it->second.get(), *list);
+    else p.focus_nodes.clear();
+    lxb_dom_node_t *now_focused = f != nullptr ? f->focused : nullptr;
+    if (now_focused != p.focus_seen) {
+        p.focus_seen = now_focused;
+        if (now_focused != p.focus_asked) ++p.page_moves;
+    }
+    list->page_moves = p.page_moves;
+    std::lock_guard<std::mutex> lock(p.list_mutex);
+    p.focus_list = std::move(list);
+    return true;
+}
+
+std::shared_ptr<const FocusList> Page::focus_list() const {
+    std::lock_guard<std::mutex> lock(impl_->list_mutex);
+    return impl_->focus_list;
+}
+
+lxb_dom_node_t *Page::Impl::focusable_node(uintptr_t id) const {
+    for (lxb_dom_node_t *n : focus_nodes) {
+        if (reinterpret_cast<uintptr_t>(n) == id) return n;
+    }
+    return nullptr;
+}
+
+void Page::Impl::call(const char *hook, JSValue arg) {
+    Frame *f = b.main;
+    b.active = f;
+    b.call_hook(f, hook, arg);
+    JS_FreeValue(f->ctx, arg);
+    b.run_jobs();
+}
+
+void Page::focus(uintptr_t id) {
+    Impl &p = *impl_;
+    Frame *f = p.b.main;
+    if (f == nullptr || f->ctx == nullptr) return;
+    lxb_dom_node_t *n = id != 0 ? p.focusable_node(id) : nullptr;
+    if (id != 0 && n == nullptr) return;  // gone since the list was made
+    p.focus_asked = n;
+    p.call("focus", n != nullptr ? p.b.wrap(f, n) : JS_NULL);
+}
+
+bool Page::focused_is_text() {
+    Frame *f = impl_->b.main;
+    return f != nullptr && f->focused != nullptr && typed_into(f->focused);
+}
+
+bool Page::activate() {
+    Impl &p = *impl_;
+    Frame *f = p.b.main;
+    if (f == nullptr || f->focused == nullptr) return false;
+    if (typed_into(f->focused)) return true;  // the host opens its keyboard; no click
+    double r[4];
+    auto it = p.views.find(f);
+    if (it == p.views.end() || !it->second->rect_of(f->focused, r)) return false;
+    // A click at its centre: on the element itself, even when something is drawn over it.
+    const float x = static_cast<float>(r[0] + r[2] / 2) - p.sx.load(), y = static_cast<float>(r[1] + r[3] / 2) - p.sy.load();
+    JSValue el = p.b.wrap(f, f->focused);
+    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "click");
+    JSValue args[3] = {el, JS_NewFloat64(f->ctx, x), JS_NewFloat64(f->ctx, y)};
+    p.b.active = f;
+    JSValue res = JS_Call(f->ctx, fn, JS_UNDEFINED, 3, args);
+    if (JS_IsException(res)) p.b.report_exception(f);
+    JS_FreeValue(f->ctx, res);
+    JS_FreeValue(f->ctx, fn);
+    JS_FreeValue(f->ctx, el);
+    p.b.run_jobs();
+    return false;
+}
+
+void Page::type_text(const std::string &utf8) {
+    Frame *f = impl_->b.main;
+    if (f == nullptr || f->ctx == nullptr) return;
+    impl_->call("type", JS_NewStringLen(f->ctx, utf8.data(), utf8.size()));
+}
+
+void Page::edit_key(const std::string &key) {
+    Frame *f = impl_->b.main;
+    if (f == nullptr || f->ctx == nullptr) return;
+    impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()));
+}
+
 // --- Page --------------------------------------------------------------------------------------------
 
 Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::make_unique<Impl>(browser, fonts, images)) {
@@ -1522,6 +1763,7 @@ bool Page::update() {
         dl.width = std::max(vw, v->width());
         dl.height = std::max(vh, v->height());
         dl.ops.reserve(1024);
+        v->sync_focus();
         const auto t0 = std::chrono::steady_clock::now();
         v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);
         // Includes the layout of child frames, which record() lays out as it meets them.
@@ -1529,6 +1771,7 @@ bool Page::update() {
         dl.background = v->background();
         dl.title = v->title();
     }
+    p.focus_dirty = true;
     p.relayout = false;
     p.doc_width = dl.width;
     p.doc_height = dl.height;

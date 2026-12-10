@@ -59,6 +59,14 @@ struct WebViewConfig {
     // Back with no page to go back to (UI thread). Unset: nothing happens.
     std::function<void()> on_back_at_start;
 
+    // Cookies and storage. data_dir holds persistent cookies and localStorage between runs; empty: the
+    // app's <app dir>/.wnk-state/lwv when the package has one (the directory a jailed app may write),
+    // else nothing is kept. "-": nothing is kept. accept_cookies off: none are stored or sent.
+    // dom_storage off: the page's localStorage and sessionStorage are null.
+    std::string data_dir;
+    bool accept_cookies = true;
+    bool dom_storage = true;
+
     // The main document (UI thread): a load began; it ended (error empty: loaded); its URL changed
     // without a load (a redirect, pushState, a #fragment, back within the page); its title changed.
     std::function<void(const std::string &url)> on_load_started;
@@ -88,6 +96,16 @@ class WebView : public wnk::ui::View {
     void evaluate(const std::string &script, std::function<void(const std::string &)> done = {});
     // A "message" event (data: text) on the page's lwvHost object.
     void post_message(const std::string &text);
+
+    // Cookies and storage, done in turn with the page's work; done (UI thread) follows. set_cookie
+    // stores a Set-Cookie value as if url's response sent it; get_cookies gives the Cookie header url's
+    // requests get. clear_storage removes every origin's localStorage and sessionStorage. Persistent
+    // cookies and localStorage are written to data_dir every few seconds and when the view goes.
+    void set_cookie(const std::string &url, const std::string &set_cookie, std::function<void()> done = {});
+    void get_cookies(const std::string &url, std::function<void(const std::string &)> done);
+    void clear_cookies(std::function<void()> done = {});
+    void clear_storage(std::function<void()> done = {});
+    void set_accept_cookies(bool accept);
     void scroll_by(float dx, float dy);  // CSS pixels
     // The main document's URL and title, as the last events reported them.
     const std::string &url() const { return url_; }
@@ -103,8 +121,12 @@ class WebView : public wnk::ui::View {
     void update(wnk::ui::Ui &ui, float dt) override;
     bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
     bool on_wheel(wnk::ui::Ui &ui, float notches) override;
+    bool on_text(wnk::ui::Ui &ui, const std::string &utf8) override;
+    bool on_edit_key(wnk::ui::Ui &ui, wnk::input::EditKey key) override;
+    void on_focus_changed(wnk::ui::Ui &ui, bool focused) override;
 
  private:
+    bool move_focus(int dx, int dy, float reach);
     struct Impl;
     WebViewConfig config_;
     std::string url_, title_;

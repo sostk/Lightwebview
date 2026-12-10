@@ -100,6 +100,13 @@ struct Options {
     // their requests are still reported (on_request) but not made, and they fire load at once, sizeless.
     bool load_images = true;
 
+    // Where persistent cookies and localStorage are kept between runs (made if missing; the files are
+    // the user's only). Empty: nothing is kept. accept_cookies off: no cookie is stored or sent.
+    // dom_storage off: localStorage and sessionStorage are null.
+    std::string data_dir;
+    bool accept_cookies = true;
+    bool dom_storage = true;
+
     // The main document, in interactive use (open()); engine thread. A load began (open(), a link, a
     // form, location, back()); it ended (error empty: the document loaded and its parser scripts ran);
     // its URL changed without a new document (a redirect, pushState, replaceState, a #fragment, back()
@@ -157,6 +164,19 @@ class Browser {
     bool back();
     // A "message" event with data = text on the main document's lwvHost object.
     void post_message(const std::string &text);
+
+    // Cookies, any thread: stores a Set-Cookie value as if url's response sent it; the Cookie header
+    // url's requests get (HttpOnly ones included); removes all of them (or only session ones);
+    // turns accepting them on or off.
+    void set_cookie(const std::string &url, const std::string &set_cookie);
+    std::string cookies(const std::string &url) const;
+    void clear_cookies(bool session_only = false);
+    void set_accept_cookies(bool accept);
+    // Engine thread: removes every origin's localStorage and sessionStorage, kept files included.
+    void clear_storage();
+    // Engine thread: writes cookies and localStorage that changed to data_dir (also done when the
+    // Browser goes).
+    void flush();
 
     struct Impl;
     Impl &impl() { return *impl_; }

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Storage</title></head>
+<body><p>Cookies and storage</p>
+<script>
+// Run by lwv-embed three times with one data directory (?step=1, 2, 3): what step 1 keeps, step 2 finds
+// and then has the app clear; step 3 finds nothing.
+const log = (t) => console.log('storage: ' + t);
+const step = new URLSearchParams(location.search).get('step');
+const state = () => `local ${localStorage.getItem('k')} session ${sessionStorage.getItem('s')} cookie "${document.cookie}"`;
+lwvHost.onmessage = (e) => {
+  log('app said ' + e.data);
+  if (e.data === 'cleared') log('after clear ' + state());
+};
+log('step ' + step + ' ' + state());
+if (step === '1') {
+  localStorage.setItem('k', 'kept');
+  localStorage.other = 'x';
+  sessionStorage.setItem('s', 'session');
+  document.cookie = 'keep=1; max-age=3600; path=/';
+  document.cookie = 'sess=1; path=/';
+  log('set ' + state() + ' keys ' + Object.keys(localStorage).sort().join(',') + ' length ' + localStorage.length);
+  try { localStorage.setItem('big', 'x'.repeat(6 << 20)); log('big stored'); } catch (e) { log('big refused ' + e.name); }
+  lwvHost.postMessage('cookies');
+} else if (step === '2') {
+  setTimeout(() => lwvHost.postMessage('clear'), 200);
+}
+</script>
+</body></html>

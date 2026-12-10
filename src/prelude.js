@@ -370,10 +370,58 @@
   for (const p of ['offsetTop', 'offsetLeft', 'clientTop', 'clientLeft', 'scrollTop', 'scrollLeft']) define(E, p, () => 0, () => {});
   define(E, 'offsetParent', function () { return this.parentElement; });
   value(E, 'scrollIntoView', function () { const r = native.layoutRect(this); if (r && native.isTop) native.scrollTo(native.scrollPosition()[0], Math.max(0, r[1] + native.scrollPosition()[1])); });
-  for (const m of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
+  for (const m of ['scrollTo', 'scrollBy', 'scroll', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
+  value(E, 'focus', function () { if (focusable(this)) focusTo(this); });
+  value(E, 'blur', function () { if (focusedEl === this) focusTo(null); });
   value(E, 'requestFullscreen', function () { return Promise.resolve(); });
   value(E, 'animate', function () { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; });
   // What a click does when nothing prevented it.
+  // Focus: what the remote moves between (links, buttons, form controls, tabindex), document.activeElement.
+  const focusable = (el) => {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    const t = el.localName;
+    if (/^(button|input|select|textarea)$/.test(t) && el.hasAttribute('disabled')) return false;
+    if (el.hasAttribute('tabindex')) return true;
+    if (t === 'a' || t === 'area') return el.hasAttribute('href');
+    if (t === 'input') return (el.getAttribute('type') || '').toLowerCase() !== 'hidden';
+    const ce = el.getAttribute('contenteditable');
+    return /^(button|select|textarea|summary|iframe)$/.test(t) || ce === '' || ce === 'true';
+  };
+  let focusedEl = null;
+  function focusTo(el) {
+    const old = focusedEl && focusedEl.isConnected ? focusedEl : null;
+    if (el === old) return;
+    focusedEl = el;
+    native.setFocus(el);
+    const FE = G.FocusEvent;
+    if (old) {
+      if (old._edited) { old._edited = false; dispatch(old, new Event('change', { bubbles: true })); }
+      dispatch(old, new FE('blur', { relatedTarget: el }));
+      dispatch(old, new FE('focusout', { bubbles: true, composed: true, relatedTarget: el }));
+    }
+    if (el && focusedEl === el) {
+      dispatch(el, new FE('focus', { relatedTarget: old }));
+      dispatch(el, new FE('focusin', { bubbles: true, composed: true, relatedTarget: old }));
+    }
+  }
+  // The focused control text is typed into: text-like inputs and textareas that may be edited.
+  const editable = () => {
+    const el = focusedEl;
+    if (!el || !el.isConnected || el.hasAttribute('disabled') || el.hasAttribute('readonly')) return null;
+    if (el.localName === 'textarea') return el;
+    if (el.localName !== 'input') return null;
+    return /^(|text|search|email|url|tel|password|number)$/.test((el.getAttribute('type') || '').toLowerCase()) ? el : null;
+  };
+  function edit(el, v, inputType, data) {
+    if (!dispatch(el, new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
+    el.value = v;
+    el._edited = true;
+    dispatch(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType, data }));
+  }
+  const keyEvent = (target, type, key) => dispatch(target, new KeyboardEvent(type, {
+    key, code: key.length === 1 ? '' : key, keyCode: { Enter: 13, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 }[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0),
+    bubbles: true, cancelable: true, composed: true, view: G,
+  }));
   const activate = (target) => {
     for (let el = target; el && el.nodeType === 1; el = el.parentNode) {
       const tag = el.localName;
@@ -484,12 +532,23 @@
   html('HTMLFrameElement', ['frame'], (p) => { reflect(p, 'src', 'src', 'url'); define(p, 'contentWindow', function () { return native.frameWindow(this); }); });
   html('HTMLObjectElement', ['object'], (p) => { reflect(p, 'data', 'data', 'url'); reflect(p, 'type'); });
   html('HTMLEmbedElement', ['embed'], (p) => { reflect(p, 'src', 'src', 'url'); reflect(p, 'type'); });
+  // The name/value pairs a form submits (buttons, files and unchecked boxes left out).
+  function formFields(form) {
+    const out = [];
+    for (const el of form.elements) {
+      if (!el.name || el.disabled || el.localName === 'button') continue;
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (/^(submit|image|reset|button|file)$/.test(type)) continue;
+      if (/^(checkbox|radio)$/.test(type) && !el.hasAttribute('checked')) continue;
+      out.push([el.name, /^(checkbox|radio)$/.test(type) && !el.hasAttribute('value') ? 'on' : el.value]);
+    }
+    return out;
+  }
   html('HTMLFormElement', ['form'], (p) => {
     reflect(p, 'action', 'action', 'url'); reflect(p, 'method'); reflect(p, 'name'); reflect(p, 'target'); reflect(p, 'enctype');
     define(p, 'elements', function () { return this.querySelectorAll('input,select,textarea,button'); });
     value(p, 'submit', function () {
-      const params = new URLSearchParams();
-      for (const el of this.elements) if (el.name && !el.disabled) params.append(el.name, el.value);
+      const params = new URLSearchParams(formFields(this));
       const method = (this.getAttribute('method') || 'get').toLowerCase();
       const action = this.action || native.url();
       if (method === 'get') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href); }
@@ -501,7 +560,10 @@
   const formControl = (p) => {
     reflect(p, 'name'); reflect(p, 'type'); reflect(p, 'disabled', 'disabled', 'bool'); reflect(p, 'placeholder');
     reflect(p, 'required', 'required', 'bool'); reflect(p, 'readOnly', 'readonly', 'bool'); reflect(p, 'autocomplete');
-    define(p, 'value', function () { return this._value !== undefined ? this._value : toStr(this.getAttribute('value')); }, function (v) { this._value = toStr(v); });
+    define(p, 'value', function () {
+      if (this._value !== undefined) return this._value;
+      return this.localName === 'textarea' ? this.textContent : toStr(this.getAttribute('value'));
+    }, function (v) { this._value = toStr(v); native.setValue(this, this._value); });
     define(p, 'form', function () { return this.closest('form'); });
     value(p, 'select', function () {}); value(p, 'setCustomValidity', function () {}); value(p, 'checkValidity', () => true);
   };
@@ -749,7 +811,8 @@
   define(D, 'defaultView', () => G);
   define(D, 'currentScript', () => native.currentScript());
   define(D, 'readyState', () => readyState);
-  define(D, 'activeElement', function () { return this.body; });
+  define(D, 'activeElement', function () { return focusedEl && focusedEl.isConnected && focusedEl.ownerDocument === this ? focusedEl : this.body; });
+  value(D, 'hasFocus', function () { return true; });
   define(D, 'scrollingElement', function () { return this.documentElement; });
   define(D, 'doctype', function () { const f = this.firstChild; return f && f.nodeType === 10 ? f : null; });
   define(D, 'title', function () { const t = this.querySelector('title'); return t ? t.textContent.trim() : ''; }, function (v) {
@@ -1348,6 +1411,7 @@
       this._list = [];
       if (init instanceof URLSearchParams) this._list = init._list.map((p) => [...p]);
       else if (Array.isArray(init)) this._list = init.map(([k, v]) => [String(k), String(v)]);
+      else if (init && typeof init[Symbol.iterator] === 'function' && typeof init !== 'string') this._list = Array.from(init, ([k, v]) => [String(k), String(v)]);
       else if (init && typeof init === 'object') this._list = Object.keys(init).map((k) => [k, String(init[k])]);
       else this._parse(String(init));
     }
@@ -1579,25 +1643,32 @@
   });
 
   // storage
+  // Kept by the engine per origin (localStorage also between runs), shared by the origin's documents.
   class Storage {
-    constructor() { value(this, '_m', new Map()); }
-    get length() { return this._m.size; }
-    key(i) { return [...this._m.keys()][i] ?? null; }
-    getItem(k) { return this._m.has(String(k)) ? this._m.get(String(k)) : null; }
-    setItem(k, v) { this._m.set(String(k), String(v)); }
-    removeItem(k) { this._m.delete(String(k)); }
-    clear() { this._m.clear(); }
+    constructor(local) { value(this, '_l', !!local); }
+    get length() { return native.storage(4, this._l).length; }
+    key(i) { return native.storage(4, this._l)[i] ?? null; }
+    getItem(k) { return native.storage(0, this._l, toStr(k)); }
+    setItem(k, v) {
+      if (!native.storage(1, this._l, toStr(k), toStr(v))) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    }
+    removeItem(k) { native.storage(2, this._l, toStr(k)); }
+    clear() { native.storage(3, this._l); }
   }
-  const storage = () => new Proxy(new Storage(), {
+  const storage = (local) => new Proxy(new Storage(local), {
     get: (t, k) => (typeof k === 'string' && !(k in t) ? (t.getItem(k) ?? undefined) : (typeof t[k] === 'function' ? t[k].bind(t) : t[k])),
     set: (t, k, v) => { t.setItem(k, v); return true; },
     deleteProperty: (t, k) => { t.removeItem(k); return true; },
-    ownKeys: (t) => [...t._m.keys()],
-    getOwnPropertyDescriptor: (t, k) => (t._m.has(k) ? { value: t._m.get(k), enumerable: true, configurable: true, writable: true } : undefined),
+    has: (t, k) => (k in t) || (typeof k === 'string' && t.getItem(k) !== null),
+    ownKeys: (t) => native.storage(4, t._l),
+    getOwnPropertyDescriptor: (t, k) => {
+      const v = typeof k === 'string' ? t.getItem(k) : null;
+      return v !== null ? { value: v, enumerable: true, configurable: true, writable: true } : undefined;
+    },
   });
   W('Storage', Storage);
-  W('localStorage', storage());
-  W('sessionStorage', storage());
+  W('localStorage', native.domStorage ? storage(true) : null);
+  W('sessionStorage', native.domStorage ? storage(false) : null);
 
   // encoding
   class TextEncoder {
@@ -1679,7 +1750,7 @@
     abort() {}
   }
   class FormData {
-    constructor(form) { this._list = []; if (form && form.elements) for (const el of form.elements) if (el.name) this._list.push([el.name, el.value]); }
+    constructor(form) { this._list = form && form.elements ? formFields(form) : []; }
     append(k, v) { this._list.push([String(k), v instanceof Blob ? v : String(v)]); }
     set(k, v) { this.delete(k); this.append(k, v); }
     get(k) { const p = this._list.find(([n]) => n === k); return p ? p[1] : null; }
@@ -2705,7 +2776,11 @@
     click(el, x, y) {
       const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, view: G };
       dispatch(el, new MouseEvent('pointerdown', init));
-      dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }));
+      if (dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }))) {
+        let f = el;  // focus moves to what was clicked, as in browsers
+        while (f && !focusable(f)) f = f.parentElement;
+        focusTo(f || null);
+      }
       dispatch(el, new MouseEvent('pointerup', init));
       dispatch(el, new MouseEvent('mouseup', init));
       if (dispatch(el, new MouseEvent('click', init))) activate(el);
@@ -2722,6 +2797,39 @@
       if (oldUrl.replace(/#.*$/, '') === now.replace(/#.*$/, '') && oldUrl !== now) {
         dispatch(G, new HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: now }));
       }
+    },
+    // The host's remote focus (null: none), and typing into the focused control.
+    focus(el) { if (el === null || focusable(el)) focusTo(el); },
+    type(text) {
+      const el = editable();
+      if (!el) return;
+      const key = [...text].length === 1 ? text : 'Unidentified';
+      if (!keyEvent(el, 'keydown', key)) return;
+      if (key !== 'Unidentified') keyEvent(el, 'keypress', key);
+      const v = el.value;
+      const max = parseInt(el.getAttribute('maxlength'), 10);
+      const add = el.localName === 'textarea' ? text : text.replace(/[\r\n]/g, '');
+      if (!(max >= 0) || [...v].length + [...add].length <= max) edit(el, v + add, 'insertText', add);
+      keyEvent(el, 'keyup', key);
+    },
+    key(name) {
+      const el = editable();
+      const target = el || focusedEl || document.body || document;
+      const key = name === 'Clear' ? 'Unidentified' : name;
+      if (!keyEvent(target, 'keydown', key)) return;
+      if (el) {
+        const v = el.value;
+        if (name === 'Backspace' && v) edit(el, [...v].slice(0, -1).join(''), 'deleteContentBackward', null);
+        else if (name === 'Clear' && v) edit(el, '', 'deleteContent', null);
+        else if (name === 'Enter' && el.localName === 'textarea') edit(el, v + '\n', 'insertLineBreak', null);
+        else if (name === 'Enter') {
+          keyEvent(el, 'keypress', 'Enter');
+          if (el._edited) { el._edited = false; dispatch(el, new Event('change', { bubbles: true })); }
+          const form = el.form;
+          if (form) form.requestSubmit();  // implicit submission
+        }
+      }
+      keyEvent(target, 'keyup', key);
     },
     hostMessage(text) {
       const host = G.lwvHost;

@@ -33,10 +33,23 @@ or stop the page when a URL it wants appears.
   [webOS native app kit](https://github.com/Native-Webos/webos-native-app-kit)
   app, laid out wherever the app's view tree puts it. Each one runs its engine
   on its own thread; the kit's UI thread draws the latest display list scaled
-  into the view's box. It takes input the kit's way: when focused, arrows and
-  channel up/down scroll the page (an arrow the page cannot scroll any further
-  moves focus on), a pointer click is a click on the page, the wheel scrolls,
-  Back goes back, Play/Pause toggles the page's first media element.
+  into the view's box. It takes input the kit's way: when focused, the arrows
+  move a focus ring between the page's links, buttons and form controls (the
+  nearest one that way, on screen or just past it; else they scroll, and an
+  arrow the page cannot scroll any further moves the kit's focus on); OK
+  activates the focused element as a click, and on a text field opens the
+  keyboard (LG's on-screen one on the TV): typed text, Backspace and Enter
+  reach the page with their key and input events, Enter submits the field's
+  form. Channel up/down scroll by a screen, a pointer click is a click on the
+  page (and focuses what it hits), the wheel scrolls, Back goes back,
+  Play/Pause toggles the page's first media element. `focus()`, `blur()`,
+  `document.activeElement` and focus events work.
+  Cookies expire as their `Expires`/`Max-Age` say; persistent ones and each
+  origin's `localStorage` are kept between runs in `data_dir` (by default the
+  package's `.wnk-state/lwv`, the directory a jailed app may write; files
+  readable by the user only), `sessionStorage` for the run. The app may turn
+  cookies or DOM storage off, set and read cookies, and clear both
+  (`set_cookie`, `get_cookies`, `clear_cookies`, `clear_storage`).
   The app hears of the main document's loads (`on_load_started`,
   `on_load_finished`), URL changes without a load (redirects, `pushState`,
   `#fragments`, back within the page) and title changes, may cancel the
@@ -93,7 +106,9 @@ or stop the page when a URL it wants appears.
   changes). Not done: `timestampOffset`, append windows, `sequence` mode,
   AV1, HDR, EME.
 
-Not yet: text input and keyboard focus, `position: fixed` (scrolls with the
+Not yet: a caret that moves (typing and Backspace work at the end of the text),
+text selection, `:focus` styles (the ring is the WebView's), focus inside
+iframes, `<select>` lists, form POST, `position: fixed` (scrolls with the
 page), native media controls (`controls` draws an empty bar), italic and
 monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the

@@ -12,6 +12,7 @@ import http.server
 import os
 import re
 import shutil
+import tempfile
 import subprocess
 import sys
 import threading
@@ -92,6 +93,24 @@ CASES = [
       r"nav: popstate \{\"n\":1\} at \?step=1", r"url \S+/nav\.html\n", r"nav: popstate null at",
       r"nav2\.html\?blocked cancelled", r"nav2\.html allowed", r"nav: still here at /nav\.html",
       r"load started \S+/nav2\.html", r"load finished \S+/nav2\.html", r"title changed: Nav two"]),
+    # Remote focus in the page: the arrows move between links and the field, OK on the field opens the
+    # keyboard (typed text, Backspace, Enter submits), OK on a link follows it.
+    ("focus.html", "wait@1200,Down,Right,Down,Return,wait@300,text@helo,Backspace,text@lo,wait@300,Return,wait@300,Down,Return,wait@400",
+     [r"focus: in one active one", r"focus: in two active two", r"focus: in q active q",
+      r'focus: input insertText "helo"', r'focus: input deleteContentBackward "hel"', r'focus: input insertText "hello"',
+      r"focus: key Enter", r'focus: change "hello"', r"focus: submit q=hello via \n", r"focus: in three active three",
+      r"focus: hash #three"]),
+    # Cookies and storage kept between runs in one data directory (@tmp): set, then found and cleared
+    # by the app, then gone; session ones are not kept; the quota holds.
+    ("embed:storage.html?step=1|data=@tmp", "wait@1500,wait@10",
+     [r'storage: step 1 local null session null cookie ""',
+      r'storage: set local kept session session cookie "keep=1; sess=1" keys k,other length 2',
+      r"storage: big refused QuotaExceededError", r"storage: app said cookies: keep=1; sess=1"]),
+    ("embed:storage.html?step=2|data=@tmp", "wait@1500,wait@10",
+     [r'storage: step 2 local kept session null cookie "keep=1"', r"storage: app said cleared",
+      r'storage: after clear local null session null cookie ""']),
+    ("embed:storage.html?step=3|data=@tmp", "wait@1000,wait@10",
+     [r'storage: step 3 local null session null cookie ""']),
     ("partial.html", "wait@6400,wait@10",
      [r"partial class: a 300 b 150 c 33", r"partial data: 44", r"partial append: l2 9 l3 17", r"partial text: 4\d",
       r"partial style: 61 44", r"partial undo: a 100 b 100 c 10 l2 17",
@@ -112,6 +131,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d/" % server.server_address[1]
     failed = 0
+    data_dir = tempfile.mkdtemp(prefix="lwv-data-")  # @tmp in a case's launch parameters
     for i, (page, keys, expect) in enumerate(CASES):
         exe = viewer
         if page.startswith("embed:"):
@@ -124,7 +144,7 @@ def main():
         extra = {}
         if "|" in page:
             page, more = page.split("|", 1)
-            extra = dict(kv.split("=", 1) for kv in more.split(","))
+            extra = {k: v.replace("@tmp", data_dir) for k, v in (kv.split("=", 1) for kv in more.split(","))}
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=keys)
         if shots:
             env["WNK_SHOT"] = os.path.join(shots, "case%d.bmp" % i)
@@ -145,6 +165,7 @@ def main():
         if not ok:
             print("\n".join(l for l in log.splitlines() if "console" in l or "media" in l)[-3000:])
     server.shutdown()
+    shutil.rmtree(data_dir, ignore_errors=True)
     return 1 if failed else 0
 
 

@@ -10,7 +10,11 @@
 // answered with "pong: " + text (WebView::post_message).
 //
 // Launch parameters: {"url": "..."} as for lwv-view; "block": navigations the page asks for whose URL
-// contains this text are cancelled (WebViewConfig::on_navigation).
+// contains this text are cancelled (WebViewConfig::on_navigation); "data": where cookies and
+// localStorage are kept ("-": nowhere; default: the package's .wnk-state/lwv).
+//
+// The page may ask the app (lwvHost.postMessage) for "cookies" (the answer: "cookies: " + the Cookie
+// header of the page's URL) or to "clear" cookies and storage (the answer: "cleared").
 #include <string>
 
 #include "lwv/webview.hpp"
@@ -55,6 +59,7 @@ class Embed : public wnk::app::Delegate {
         status_->set_width(wnk::ui::Dim::fill());
 
         lwv::WebViewConfig config;
+        config.data_dir = param(ctx.launch().params_json, "data");
         config.url = home_;
         config.on_console = [this](const std::string &level, const std::string &text) {
             WNK_LOGI("console", "%s: %.2000s", level.c_str(), text.c_str());
@@ -71,7 +76,13 @@ class Embed : public wnk::app::Delegate {
         };
         config.on_message = [this](const std::string &text) {
             WNK_LOGI("embed", "message: %s", text.c_str());
-            web_->post_message("pong: " + text);
+            if (text == "cookies") {  // not logged here: cookies may be secrets
+                web_->get_cookies(web_->url(), [this](const std::string &c) { web_->post_message("cookies: " + c); });
+            } else if (text == "clear") {
+                web_->clear_cookies([this] { web_->clear_storage([this] { web_->post_message("cleared"); }); });
+            } else {
+                web_->post_message("pong: " + text);
+            }
         };
         if (!block.empty()) {
             config.on_navigation = [block](const std::string &url) {  // engine thread

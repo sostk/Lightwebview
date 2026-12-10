@@ -10,6 +10,12 @@
 #include <cstring>
 #include <random>
 #include <thread>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <cerrno>
+#include <cstdio>
 
 #include "impl.hpp"
 
@@ -102,6 +108,135 @@ RequestKind media_kind(const std::string &tag) {
     return RequestKind::Other;
 }
 
+// --- origins and kept data ---------------------------------------------------------------------------
+
+// scheme://host[:port] of an absolute URL; "null" for those with no origin (about:, data:, blob:).
+std::string url_origin(const std::string &u) {
+    const size_t s = u.find("://");
+    if (s == std::string::npos) return "null";
+    const size_t e = u.find_first_of("/?#", s + 3);
+    std::string o = u.substr(0, e);
+    for (char &c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return o;
+}
+
+// A frame's origin: about:blank and srcdoc documents have their parent's.
+std::string frame_origin(const Frame *f) {
+    while (f != nullptr && f->url.rfind("about:", 0) == 0 && f->parent != nullptr) f = f->parent;
+    return f != nullptr ? url_origin(f->url) : "null";
+}
+
+bool make_dir(const std::string &path) {
+    if (path.empty()) return false;
+    for (size_t i = 1; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == '/') {
+            const std::string p = path.substr(0, i);
+            if (mkdir(p.c_str(), 0700) != 0 && errno != EEXIST) return false;
+        }
+    }
+    return true;
+}
+
+// Written whole or not at all, readable by the user only.
+bool write_file(const std::string &path, const std::string &data) {
+    const std::string tmp = path + ".tmp";
+    FILE *fp = std::fopen(tmp.c_str(), "wb");
+    if (fp == nullptr) return false;
+    chmod(tmp.c_str(), 0600);
+    const bool ok = std::fwrite(data.data(), 1, data.size(), fp) == data.size();
+    if (std::fclose(fp) != 0 || !ok) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+bool read_file(const std::string &path, std::string *out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    *out = ss.str();
+    return true;
+}
+
+// A file name for an origin: letters, digits, '.' and '-' as they are, the rest %XX.
+std::string origin_file(const std::string &origin) {
+    std::string out;
+    for (unsigned char c : origin) {
+        if (std::isalnum(c) || c == '.' || c == '-') {
+            out += static_cast<char>(c);
+        } else {
+            char h[4];
+            std::snprintf(h, sizeof h, "%%%02X", c);
+            out += h;
+        }
+    }
+    return out;
+}
+
+constexpr size_t kStorageQuota = 5u << 20;  // bytes of keys and values per origin, as browsers
+
+}  // namespace
+
+Browser::Impl::StorageArea &Browser::Impl::storage_area(Frame *f, bool local) {
+    const std::string origin = frame_origin(f);
+    auto &areas = local ? local_storage : session_storage;
+    auto it = areas.find(origin);
+    if (it != areas.end()) return it->second;
+    StorageArea &a = areas[origin];
+    // Kept items: netstrings, key then value ("3:key,5:value,").
+    std::string data;
+    if (local && origin != "null" && !opt.data_dir.empty() && read_file(opt.data_dir + "/storage/" + origin_file(origin), &data)) {
+        size_t pos = 0;
+        auto next = [&](std::string *out) {
+            const size_t colon = data.find(':', pos);
+            if (colon == std::string::npos) return false;
+            char *end = nullptr;
+            const unsigned long long n = std::strtoull(data.c_str() + pos, &end, 10);
+            if (end != data.c_str() + colon || colon + 1 + n >= data.size() + 1 || colon + 1 + n >= data.size() ||
+                data[colon + 1 + n] != ',') {
+                return false;
+            }
+            *out = data.substr(colon + 1, n);
+            pos = colon + 2 + n;
+            return true;
+        };
+        std::string k, v;
+        while (pos < data.size() && next(&k) && next(&v)) {
+            a.bytes += k.size() + v.size();
+            a.items[std::move(k)] = std::move(v);
+        }
+    }
+    return a;
+}
+
+void Browser::Impl::flush() {
+    if (opt.data_dir.empty()) return;
+    const bool cookies = jar.changed();
+    bool storage = false;
+    for (auto &[origin, a] : local_storage) storage = storage || (a.dirty && origin != "null");
+    if (!cookies && !storage) return;
+    if (!make_dir(opt.data_dir + "/storage")) return;
+    if (cookies) write_file(opt.data_dir + "/cookies", jar.save());
+    for (auto &[origin, a] : local_storage) {
+        if (!a.dirty || origin == "null") continue;
+        a.dirty = false;
+        const std::string path = opt.data_dir + "/storage/" + origin_file(origin);
+        if (a.items.empty()) {
+            std::remove(path.c_str());
+            continue;
+        }
+        std::string out;
+        for (const auto &[k, v] : a.items) {
+            out += std::to_string(k.size()) + ':' + k + ',' + std::to_string(v.size()) + ':' + v + ',';
+        }
+        write_file(path, out);
+    }
+}
+
+namespace {
+
 // --- native functions for the prelude ---------------------------------------------------------------
 
 enum Native {
@@ -110,7 +245,7 @@ enum Native {
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
-    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_STORAGE
 };
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
@@ -491,13 +626,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             // Same origin only, as in browsers.
             const std::string url = f->resolve(arg(0));
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
-            auto origin = [](const std::string &u) {
-                const size_t s = u.find("://");
-                if (s == std::string::npos) return u.substr(0, u.find(':'));
-                const size_t e = u.find_first_of("/?#", s + 3);
-                return u.substr(0, e);
-            };
-            if (origin(url) != origin(f->url)) return JS_ThrowTypeError(ctx, "SecurityError: not the document's origin");
+            if (url_origin(url) != url_origin(f->url)) return JS_ThrowTypeError(ctx, "SecurityError: not the document's origin");
             const bool replace = argc > 1 && JS_ToBool(ctx, argv[1]);
             if (!replace && f == b->main && b->interactive) b->history.push_back({f->url, f->generation});
             if (f->base_url == f->url) f->base_url = url;
@@ -509,6 +638,72 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             // history.back(): as the host's back(), after the script returns.
             if (f == b->main && b->interactive) b->post(f, [b] { b->go_back(); });
             return JS_UNDEFINED;
+        case N_SET_VALUE: {
+            // A form control's value changed (typed or set): the renderer draws it.
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            if (n == nullptr) return JS_UNDEFINED;
+            f->values[n] = arg(1);
+            b->node_changed(f, n);
+            return JS_UNDEFINED;
+        }
+        case N_SET_FOCUS: {
+            // The focused element (null: none); both are drawn again (caret, focus ring).
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            if (n == f->focused) return JS_UNDEFINED;
+            if (f->focused != nullptr) b->node_changed(f, f->focused);
+            f->focused = n;
+            if (n != nullptr) b->node_changed(f, n);
+            return JS_UNDEFINED;
+        }
+        case N_STORAGE: {
+            // storage(op, local, key, value): 0 get (null if none), 1 set (false: over the quota),
+            // 2 remove, 3 clear, 4 keys.
+            int32_t op = 0;
+            if (argc > 0) JS_ToInt32(ctx, &op, argv[0]);
+            const bool local = argc > 1 && JS_ToBool(ctx, argv[1]);
+            Browser::Impl::StorageArea &a = b->storage_area(f, local);
+            const std::string key = arg(2);
+            switch (op) {
+                case 0: {
+                    auto it = a.items.find(key);
+                    return it == a.items.end() ? JS_NULL : JS_NewStringLen(ctx, it->second.data(), it->second.size());
+                }
+                case 1: {
+                    const std::string v = arg(3);
+                    auto it = a.items.find(key);
+                    const size_t old = it == a.items.end() ? 0 : key.size() + it->second.size();
+                    if (a.bytes - old + key.size() + v.size() > kStorageQuota) return JS_FALSE;
+                    if (it != a.items.end() && it->second == v) return JS_TRUE;
+                    a.bytes = a.bytes - old + key.size() + v.size();
+                    a.items[key] = v;
+                    a.dirty = true;
+                    return JS_TRUE;
+                }
+                case 2: {
+                    auto it = a.items.find(key);
+                    if (it != a.items.end()) {
+                        a.bytes -= key.size() + it->second.size();
+                        a.items.erase(it);
+                        a.dirty = true;
+                    }
+                    return JS_UNDEFINED;
+                }
+                case 3:
+                    if (!a.items.empty()) a.dirty = true;
+                    a.items.clear();
+                    a.bytes = 0;
+                    return JS_UNDEFINED;
+                default: {
+                    JSValue arr = JS_NewArray(ctx);
+                    uint32_t i = 0;
+                    for (const auto &[k, v] : a.items) {
+                        (void)v;
+                        JS_SetPropertyUint32(ctx, arr, i++, JS_NewStringLen(ctx, k.data(), k.size()));
+                    }
+                    return arr;
+                }
+            }
+        }
         case N_HOST_MESSAGE:
             if (f == b->main && b->opt.on_host_message) b->opt.on_host_message(arg(0));
             return JS_UNDEFINED;
@@ -635,6 +830,9 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("historyPush", 2, native, N_HISTORY_PUSH),
     JS_CFUNC_MAGIC_DEF("historyBack", 0, native, N_HISTORY_BACK),
     JS_CFUNC_MAGIC_DEF("hostMessage", 1, native, N_HOST_MESSAGE),
+    JS_CFUNC_MAGIC_DEF("setValue", 2, native, N_SET_VALUE),
+    JS_CFUNC_MAGIC_DEF("setFocus", 1, native, N_SET_FOCUS),
+    JS_CFUNC_MAGIC_DEF("storage", 4, native, N_STORAGE),
     JS_CFUNC_MAGIC_DEF("frameWindow", 1, native, N_FRAME_WINDOW),
     JS_CFUNC_MAGIC_DEF("parentWindow", 0, native, N_PARENT),
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
@@ -734,6 +932,11 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     rt = JS_NewRuntime();
     JS_SetMemoryLimit(rt, opt.memory_limit);
     JS_SetMaxStackSize(rt, 1024 * 1024);
+    jar.set_accept(opt.accept_cookies);
+    if (!opt.data_dir.empty()) {
+        std::string kept;
+        if (read_file(opt.data_dir + "/cookies", &kept)) jar.load(kept);
+    }
     JS_SetInterruptHandler(rt, interrupt, this);
     JS_SetModuleLoaderFunc(rt, module_normalize, module_load, this);
     // A rejected promise nobody handles is the usual way a modern page fails: report it as an error.
@@ -758,6 +961,7 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
 }
 
 Browser::Impl::~Impl() {
+    flush();
     quitting = true;
     jobs_cv.notify_all();
     for (auto &w : workers) w.join();
@@ -836,6 +1040,8 @@ void Browser::Impl::teardown(Frame *f) {
         mse.erase(id);
     }
     f->media_ids.clear();
+    f->values.clear();
+    f->focused = nullptr;
     ++dom_version;
     forget_shadow_roots(f);
     for (auto &[el, child] : f->children) {
@@ -999,6 +1205,7 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyStr(f->ctx, nat, "mediaHost", JS_NewBool(f->ctx, opt.media != nullptr));
     JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
     JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, opt.viewport_height));
+    JS_SetPropertyStr(f->ctx, nat, "domStorage", JS_NewBool(f->ctx, opt.dom_storage));
     install_dom(this, f, nat);
     JSValue fn = JS_Eval(f->ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(fn)) {
@@ -1729,6 +1936,28 @@ std::string Browser::title() const {
     }
     if (!out.empty() && out.back() == ' ') out.pop_back();
     return out;
+}
+
+void Browser::set_cookie(const std::string &url, const std::string &set_cookie) { impl_->jar.set_from_header(url, set_cookie); }
+std::string Browser::cookies(const std::string &url) const { return impl_->jar.header_for(url); }
+void Browser::clear_cookies(bool session_only) { impl_->jar.clear(session_only); }
+void Browser::set_accept_cookies(bool accept) { impl_->jar.set_accept(accept); }
+void Browser::flush() { impl_->flush(); }
+
+void Browser::clear_storage() {
+    Impl &b = *impl_;
+    b.session_storage.clear();
+    b.local_storage.clear();
+    if (b.opt.data_dir.empty()) return;
+    // Every kept origin's file.
+    const std::string dir = b.opt.data_dir + "/storage";
+    if (DIR *d = opendir(dir.c_str())) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            std::remove((dir + "/" + e->d_name).c_str());
+        }
+        closedir(d);
+    }
 }
 
 void Browser::post_message(const std::string &text) {

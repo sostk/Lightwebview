@@ -83,6 +83,20 @@ struct DisplayList {
     uint64_t version = 0;
 };
 
+// What the remote can focus in the main document (links, buttons, form controls, tabindex), in document
+// order and document coordinates, and the focused one (0: none). id names the element to Page::focus().
+struct FocusList {
+    struct Item {
+        Box box;
+        uintptr_t id = 0;
+        bool text = false;  // typed into (text inputs, textareas)
+    };
+    std::vector<Item> items;
+    uintptr_t focused = 0;
+    // Bumped when the page moved the focus itself (a click, focus(), a new document), not Page::focus().
+    uint64_t page_moves = 0;
+};
+
 class Page {
  public:
     Page(Browser &browser, Fonts &fonts, ImageDecoder &images);
@@ -124,6 +138,21 @@ class Page {
     void click(float x, float y);
     // Engine thread: the element under a point, for a hover cursor: "link", "text" or "".
     std::string hit_kind(float x, float y);
+
+    // Engine thread: makes the FocusList again if the page changed, at most every interval_ms (finding
+    // every focusable's box takes a while on large pages). Any thread: the last one made.
+    bool update_focus_list(int interval_ms = 150);  // true when a new list was made
+    std::shared_ptr<const FocusList> focus_list() const;
+
+    // Engine thread: remote focus. Focuses a FocusList item by id (0: none; focus, blur events);
+    // activates the focused element as a click at its centre would (true when it is typed into);
+    // types text into the focused text control or presses an editing key there ("Backspace", "Delete",
+    // "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Clear"), with the key and input events.
+    void focus(uintptr_t id);
+    bool activate();
+    bool focused_is_text();
+    void type_text(const std::string &utf8);
+    void edit_key(const std::string &key);
 
     struct Impl;
 

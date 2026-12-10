@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <ctime>
 
 namespace lwv {
@@ -154,6 +155,8 @@ void CookieJar::set(const std::string &url, const std::string &value, bool from_
     if (u.host.empty()) return;
     Cookie c;
     bool expired = false;
+    const int64_t now = static_cast<int64_t>(time(nullptr));
+    bool max_age = false;
     size_t pos = 0;
     bool first = true;
     while (pos <= value.size()) {
@@ -183,11 +186,23 @@ void CookieJar::set(const std::string &url, const std::string &value, bool from_
             if (from_script) return;
             c.http_only = true;
         } else if (key == "max-age") {
-            if (!v.empty() && (v[0] == '-' || v == "0")) expired = true;
-        } else if (key == "expires") {
+            // Wins over Expires.
+            char *end = nullptr;
+            const long long age = std::strtoll(v.c_str(), &end, 10);
+            if (!v.empty() && end != nullptr && *end == '\0') {
+                max_age = true;
+                if (age <= 0) expired = true;
+                else c.expires = now + std::min<long long>(age, 400LL * 86400);
+            }
+        } else if (key == "expires" && !max_age) {
             struct tm tm {};
-            if (strptime(v.c_str(), "%a, %d %b %Y %H:%M:%S", &tm) != nullptr && timegm(&tm) < time(nullptr)) {
-                expired = true;
+            const char *e = strptime(v.c_str(), "%a, %d %b %Y %H:%M:%S", &tm);
+            if (e == nullptr) e = strptime(v.c_str(), "%a, %d-%b-%Y %H:%M:%S", &tm);
+            if (e == nullptr) e = strptime(v.c_str(), "%a, %d-%b-%y %H:%M:%S", &tm);
+            if (e != nullptr) {
+                const int64_t t = static_cast<int64_t>(timegm(&tm));
+                if (t <= now) expired = true;
+                else c.expires = std::min<int64_t>(t, now + 400LL * 86400);  // at most 400 days, as browsers
             }
         }
     }
@@ -197,19 +212,102 @@ void CookieJar::set(const std::string &url, const std::string &value, bool from_
         c.path = slash == 0 || slash == std::string::npos ? "/" : u.path.substr(0, slash);
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!accept_) return;
+    const size_t before = cookies_.size();
+    bool persistent = c.expires != 0;
     cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
                                   [&](const Cookie &o) {
-                                      return o.name == c.name && o.domain == c.domain && o.path == c.path;
+                                      const bool same = o.name == c.name && o.domain == c.domain && o.path == c.path;
+                                      if (same && o.expires != 0) persistent = true;
+                                      return same;
                                   }),
                    cookies_.end());
     if (!expired) cookies_.push_back(std::move(c));
+    if (persistent && (!expired || cookies_.size() != before)) changed_ = true;
+}
+
+void CookieJar::set_accept(bool accept) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    accept_ = accept;
+}
+
+void CookieJar::clear(bool session_only) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const size_t before = cookies_.size();
+    cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
+                                  [&](const Cookie &c) { return !session_only || c.expires == 0; }),
+                   cookies_.end());
+    if (!session_only && before != 0) changed_ = true;
+}
+
+bool CookieJar::changed() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return changed_;
+}
+
+// One line per persistent cookie: domain, host_only, path, secure, http_only, expires, name, value.
+std::string CookieJar::save() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    changed_ = false;
+    const int64_t now = static_cast<int64_t>(time(nullptr));
+    std::string out;
+    for (const auto &c : cookies_) {
+        if (c.expires <= now) continue;  // session or expired
+        bool clean = true;
+        for (const std::string *s : {&c.domain, &c.path, &c.name, &c.value}) {
+            clean = clean && s->find_first_of("\t\r\n") == std::string::npos;
+        }
+        if (!clean) continue;
+        out += c.domain + '\t' + (c.host_only ? "1" : "0") + '\t' + c.path + '\t' + (c.secure ? "1" : "0") + '\t' +
+               (c.http_only ? "1" : "0") + '\t' + std::to_string(c.expires) + '\t' + c.name + '\t' + c.value + '\n';
+    }
+    return out;
+}
+
+void CookieJar::load(const std::string &text) {
+    const int64_t now = static_cast<int64_t>(time(nullptr));
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = text.substr(pos, nl - pos);
+        pos = nl + 1;
+        std::vector<std::string> f;
+        size_t s = 0;
+        for (int i = 0; i < 7; ++i) {
+            const size_t t = line.find('\t', s);
+            if (t == std::string::npos) break;
+            f.push_back(line.substr(s, t - s));
+            s = t + 1;
+        }
+        if (f.size() != 7) continue;
+        f.push_back(line.substr(s));
+        Cookie c;
+        c.domain = f[0];
+        c.host_only = f[1] == "1";
+        c.path = f[2];
+        c.secure = f[3] == "1";
+        c.http_only = f[4] == "1";
+        c.expires = std::strtoll(f[5].c_str(), nullptr, 10);
+        c.name = f[6];
+        c.value = f[7];
+        if (c.domain.empty() || c.name.empty() || c.path.empty() || c.path[0] != '/' || c.expires <= now) continue;
+        cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
+                                      [&](const Cookie &o) { return o.name == c.name && o.domain == c.domain && o.path == c.path; }),
+                       cookies_.end());
+        cookies_.push_back(std::move(c));
+    }
 }
 
 std::string CookieJar::header_for(const std::string &url, bool for_script) const {
     const UrlParts u = split_url(url);
     std::string out;
+    const int64_t now = static_cast<int64_t>(time(nullptr));
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!accept_) return out;
     for (const auto &c : cookies_) {
+        if (c.expires != 0 && c.expires <= now) continue;
         if (!domain_match(u.host, c.domain, c.host_only) || !path_match(u.path, c.path)) continue;
         if (c.secure && u.scheme != "https") continue;
         if (for_script && c.http_only) continue;

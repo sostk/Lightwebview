@@ -19,12 +19,15 @@
 #include <unordered_map>
 #include <vector>
 
+#include <sys/stat.h>
+
 #include "lightwebview_render.hpp"
 #include "media_host.hpp"
 #include "wnk/app/app.hpp"
 #include "wnk/image/image.hpp"
 #include "wnk/log.hpp"
 #include "wnk/render/font.hpp"
+#include "wnk/storage/kv.hpp"
 #include "wnk/ui/ui.hpp"
 
 namespace lwv {
@@ -229,7 +232,14 @@ class Engine {
                 eval_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::atoi(v.substr(0, colon).c_str()));
             }
         }
+        auto flushed = std::chrono::steady_clock::now();
         while (!quit_) {
+            // Cookies and localStorage that changed reach the disk every few seconds (the system may
+            // end a TV app without warning).
+            if (std::chrono::steady_clock::now() - flushed >= std::chrono::seconds(5)) {
+                flushed = std::chrono::steady_clock::now();
+                browser_->flush();
+            }
             if (std::chrono::steady_clock::now() >= eval_at) {
                 eval_at = std::chrono::steady_clock::time_point::max();
                 WNK_LOGI(kCat, "eval: %.4000s", browser_->evaluate(eval_script).c_str());
@@ -248,6 +258,7 @@ class Engine {
                         if (on_title) on_title(title_);
                     }
                 }
+                if (page_->update_focus_list()) ctx_.dispatcher().post([] {});  // the focus ring may move
                 const auto spent = std::chrono::steady_clock::now() - now;
                 update_ms += std::chrono::duration<double, std::milli>(spent).count();
                 // Pages that change their DOM all the time (players' time displays, animations) would
@@ -346,6 +357,24 @@ struct WebView::Impl {
     }
 
     // CSS pixels of the page per logical unit of the canvas.
+    // Remote focus within the page: the focused FocusList item (0: none). The page may move it too (a
+    // click, focus()): then the list's focused element wins.
+    uintptr_t focus_id = 0;
+    uint64_t page_moves = 0;
+    bool editing = false;  // the kit's text input is ours
+    void sync_focus(const render::FocusList &dl) {
+        if (dl.page_moves != page_moves) {
+            page_moves = dl.page_moves;
+            focus_id = dl.focused;
+        }
+    }
+    const render::FocusList::Item *focused_in(const render::FocusList &dl) const {
+        for (const auto &f : dl.items) {
+            if (f.id == focus_id && focus_id != 0) return &f;
+        }
+        return nullptr;
+    }
+
     float zoom(const wnk::Rect &frame) const {
         const int vw = engine && engine->started() ? engine->options().viewport_width : 1280;
         return vw > 0 && frame.w > 0 ? frame.w / static_cast<float>(vw) : 1.0f;
@@ -393,6 +422,54 @@ void WebView::load(const std::string &url) {
         WNK_LOGI(kCat, "open %s", url.c_str());
         e->browser().open(url);
     });
+}
+
+void WebView::set_cookie(const std::string &url, const std::string &set_cookie, std::function<void()> done) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    e->post([e, impl, url, set_cookie, done] {
+        e->browser().set_cookie(url, set_cookie);
+        if (done) impl->to_ui(done);
+    });
+}
+
+void WebView::get_cookies(const std::string &url, std::function<void(const std::string &)> done) {
+    if (impl_->stopped || !done) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    e->post([e, impl, url, done] {
+        std::string c = e->browser().cookies(url);
+        impl->to_ui([done, c] { done(c); });
+    });
+}
+
+void WebView::clear_cookies(std::function<void()> done) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    e->post([e, impl, done] {
+        e->browser().clear_cookies();
+        e->browser().flush();
+        if (done) impl->to_ui(done);
+    });
+}
+
+void WebView::clear_storage(std::function<void()> done) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    e->post([e, impl, done] {
+        e->browser().clear_storage();
+        if (done) impl->to_ui(done);
+    });
+}
+
+void WebView::set_accept_cookies(bool accept) {
+    config_.accept_cookies = accept;
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    e->post([e, accept] { e->browser().set_accept_cookies(accept); });
 }
 
 void WebView::reload() {
@@ -444,6 +521,18 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
     opt.block_regex = config_.block_regex;
     opt.on_request = config_.on_request;
     opt.on_navigation = config_.on_navigation;
+    opt.accept_cookies = config_.accept_cookies;
+    opt.dom_storage = config_.dom_storage;
+    if (config_.data_dir == "-") {
+        opt.data_dir.clear();
+    } else if (!config_.data_dir.empty()) {
+        opt.data_dir = config_.data_dir;
+    } else {
+        // The package's writable directory (tools/mkipk.py makes it), if this is a package.
+        const std::string app = wnk::storage::installed_app_dir();
+        struct stat st {};
+        if (!app.empty() && stat((app + "/.wnk-state").c_str(), &st) == 0 && S_ISDIR(st.st_mode)) opt.data_dir = app + "/.wnk-state/lwv";
+    }
     // Page events reach the app on the UI thread; url() and title() follow them.
     {
         Impl *impl = impl_.get();
@@ -571,6 +660,16 @@ void WebView::draw(wnk::ui::Ui &ui) {
         }
         if (op.clipped) r.pop_clip();
     }
+    // The remote's focus ring, while this view has the kit's focus and the remote (not a pointer) is used.
+    if (ui.focused() == this && !ui.pointer_active()) {
+        auto fl = page->focus_list();
+        impl_->sync_focus(*fl);
+        if (const auto *f = impl_->focused_in(*fl)) {
+            const wnk::Rect b = to_screen(f->box);
+            const float pad = 3;
+            r.stroke_rect(wnk::Rect{b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad}, ui.theme().accent, 3, 4);
+        }
+    }
     // Textures of images no longer in any display list.
     for (auto it = impl_->textures.begin(); it != impl_->textures.end();) {
         if (it->second.image.expired()) {
@@ -612,21 +711,48 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
         page->scroll_by(dx, dy);
         return page->scroll_x() != x || page->scroll_y() != y;
     };
+    if (impl_->editing && e.phase == P::Press && e.action != A::Confirm) {
+        ui.end_text_input(this);  // the remote moved on: the keyboard closes
+        impl_->editing = false;
+    }
     switch (e.action) {
-        case A::Up: return scroll(0, -step * 0.15f);
-        case A::Down: return scroll(0, step * 0.15f);
-        case A::Left: return scroll(-step * 0.15f, 0);
-        case A::Right: return scroll(step * 0.15f, 0);
+        case A::Up: return e.phase == P::Release || move_focus(0, -1, step * 0.15f) || scroll(0, -step * 0.15f);
+        case A::Down: return e.phase == P::Release || move_focus(0, 1, step * 0.15f) || scroll(0, step * 0.15f);
+        case A::Left: return e.phase == P::Release || move_focus(-1, 0, step * 0.15f) || scroll(-step * 0.15f, 0);
+        case A::Right: return e.phase == P::Release || move_focus(1, 0, step * 0.15f) || scroll(step * 0.15f, 0);
         case A::ChannelUp: scroll(0, -step * 0.9f); return true;
         case A::ChannelDown: scroll(0, step * 0.9f); return true;
         case A::Confirm: {
-            // A click (the kit turns a pointer click into OK on the view under it) at the pointer.
-            if (e.phase != P::Press || !ui.pointer_active()) return true;
-            const wnk::Rect frame = screen_rect();
-            const wnk::Point p = ui.pointer_position();
-            const float zoom = impl_->zoom(frame);
-            const float x = (p.x - frame.x) / zoom, y = (p.y - frame.y) / zoom;
-            impl_->engine->post([page, x, y] { page->click(x, y); });
+            if (e.phase != P::Press) return true;
+            Impl *impl = impl_.get();
+            WebView *self = this;
+            // A text control focused by it opens the keyboard.
+            auto then = [impl, self, page] {
+                if (!page->focused_is_text()) return;
+                impl->to_ui([impl, self] {
+                    impl->ctx.ui().begin_text_input(self);
+                    impl->editing = true;
+                });
+            };
+            if (ui.pointer_active()) {
+                // A click (the kit turns a pointer click into OK on the view under it) at the pointer.
+                const wnk::Rect frame = screen_rect();
+                const wnk::Point p = ui.pointer_position();
+                const float zoom = impl_->zoom(frame);
+                const float x = (p.x - frame.x) / zoom, y = (p.y - frame.y) / zoom;
+                impl_->engine->post([page, x, y, then] {
+                    page->click(x, y);
+                    then();
+                });
+            } else if (impl_->focus_id != 0) {
+                // The focused element, as a click at its centre would (text controls: the keyboard).
+                const uintptr_t id = impl_->focus_id;
+                impl_->engine->post([page, id, then] {
+                    page->focus(id);
+                    page->activate();
+                    then();
+                });
+            }
             return true;
         }
         case A::PlayPause:
@@ -646,6 +772,114 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
             return true;
         default: return View::on_action(ui, e);
     }
+}
+
+// The arrow keys move the remote focus to the nearest focusable element that way, if it is on screen or
+// within `reach` of it; false (scroll instead) when there is none.
+bool WebView::move_focus(int dx, int dy, float reach) {
+    render::Page *page = impl_->engine->page();
+    if (page == nullptr) return false;
+    auto dl = page->focus_list();
+    if (dl->items.empty()) return false;
+    impl_->sync_focus(*dl);
+    const float vw = static_cast<float>(impl_->engine->options().viewport_width);
+    const float vh = static_cast<float>(impl_->engine->options().viewport_height);
+    const float sx = page->scroll_x(), sy = page->scroll_y();
+    // From the focused element if it is on screen, else from the screen's edge behind the move.
+    render::Box cur{sx, sy, vw, vh};
+    const auto *f = impl_->focused_in(*dl);
+    const bool on_screen = f != nullptr && f->box.y + f->box.h > sy && f->box.y < sy + vh && f->box.x + f->box.w > sx && f->box.x < sx + vw;
+    if (on_screen) {
+        cur = f->box;
+    } else if (dy > 0) {
+        cur = {sx, sy - 1, vw, 0};
+    } else if (dy < 0) {
+        cur = {sx, sy + vh + 1, vw, 0};
+    } else if (dx > 0) {
+        cur = {sx - 1, sy, 0, vh};
+    } else {
+        cur = {sx + vw + 1, sy, 0, vh};
+    }
+    const float ccx = cur.x + cur.w / 2, ccy = cur.y + cur.h / 2;
+    const render::FocusList::Item *best = nullptr;
+    float best_d = 0;
+    for (const auto &c : dl->items) {
+        if (on_screen && c.id == f->id) continue;
+        const float cx = c.box.x + c.box.w / 2, cy = c.box.y + c.box.h / 2;
+        float primary, ortho;
+        if (dy != 0) {
+            // Below (above): starts past the current one's top (bottom) and its centre is further.
+            if (dy > 0 ? (c.box.y < cur.y + 1 || cy <= ccy) : (c.box.y + c.box.h > cur.y + cur.h - 1 || cy >= ccy)) continue;
+            primary = dy > 0 ? c.box.y - (cur.y + cur.h) : cur.y - (c.box.y + c.box.h);
+            ortho = std::max({0.0f, c.box.x - (cur.x + cur.w), cur.x - (c.box.x + c.box.w)});
+        } else {
+            if (dx > 0 ? (c.box.x < cur.x + 1 || cx <= ccx) : (c.box.x + c.box.w > cur.x + cur.w - 1 || cx >= ccx)) continue;
+            primary = dx > 0 ? c.box.x - (cur.x + cur.w) : cur.x - (c.box.x + c.box.w);
+            ortho = std::max({0.0f, c.box.y - (cur.y + cur.h), cur.y - (c.box.y + c.box.h)});
+        }
+        const float d = std::max(0.0f, primary) + 2 * ortho;
+        if (best == nullptr || d < best_d) {
+            best = &c;
+            best_d = d;
+        }
+    }
+    if (best == nullptr) return false;
+    // Too far: scroll towards it first.
+    const render::Box &b = best->box;
+    if (b.y > sy + vh + reach || b.y + b.h < sy - reach || b.x > sx + vw + reach || b.x + b.w < sx - reach) return false;
+    impl_->focus_id = best->id;
+    const uintptr_t id = best->id;
+    impl_->engine->post([page, id] { page->focus(id); });
+    // Into view, with a margin.
+    const float m = 40;
+    float nx = sx, ny = sy;
+    if (b.y < sy + m) ny = b.y - m;
+    else if (b.y + b.h > sy + vh - m) ny = std::min(b.y - m, b.y + b.h - vh + m);
+    if (b.x < sx) nx = b.x - m;
+    else if (b.x + b.w > sx + vw) nx = std::min(b.x - m, b.x + b.w - vw + m);
+    if (nx != sx || ny != sy) page->scroll_to(nx, ny);
+    impl_->ctx.dispatcher().post([] {});  // draw the ring there
+    return true;
+}
+
+bool WebView::on_text(wnk::ui::Ui &, const std::string &utf8) {
+    if (impl_->stopped || impl_->engine->page() == nullptr) return false;
+    render::Page *page = impl_->engine->page();
+    impl_->engine->post([page, utf8] { page->type_text(utf8); });
+    return true;
+}
+
+bool WebView::on_edit_key(wnk::ui::Ui &ui, wnk::input::EditKey key) {
+    if (impl_->stopped || impl_->engine->page() == nullptr) return false;
+    using K = wnk::input::EditKey;
+    const char *name = nullptr;
+    switch (key) {
+        case K::Backspace: name = "Backspace"; break;
+        case K::Delete: name = "Delete"; break;
+        case K::Left: name = "ArrowLeft"; break;
+        case K::Right: name = "ArrowRight"; break;
+        case K::Home: name = "Home"; break;
+        case K::End: name = "End"; break;
+        case K::Enter: name = "Enter"; break;
+        case K::Clear: name = "Clear"; break;
+    }
+    render::Page *page = impl_->engine->page();
+    const std::string k = name;
+    impl_->engine->post([page, k] { page->edit_key(k); });
+    if (key == K::Enter) {  // done: a search submits, the keyboard closes
+        ui.end_text_input(this);
+        impl_->editing = false;
+    }
+    return true;
+}
+
+void WebView::on_focus_changed(wnk::ui::Ui &ui, bool focused) {
+    View::on_focus_changed(ui, focused);
+    if (!focused && impl_->editing) {
+        ui.end_text_input(this);
+        impl_->editing = false;
+    }
+    impl_->ctx.dispatcher().post([] {});  // the ring shows or goes
 }
 
 bool WebView::on_wheel(wnk::ui::Ui &, float notches) {

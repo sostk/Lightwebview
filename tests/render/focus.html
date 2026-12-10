@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Focus</title>
+<style>body { font: 24px sans-serif; margin: 40px; } a, button, input { margin: 10px; } input { font-size: 24px; width: 300px; }</style>
+</head>
+<body>
+<p><a id="one" href="#one">One</a> <a id="two" href="#two">Two</a></p>
+<form id="f" action="focus.html"><input id="q" name="q" placeholder="Search"> <button id="go">Go</button></form>
+<p><a id="three" href="#three">Three</a></p>
+<script>
+// The remote moves between these (run_viewer.py presses the keys); each event is logged.
+const q = document.getElementById("q"), f = document.getElementById("f");
+const log = (t) => console.log('focus: ' + t);
+document.addEventListener('focusin', (e) => log('in ' + e.target.id + ' active ' + document.activeElement.id));
+document.addEventListener('keydown', (e) => { if (e.key.length > 1) log('key ' + e.key); });
+q.addEventListener('input', (e) => log('input ' + e.inputType + ' "' + q.value + '"'));
+q.addEventListener('change', () => log('change "' + q.value + '"'));
+f.addEventListener("submit", (e) => { e.preventDefault(); log("submit " + new URLSearchParams(new FormData(f)).toString() + " via " + location.search); });
+addEventListener('hashchange', () => log('hash ' + location.hash));
+</script>
+</body>
+</html>

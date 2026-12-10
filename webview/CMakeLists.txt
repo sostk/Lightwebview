@@ -3,7 +3,7 @@
 # It links the kit, so it (not the engine libraries) is GPL-3.0-or-later.
 add_library(lwv_webview STATIC src/webview.cpp src/media_host.cpp src/mse_source.cpp)
 target_include_directories(lwv_webview PUBLIC include PRIVATE src .)
-target_link_libraries(lwv_webview PUBLIC lightwebview_render wnk_app PRIVATE wnk_media_ffmpeg)
+target_link_libraries(lwv_webview PUBLIC lightwebview_render wnk_app PRIVATE wnk_media_ffmpeg wnk_storage)
 target_compile_features(lwv_webview PUBLIC cxx_std_20)
 
 if (WNK_WEBOS)

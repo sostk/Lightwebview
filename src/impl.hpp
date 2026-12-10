@@ -84,6 +84,10 @@ struct Frame {
     // and the CSS text of adoptedStyleSheets per document or shadow root (":host" already rewritten).
     std::unordered_map<lxb_dom_node_t *, lxb_dom_node_t *> shadow_roots;
     std::unordered_map<lxb_dom_node_t *, std::string> adopted_css;
+    // Form controls: the current value of those whose value was set (typed, or .value =), as the
+    // renderer draws it; the focused element (document.activeElement), if any.
+    std::unordered_map<lxb_dom_node_t *, std::string> values;
+    lxb_dom_node_t *focused = nullptr;
 
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };
@@ -119,6 +123,15 @@ struct Browser::Impl {
     };
     std::vector<HistoryEntry> history;
     void url_changed(Frame *frame);  // on_url_changed for the main document
+    // localStorage (kept in opt.data_dir) and sessionStorage, by origin.
+    struct StorageArea {
+        std::map<std::string, std::string> items;
+        size_t bytes = 0;
+        bool dirty = false;
+    };
+    std::map<std::string, StorageArea> local_storage, session_storage;
+    StorageArea &storage_area(Frame *frame, bool local);
+    void flush();
     bool go_back();
     uint64_t dom_version = 0;   // any frame's DOM changed, or a frame came or went
 
