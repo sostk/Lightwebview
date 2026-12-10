@@ -171,6 +171,73 @@ void MseParser::parse_moov(const std::string &box) {
     tracks_ = std::move(found);
 }
 
+namespace {
+void put32(std::string &s, size_t at, uint32_t v) {
+    for (int i = 0; i < 4; i++) s[at + i] = static_cast<char>(v >> (24 - 8 * i));
+}
+std::string be32(uint32_t v) { std::string s(4, '\0'); put32(s, 0, v); return s; }
+}  // namespace
+
+// Each traf's tfdt moved by offset_ (in its track's timescale; not below 0). A version 0 tfdt that the new
+// time does not fit becomes version 1, 4 bytes longer: the traf and moof grow with it, and the trun data
+// offsets (from the moof's start to its samples in the mdat after it) by the moof's growth. Fragments
+// with 64-bit box sizes, absolute base data offsets or no tfdt are left as they are.
+std::string MseParser::shift_moof(const std::string &box) const {
+    if (offset_ == 0 || box.size() < 8 || u32(bytes(box)) != box.size()) return box;
+    std::string out = box.substr(0, 8);
+    std::vector<size_t> data_offsets;  // where in out the trun data offsets are
+    for (size_t at = 8; at + 8 <= box.size();) {
+        const uint32_t size = u32(bytes(box) + at);
+        if (size < 8 || at + size > box.size()) return box;
+        const std::string type = box.substr(at + 4, 4);
+        if (type != "traf") {
+            out += box.substr(at, size);
+            at += size;
+            continue;
+        }
+        const size_t traf_at = out.size();
+        out += box.substr(at, 8);
+        const Mp4Track *track = tracks_.empty() ? nullptr : &tracks_[0];
+        for (size_t c = at + 8; c + 8 <= at + size;) {
+            const unsigned char *p = bytes(box) + c;
+            const uint32_t n = u32(p);
+            if (n < 8 || c + n > at + size) return box;
+            const std::string ty = box.substr(c + 4, 4);
+            if (ty == "tfhd" && n >= 16) {
+                if (u32(p + 8) & 0x1) return box;  // base-data-offset-present
+                for (const Mp4Track &tr : tracks_)
+                    if (tr.id == u32(p + 12)) track = &tr;
+                out += box.substr(c, n);
+            } else if (ty == "tfdt" && n >= 16 && track != nullptr) {
+                const bool v1 = p[8] == 1 && n >= 20;
+                const int64_t base = static_cast<int64_t>(v1 ? u64(p + 12) : u32(p + 12));
+                const int64_t moved = std::max<int64_t>(0, base + std::llround(offset_ * track->timescale));
+                const uint64_t t = static_cast<uint64_t>(moved);
+                if (v1 || t > 0xFFFFFFFFu) {
+                    out += be32(20) + "tfdt" + be32(0x01000000) + be32(static_cast<uint32_t>(t >> 32)) + be32(static_cast<uint32_t>(t));
+                } else {
+                    std::string b = box.substr(c, n);
+                    put32(b, 12, static_cast<uint32_t>(t));
+                    out += b;
+                }
+            } else if (ty == "trun" && n >= 16) {
+                if (u32(p + 8) & 0x1) data_offsets.push_back(out.size() + 16);
+                out += box.substr(c, n);
+            } else {
+                out += box.substr(c, n);
+            }
+            c += n;
+        }
+        put32(out, traf_at, static_cast<uint32_t>(out.size() - traf_at));
+        at += size;
+    }
+    const uint32_t growth = static_cast<uint32_t>(out.size() - box.size());
+    put32(out, 0, static_cast<uint32_t>(out.size()));
+    if (growth != 0)
+        for (size_t at : data_offsets) put32(out, at, u32(bytes(out) + at) + growth);
+    return out;
+}
+
 bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
     double lo = std::numeric_limits<double>::infinity(), hi = -lo;
     size_t header = 0;
@@ -268,11 +335,12 @@ bool MseParser::feed_mp4(std::vector<std::shared_ptr<MseSegment>> *out, std::str
                 *error = "media segment before an initialisation segment";
                 return false;
             }
-            if (!parse_moof(box, &moof_start_, &moof_end_)) {
+            const std::string moof = shift_moof(box);
+            if (!parse_moof(moof, &moof_start_, &moof_end_)) {
                 *error = "moof without samples";
                 return false;
             }
-            media_ += box;
+            media_ += moof;
             have_moof_ = true;
         } else if (type == "mdat") {
             if (!have_moof_) continue;  // no fragment to go with

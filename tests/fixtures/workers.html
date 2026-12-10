@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Web Workers, structuredClone</title></head><body><script>
+// Workers from a Blob URL (as players inline theirs) and from a URL with importScripts; typed arrays
+// both ways; timers in a worker; an error event for a worker whose script throws; terminate;
+// structuredClone of typed arrays, Maps, Dates and shared references.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
+const c=structuredClone({a:new Uint8Array([1,2,3]), m:new Map([['k',1]]), d:new Date(5)});
+ok('clone typed', c.a instanceof Uint8Array && [...c.a], [1,2,3]); ok('clone map', c.m instanceof Map && c.m.get('k'), 1); ok('clone date', c.d instanceof Date && c.d.getTime(), 5);
+const shared={}; const c2=structuredClone([shared,shared]); ok('clone refs', c2[0]===c2[1], true);
+let threw=false; try { structuredClone(function(){}); } catch(e) { threw = e.name==='DataCloneError'; } ok('clone fn throws', threw, true);
+const steps=[];
+const done=()=>{ if (steps.length<4) return; ok('steps', steps.sort(), ['blob','error','terminate','url']);
+  fetch(failed.length ? '/stream/workers-fail.m3u8?failed=' + failed.join(',') : '/stream/workers-pass.m3u8').catch(function () {}); };
+// 1. Blob worker: bytes in, sum back after a timer
+const src="self.addEventListener('message', function (e) { var b = e.data; var s = 0; for (var i = 0; i < b.length; i++) s += b[i];"
+  +" setTimeout(function () { self.postMessage({sum: s, back: new Uint16Array([7, 8])}); }, 5); });";
+const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+w.onmessage=(e)=>{ ok('blob sum', e.data.sum, 10); ok('blob typed', e.data.back instanceof Uint16Array && [...e.data.back], [7,8]); steps.push('blob'); done(); };
+w.postMessage(new Uint8Array([1,2,3,4]));
+// 2. a worker from a URL, with importScripts
+const u=new Worker('worker.js');
+u.addEventListener('message',(e)=>{ ok('url', e.data, {lib:'yes',doubled:[2,4],noDocument:'undefined',noWindow:'undefined',scope:true,timers:'function',fetch:'function',location:'worker.js'}); steps.push('url'); done(); });
+u.postMessage([1,2]);
+// 3. a script that throws: "error" on the Worker
+const bad=new Worker(URL.createObjectURL(new Blob(['throw new Error("boom")'])));
+bad.onerror=(e)=>{ ok('error message', /boom/.test(e.message), true); steps.push('error'); done(); };
+// 4. terminated: no more messages
+const t=new Worker(URL.createObjectURL(new Blob(["onmessage=function(){postMessage('late')}"])));
+t.onmessage=()=>failed.push('terminated-answered');
+t.postMessage(1); t.terminate();
+setTimeout(()=>{ steps.push('terminate'); done(); }, 50);
+</script></body></html>

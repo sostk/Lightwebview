@@ -664,6 +664,11 @@
     define(p, 'paused', function () { return state(this).paused; });
     define(p, 'ended', function () { return state(this).ended; });
     define(p, 'seeking', function () { return state(this).seeking; });
+    // Encrypted Media Extensions: no key systems, so no MediaKeys to set (null clears none)
+    define(p, 'mediaKeys', function () { return null; });
+    value(p, 'setMediaKeys', function (keys) {
+      return keys == null ? Promise.resolve() : Promise.reject(new DOMException('No key systems', 'NotSupportedError'));
+    });
     define(p, 'readyState', function () { return host ? state(this).ready : 4; });
     define(p, 'networkState', function () { return host ? (state(this).phase === 'idle' ? 0 : 2) : 1; });
     define(p, 'duration', function () {
@@ -1248,14 +1253,22 @@
   // Tracks and cues are kept and their events fired; captions are not drawn yet.
   class TextTrackCueList {
     constructor() { illegal(); }
-    getCueById(id) { for (let i = 0; i < this.length; i++) if (this[i].id === id) return this[i]; return null; }
+    getCueById(id) { for (const c of this._arr) if (c.id === id) return c; return null; }
   }
+  // list[i] for every cue, however many (a caption track has hundreds)
+  const isIndex = (k) => typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k);
   const cueListOf = (arr) => {
     const l = Object.create(TextTrackCueList.prototype);
+    value(l, '_arr', arr);
     Object.defineProperty(l, 'length', { get: () => arr.length });
-    for (let i = 0; i < 64; i++) Object.defineProperty(l, i, { get: () => arr[i], enumerable: false });
     l[Symbol.iterator] = function* () { yield* arr; };
-    return l;
+    return new Proxy(l, {
+      get: (t, k, r) => (isIndex(k) ? arr[+k] : Reflect.get(t, k, r)),
+      has: (t, k) => (isIndex(k) ? +k < arr.length : Reflect.has(t, k)),
+      ownKeys: (t) => [...arr.keys()].map(String).concat(Reflect.ownKeys(t)),
+      getOwnPropertyDescriptor: (t, k) => (isIndex(k) ? (+k < arr.length ? { value: arr[+k], enumerable: true, configurable: true } : undefined)
+        : Reflect.getOwnPropertyDescriptor(t, k)),
+    });
   };
   class TextTrackCue extends EventTarget {
     constructor(startTime, endTime) { super(); this.id = ''; this.startTime = +startTime || 0; this.endTime = +endTime || 0; this.pauseOnExit = false; this.track = null; }
@@ -1435,7 +1448,10 @@
   W('requestIdleCallback', (fn) => native.setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 1, false, []));
   W('cancelIdleCallback', (id) => native.clearTimer(id));
   if (typeof G.queueMicrotask !== 'function') W('queueMicrotask', (fn) => { Promise.resolve().then(fn); });
-  W('structuredClone', (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))));
+  // written out and read back by the engine: typed arrays, Maps, Dates and shared references survive
+  W('structuredClone', (v) => {
+    try { return native.clone(v); } catch (e) { throw new DOMException(`structuredClone: ${e && e.message || e}`, 'DataCloneError'); }
+  });
   W('atob', (s) => native.atob(toStr(s)));
   W('btoa', (s) => native.btoa(toStr(s)));
   W('reportError', reportError);
@@ -1634,9 +1650,23 @@
     storage: { estimate: () => Promise.resolve({ quota: 1e9, usage: 0 }), persist: () => Promise.resolve(false) },
     getBattery: () => Promise.resolve({ charging: true, level: 1, chargingTime: 0, dischargingTime: Infinity, addEventListener() {} }),
     registerProtocolHandler() {},
-    requestMediaKeySystemAccess: () => Promise.reject(new Error('NotSupportedError')),
+    // no key systems (DRM): as a browser without the one asked for
+    requestMediaKeySystemAccess: () => Promise.reject(new DOMException('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')),
   };
   W('navigator', navigator);
+  // EME's interfaces, which players' polyfills and checks expect to find; with no key system, none is made
+  class MediaKeySystemAccess { constructor() { illegal(); } }
+  class MediaKeys { constructor() { illegal(); } }
+  class MediaKeySession extends EventTarget { constructor() { super(); illegal(); } }
+  class MediaKeyStatusMap { constructor() { illegal(); } }
+  class MediaKeyMessageEvent extends Event {
+    constructor(type, init = {}) { super(type, init); this.messageType = init.messageType || 'license-request'; this.message = init.message || new ArrayBuffer(0); }
+  }
+  class MediaEncryptedEvent extends Event {
+    constructor(type, init = {}) { super(type, init); this.initDataType = init.initDataType || ''; this.initData = init.initData || null; }
+  }
+  W('MediaKeySystemAccess', MediaKeySystemAccess); W('MediaKeys', MediaKeys); W('MediaKeySession', MediaKeySession);
+  W('MediaKeyStatusMap', MediaKeyStatusMap); W('MediaKeyMessageEvent', MediaKeyMessageEvent); W('MediaEncryptedEvent', MediaEncryptedEvent);
   W('clientInformation', navigator);
   W('screen', { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
     orientation: { type: 'landscape-primary', angle: 0, addEventListener() {}, lock: () => Promise.resolve() } });
@@ -1836,6 +1866,53 @@
     }
     return null;
   };
+
+  // Web Workers. new Worker(url): its script (blob:, data: or http) runs in a worker of the engine's, a
+  // context of its own with timers, fetch, XHR and importScripts but no document; messages are copied
+  // (structuredClone) and delivered as tasks. Transferred buffers are copied, not detached.
+  const workerObjects = new Map();
+  class Worker extends EventTarget {
+    constructor(url, options = {}) {
+      super();
+      let href;
+      try { href = new URL(toStr(url), location.href).href; } catch (e) { throw new DOMException(`Worker: invalid URL ${url}`, 'SyntaxError'); }
+      if (options && options.type === 'module') throw new TypeError('Worker: module workers are not supported');
+      this.onmessage = null; this.onerror = null; this.onmessageerror = null;
+      value(this, '_queue', []);
+      value(this, '_id', 0);
+      value(this, '_ended', false);
+      const start = (code) => {
+        if (this._ended) return;
+        this._id = native.workerStart(href, code);
+        workerObjects.set(this._id, this);
+        for (const m of this._queue) native.workerPost(this._id, m);
+        this._queue = null;
+      };
+      const local = localResponse(href);
+      if (local) {
+        if (local.status === 200) start(native.utf8Decode(local.body));
+        else native.post(() => this._fail(`could not load ${href}`));
+      } else {
+        G.fetch(href).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+          .then(start, (e) => this._fail(`could not load ${href}: ${e && e.message || e}`));
+      }
+    }
+    postMessage(data) {
+      if (this._ended) return;
+      if (this._queue) this._queue.push(structuredClone(data));
+      else native.workerPost(this._id, data);
+    }
+    terminate() {
+      if (this._ended) return;
+      this._ended = true;
+      if (this._id) { native.workerEnd(this._id); workerObjects.delete(this._id); }
+    }
+    _fail(message) {
+      if (this._ended) return;
+      dispatch(this, new ErrorEvent('error', { message, cancelable: true }));
+    }
+  }
+  W('Worker', Worker);
 
   // Headers, Response, Request, fetch
   class Headers {
@@ -2137,7 +2214,7 @@
         this._check();
         const ms = this._source;
         if (ms.readyState === 'ended') { ms._setState('open'); native.mseEnd(ms._media, false); }
-        const r = native.mseAppend(ms._media, this._index, data);
+        const r = native.mseAppend(ms._media, this._index, data, this._offset);
         if (r === 'quota') throw bad('QuotaExceededError', 'The SourceBuffer is full, and cannot free space to append additional buffers.');
         if (r) console.warn('MediaSource: ' + r);
         this._finish(!!r);
@@ -2875,6 +2952,35 @@
         }
       }
       keyEvent(target, 'keyup', key);
+    },
+    // in a worker, before its script: the worker's global scope in place of the window's
+    workerScope() {
+      W('postMessage', (data) => native.workerReply(data));
+      W('importScripts', (...urls) => { for (const u of urls) native.importScript(toStr(u)); });
+      W('close', () => native.workerEnd(-1));
+      function WorkerGlobalScope() { illegal(); }
+      function DedicatedWorkerGlobalScope() { illegal(); }
+      Object.setPrototypeOf(DedicatedWorkerGlobalScope.prototype, WorkerGlobalScope.prototype);
+      for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope]) Object.defineProperty(C, Symbol.hasInstance, { value: (o) => o === G });
+      W('WorkerGlobalScope', WorkerGlobalScope);
+      W('DedicatedWorkerGlobalScope', DedicatedWorkerGlobalScope);
+      // what a worker does not have; libraries tell where they run by these
+      for (const name of ['window', 'document', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt',
+        'print', 'history', 'localStorage', 'sessionStorage', 'customElements', 'getComputedStyle', 'matchMedia', 'getSelection',
+        'requestAnimationFrame', 'cancelAnimationFrame', 'scrollTo', 'scrollBy', 'innerWidth', 'innerHeight', 'devicePixelRatio',
+        'HTMLElement', 'HTMLVideoElement', 'HTMLMediaElement', 'MediaSource', 'ManagedMediaSource', 'SourceBuffer', 'lwvHost', 'chrome']) {
+        try { delete G[name]; } catch (e) { /* not configurable */ }
+      }
+      W('name', '');
+    },
+    workerMessage(data) { dispatch(G, new MessageEvent('message', { data })); },
+    workerReply([id, data]) {
+      const w = workerObjects.get(id);
+      if (w && !w._ended) dispatch(w, new MessageEvent('message', { data }));
+    },
+    workerFailed([id, message]) {
+      const w = workerObjects.get(id);
+      if (w) w._fail(message);
     },
     hostMessage(text) {
       const host = G.lwvHost;

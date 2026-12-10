@@ -22,6 +22,9 @@ class MseParser {
     // False (with error) on data that is not MP4 or WebM as MSE expects it.
     bool feed(const std::string &bytes, std::vector<std::shared_ptr<MseSegment>> *out, std::string *error);
     void reset();  // SourceBuffer.abort(): a partial segment is dropped
+    // SourceBuffer.timestampOffset (seconds): added to the times of the media segments parsed from now on.
+    // MP4: written into each fragment's tfdt, so whoever plays the bytes sees the same times.
+    void set_offset(double seconds) { offset_ = seconds; }
     bool has_init() const { return init_serial_ > 0; }
 
  private:
@@ -29,9 +32,11 @@ class MseParser {
     bool feed_webm(std::vector<std::shared_ptr<MseSegment>> *out, std::string *error);
     void parse_moov(const std::string &box);
     bool parse_moof(const std::string &box, double *start, double *end);
+    std::string shift_moof(const std::string &box) const;  // timestampOffset applied to its tfdt boxes
     bool parse_cluster(const std::string &body, double *start, double *end);
 
     bool webm_;
+    double offset_ = 0;
     std::string pending_;  // bytes not yet part of a whole box or element
     int init_serial_ = 0;
     // MP4

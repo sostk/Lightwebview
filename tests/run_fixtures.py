@@ -31,9 +31,13 @@ CASES = {
     "forms.html": (["/stream/form-urlencoded-pass.m3u8", "/stream/form-multipart-pass.m3u8", "/stream/form-plain-pass.m3u8"],
                    ["-fail"]),
     "redirect-cookie.html": (["/stream/redirect-cookie-pass.m3u8"], ["redirect-cookie-fail"]),
+    "texttracks.html": (["/stream/texttracks-pass.m3u8"], ["texttracks-fail"]),
+    "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),
 }
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}
+# Script errors a page causes on purpose (text each must contain).
+EXPECTED_ERRORS = {"workers.html": ["worker: Error: boom"]}
 
 
 # What forms.html's forms must send (form.html): the fields of each encoding, unchecked box left out.
@@ -117,8 +121,9 @@ def main():
         for f in forbid:
             if any(f in u for u in urls):
                 problems.append(f"requested but should not be: {f}")
-        if result["script_errors"]:
-            problems.append("script errors: " + " | ".join(e.splitlines()[0] for e in result["script_errors"]))
+        errors = [e for e in result["script_errors"] if not any(x in e for x in EXPECTED_ERRORS.get(page, []))]
+        if errors:
+            problems.append("script errors: " + " | ".join(e.splitlines()[0] for e in errors))
         if problems:
             failed += 1
             print(f"FAIL {page}")

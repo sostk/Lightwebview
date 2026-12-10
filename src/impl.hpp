@@ -71,6 +71,12 @@ struct Frame {
     std::set<lxb_dom_node_t *> started_scripts;
     std::set<std::pair<lxb_dom_node_t *, std::string>> media_seen;
     std::map<lxb_dom_node_t *, Frame *> children;  // iframe element -> its frame
+    // Web Workers: a worker is a frame of its own (a context, an empty document, no element) that its
+    // creator holds by id; on the engine's thread, its messages are tasks, as everything else is.
+    bool worker = false;
+    int worker_id = 0;                    // in the parent's workers
+    int next_worker = 0;
+    std::map<int, Frame *> workers;
     lxb_dom_interface_destroy_f lexbor_destroy = nullptr;
     lxb_css_parser *css = nullptr;
     lxb_selectors *selectors = nullptr;
@@ -240,6 +246,8 @@ struct Browser::Impl {
     void navigate(Frame *frame, const std::string &url, std::shared_ptr<const FormPost> post = nullptr,
                   std::shared_ptr<const std::string> html = nullptr);
     void setup_context(Frame *frame);
+    void start_worker(Frame *worker, const std::string &url, const std::string &code);
+    void end_worker(Frame *parent, int id);
     void run_parser_scripts(Frame *frame);
     void run_script(Frame *frame, lxb_dom_node_t *script, bool dynamic);
     // A subtree joined the document: start what browsers start (scripts, iframes, media requests).

@@ -245,8 +245,26 @@ enum Native {
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
-    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_STORAGE
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_STORAGE,
+    N_CLONE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT
 };
+
+// structuredClone and messages: a value written out in one context and read back in another (or the same),
+// so typed arrays, ArrayBuffers, Maps, Dates and shared references survive, as in browsers. Functions and
+// other uncloneable values throw. A message is written when posted and read when delivered.
+using Clone = std::shared_ptr<std::vector<uint8_t>>;
+Clone write_clone(JSContext *ctx, JSValueConst v) {
+    size_t n = 0;
+    uint8_t *buf = JS_WriteObject(ctx, &n, v, JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_SAB);
+    if (buf == nullptr) return nullptr;
+    auto out = std::make_shared<std::vector<uint8_t>>(buf, buf + n);
+    js_free(ctx, buf);
+    return out;
+}
+JSValue read_clone(JSContext *ctx, const Clone &c) {
+    return JS_ReadObject(ctx, c->data(), c->size(), JS_READ_OBJ_REFERENCE | JS_READ_OBJ_SAB);
+}
+
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
     std::vector<std::pair<std::string, std::string>> out;
@@ -437,8 +455,11 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 buf.parser.reset();
                 return JS_UNDEFINED;
             }
-            if (magic == N_MSE_APPEND) {  // (element, index, bytes): "" or an error ("quota", or why it failed)
+            if (magic == N_MSE_APPEND) {  // (element, index, bytes, timestampOffset): "" or an error ("quota", or why it failed)
                 const std::string data = argc > 2 ? bytes_of(ctx, argv[2]) : std::string();
+                double offset = 0;
+                if (argc > 3) JS_ToFloat64(ctx, &offset, argv[3]);
+                buf.parser.set_offset(offset);
                 if (buf.info.bytes + data.size() > buf.quota) return JS_NewString(ctx, "quota");
                 std::vector<std::shared_ptr<MseSegment>> segments;
                 std::string error;
@@ -744,6 +765,78 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             });
             return JS_UNDEFINED;
         }
+        case N_CLONE: {
+            if (argc < 1) return JS_UNDEFINED;
+            Clone c = write_clone(ctx, argv[0]);
+            return c ? read_clone(ctx, c) : JS_EXCEPTION;
+        }
+        case N_WORKER_START: {  // (url, code) -> id; the worker starts as a task
+            auto w = std::make_unique<Frame>();
+            Frame *wf = w.get();
+            wf->browser = b;
+            wf->parent = f;
+            wf->worker = true;
+            wf->worker_id = ++f->next_worker;
+            f->workers[wf->worker_id] = wf;
+            b->frames.push_back(std::move(w));
+            const std::string url = arg(0), code = arg(1);
+            b->post(f, [b, wf, url, code] { b->start_worker(wf, url, code); });
+            return JS_NewInt32(ctx, wf->worker_id);
+        }
+        case N_WORKER_POST: {  // (id, data): to the worker's onmessage
+            int32_t id = 0;
+            if (argc < 2 || JS_ToInt32(ctx, &id, argv[0]) < 0) return JS_UNDEFINED;
+            auto it = f->workers.find(id);
+            if (it == f->workers.end()) return JS_UNDEFINED;
+            Clone c = write_clone(ctx, argv[1]);
+            if (!c) return JS_EXCEPTION;
+            Frame *w = it->second;
+            b->post(w, [b, w, c] {
+                if (w->ctx == nullptr) return;
+                JSValue v = read_clone(w->ctx, c);
+                if (JS_IsException(v)) { b->report_exception(w); return; }
+                b->call_hook(w, "workerMessage", v);
+                JS_FreeValue(w->ctx, v);
+            });
+            return JS_UNDEFINED;
+        }
+        case N_WORKER_END: {  // (id) from the creator, or (-1) from the worker: close()
+            int32_t id = -1;
+            if (argc > 0) JS_ToInt32(ctx, &id, argv[0]);
+            Frame *parent = id < 0 ? f->parent : f;
+            if (id < 0) id = f->worker_id;
+            if (parent == nullptr) return JS_UNDEFINED;
+            b->post(nullptr, [b, parent, id] { b->end_worker(parent, id); });  // not from inside its own script
+            return JS_UNDEFINED;
+        }
+        case N_WORKER_REPLY: {  // (data) from a worker: to its Worker object's onmessage
+            if (!f->worker || f->parent == nullptr || argc < 1) return JS_UNDEFINED;
+            Clone c = write_clone(ctx, argv[0]);
+            if (!c) return JS_EXCEPTION;
+            Frame *p = f->parent;
+            const int id = f->worker_id;
+            b->post(p, [b, p, id, c] {
+                if (p->ctx == nullptr || !p->workers.count(id)) return;
+                JSValue v = read_clone(p->ctx, c);
+                if (JS_IsException(v)) { b->report_exception(p); return; }
+                JSValue a = JS_NewArray(p->ctx);
+                JS_SetPropertyUint32(p->ctx, a, 0, JS_NewInt32(p->ctx, id));
+                JS_SetPropertyUint32(p->ctx, a, 1, v);
+                b->call_hook(p, "workerReply", a);
+                JS_FreeValue(p->ctx, a);
+            });
+            return JS_UNDEFINED;
+        }
+        case N_IMPORT_SCRIPT: {  // (url): importScripts, run now, in order
+            const std::string url = f->resolve(arg(0));
+            if (url.empty()) return JS_ThrowTypeError(ctx, "importScripts: invalid URL");
+            HttpRequest req;
+            req.url = url;
+            if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+            HttpResponse r = b->fetch(f, RequestKind::Script, req);
+            if (r.status < 200 || r.status >= 300) return JS_ThrowTypeError(ctx, "importScripts: could not load %s", url.c_str());
+            return JS_Eval(ctx, r.body.data(), r.body.size(), url.c_str(), JS_EVAL_TYPE_GLOBAL);
+        }
         case N_FRAME_ELEMENT:
             if (f->parent == nullptr || f->element == nullptr || f->parent->ctx == nullptr) return JS_NULL;
             return b->wrap(f->parent, f->element);
@@ -846,6 +939,12 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
     JS_CFUNC_MAGIC_DEF("post", 1, native, N_POST),
     JS_CFUNC_MAGIC_DEF("frameElement", 0, native, N_FRAME_ELEMENT),
+    JS_CFUNC_MAGIC_DEF("clone", 1, native, N_CLONE),
+    JS_CFUNC_MAGIC_DEF("workerStart", 2, native, N_WORKER_START),
+    JS_CFUNC_MAGIC_DEF("workerPost", 2, native, N_WORKER_POST),
+    JS_CFUNC_MAGIC_DEF("workerEnd", 1, native, N_WORKER_END),
+    JS_CFUNC_MAGIC_DEF("workerReply", 1, native, N_WORKER_REPLY),
+    JS_CFUNC_MAGIC_DEF("importScript", 1, native, N_IMPORT_SCRIPT),
     JS_CFUNC_MAGIC_DEF("currentScript", 0, native, N_CURRENT_SCRIPT),
     JS_CFUNC_MAGIC_DEF("media", 2, native, N_MEDIA),
     JS_CFUNC_MAGIC_DEF("activeUrl", 0, native, N_ACTIVE_URL),
@@ -855,7 +954,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("mseSupported", 1, native, N_MSE_SUPPORTED),
     JS_CFUNC_MAGIC_DEF("mseOpen", 1, native, N_MSE_OPEN),
     JS_CFUNC_MAGIC_DEF("mseAdd", 2, native, N_MSE_ADD),
-    JS_CFUNC_MAGIC_DEF("mseAppend", 3, native, N_MSE_APPEND),
+    JS_CFUNC_MAGIC_DEF("mseAppend", 4, native, N_MSE_APPEND),
     JS_CFUNC_MAGIC_DEF("mseRemove", 4, native, N_MSE_REMOVE),
     JS_CFUNC_MAGIC_DEF("mseAbort", 2, native, N_MSE_ABORT),
     JS_CFUNC_MAGIC_DEF("mseDuration", 2, native, N_MSE_DURATION),
@@ -1058,6 +1157,11 @@ void Browser::Impl::teardown(Frame *f) {
         child->parent = nullptr;
     }
     f->children.clear();
+    for (auto &[id, w] : f->workers) {
+        (void)id;
+        teardown(w);
+    }
+    f->workers.clear();
     // Images still loading for this page hold its scripts' callbacks: drop them (a load that finishes later
     // finds nothing to answer).
     for (auto it = image_loads.begin(); it != image_loads.end();) {
@@ -1228,6 +1332,50 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     });
 }
 
+// A worker: an empty document under its creator, the prelude in worker form, then its script.
+void Browser::Impl::start_worker(Frame *w, const std::string &url, const std::string &code) {
+    w->url = url;
+    w->base_url = url;
+    w->doc = lxb_html_document_create();
+    lxb_dom_document_t *dd = lxb_dom_interface_document(w->doc);
+    if (g_lexbor_destroy == nullptr) g_lexbor_destroy = dd->destroy_interface;
+    dd->destroy_interface = on_destroy;
+    dd->user = w;
+    static const char kEmpty[] = "<!doctype html><html><head></head><body></body></html>";
+    lxb_html_document_parse(w->doc, reinterpret_cast<const lxb_char_t *>(kEmpty), sizeof(kEmpty) - 1);
+    setup_context(w);
+    if (w->ctx == nullptr) return;
+    call_hook(w, "workerScope", JS_UNDEFINED);
+    JSValue r = JS_Eval(w->ctx, code.data(), code.size(), url.c_str(), JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) {
+        // to the worker's log, and as an "error" event on its Worker object
+        JSValue e = JS_GetException(w->ctx);
+        const std::string message = js_string(w->ctx, e);
+        JS_Throw(w->ctx, e);
+        report_exception(w, "worker: ");
+        Frame *p = w->parent;
+        const int id = w->worker_id;
+        post(p, [this, p, id, message] {
+            if (p->ctx == nullptr || !p->workers.count(id)) return;
+            JSValue a = JS_NewArray(p->ctx);
+            JS_SetPropertyUint32(p->ctx, a, 0, JS_NewInt32(p->ctx, id));
+            JS_SetPropertyUint32(p->ctx, a, 1, JS_NewStringLen(p->ctx, message.data(), message.size()));
+            call_hook(p, "workerFailed", a);
+            JS_FreeValue(p->ctx, a);
+        });
+    }
+    JS_FreeValue(w->ctx, r);
+    run_jobs();
+}
+
+void Browser::Impl::end_worker(Frame *parent, int id) {
+    auto it = parent->workers.find(id);
+    if (it == parent->workers.end()) return;
+    Frame *w = it->second;
+    parent->workers.erase(it);
+    teardown(w);
+}
+
 void Browser::Impl::setup_context(Frame *f) {
     f->ctx = JS_NewContext(rt);
     JS_SetContextOpaque(f->ctx, f);
@@ -1235,6 +1383,7 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyFunctionList(f->ctx, nat, kNative, sizeof(kNative) / sizeof(kNative[0]));
     JS_SetPropertyStr(f->ctx, nat, "userAgent", JS_NewString(f->ctx, opt.user_agent.c_str()));
     JS_SetPropertyStr(f->ctx, nat, "isTop", JS_NewBool(f->ctx, f->parent == nullptr));
+    JS_SetPropertyStr(f->ctx, nat, "isWorker", JS_NewBool(f->ctx, f->worker));
     JS_SetPropertyStr(f->ctx, nat, "mediaHost", JS_NewBool(f->ctx, opt.media != nullptr));
     JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
     JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, opt.viewport_height));

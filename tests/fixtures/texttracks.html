@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Text tracks with many cues</title></head><body><video id=v></video><script>
+// A caption track as players fill it: hundreds of cues, read back by index and by id.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
+const t=document.getElementById('v').addTextTrack('captions','en','en'); t.mode='hidden';
+for (let i=0;i<100;i++) { const c=new VTTCue(i,i+1,'line '+i); c.id='c'+i; t.addCue(c); }
+ok('length', t.cues.length, 100); ok('index 99', t.cues[99].text, 'line 99'); ok('past end', t.cues[100], undefined);
+ok('by id', t.cues.getCueById('c80').startTime, 80); ok('missing id', t.cues.getCueById('nope'), null);
+ok('in', 70 in t.cues, true); ok('spread', [...t.cues].length, 100); ok('keys', Object.keys(t.cues).length, 100);
+ok('instanceof', t.cues instanceof TextTrackCueList, true);
+fetch(failed.length ? '/stream/texttracks-fail.m3u8?failed=' + failed.join(',') : '/stream/texttracks-pass.m3u8').catch(function () {});
+</script></body></html>
