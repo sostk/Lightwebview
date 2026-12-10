@@ -58,6 +58,18 @@ struct WebViewConfig {
     std::function<bool(const RequestInfo &)> on_request;
     // Back with no page to go back to (UI thread). Unset: nothing happens.
     std::function<void()> on_back_at_start;
+
+    // The main document (UI thread): a load began; it ended (error empty: loaded); its URL changed
+    // without a load (a redirect, pushState, a #fragment, back within the page); its title changed.
+    std::function<void(const std::string &url)> on_load_started;
+    std::function<void(const std::string &url, const std::string &error)> on_load_finished;
+    std::function<void(const std::string &url)> on_url_changed;
+    std::function<void(const std::string &title)> on_title_changed;
+    // Engine thread: a navigation the page asked for (a link, a form, location, history.back()); false
+    // cancels it. Must not call into the WebView; to act on the URL, post to the UI thread.
+    std::function<bool(const std::string &url)> on_navigation;
+    // The page called lwvHost.postMessage(text) (UI thread). Answer with WebView::post_message.
+    std::function<void(const std::string &text)> on_message;
 };
 
 class WebView : public wnk::ui::View {
@@ -68,12 +80,18 @@ class WebView : public wnk::ui::View {
     WebView &operator=(const WebView &) = delete;
 
     void load(const std::string &url);
+    void reload();
     // Goes back in the page's history; `done` (UI thread, may be empty) gets whether it could.
     void go_back(std::function<void(bool)> done = {});
     // Runs a script in the page; `done` (UI thread, may be empty) gets its value as JSON, or an error
     // starting with "Error:".
     void evaluate(const std::string &script, std::function<void(const std::string &)> done = {});
+    // A "message" event (data: text) on the page's lwvHost object.
+    void post_message(const std::string &text);
     void scroll_by(float dx, float dy);  // CSS pixels
+    // The main document's URL and title, as the last events reported them.
+    const std::string &url() const { return url_; }
+    const std::string &title() const { return title_; }
     // Stops the engine and the page's media; the view draws nothing afterwards.
     void stop();
 
@@ -89,6 +107,7 @@ class WebView : public wnk::ui::View {
  private:
     struct Impl;
     WebViewConfig config_;
+    std::string url_, title_;
     std::unique_ptr<Impl> impl_;
 };
 

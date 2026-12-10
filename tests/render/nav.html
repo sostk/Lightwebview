@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Nav start</title></head>
+<body>
+<p id="top">Navigation and messages</p>
+<div style="height: 3000px"></div>
+<p id="part">part</p>
+<script>
+// lwv-embed (block=blocked) logs the page events; each step here waits for the last.
+const log = (t) => console.log('nav: ' + t);
+lwvHost.addEventListener('message', (e) => log('page got ' + e.data));
+addEventListener('popstate', (e) => log('popstate ' + JSON.stringify(e.state) + ' at ' + location.search + location.hash));
+addEventListener('hashchange', (e) => log('hashchange to ' + new URL(e.newURL).hash));
+const steps = [
+  () => lwvHost.postMessage('hello from page'),
+  () => { document.title = 'Nav one'; },
+  () => { history.pushState({ n: 1 }, '', '?step=1'); log('pushed ' + location.search + ' length ' + history.length); },
+  () => { location.hash = '#part'; log('scrolled ' + (scrollY > 1000)); },
+  () => history.back(),
+  () => history.back(),
+  () => { location.href = 'nav2.html?blocked'; },
+  () => { log('still here at ' + location.pathname); location.href = 'nav2.html'; },
+];
+let i = 0;
+const next = () => { if (i < steps.length) { steps[i++](); setTimeout(next, 300); } };
+setTimeout(next, 800);
+</script>
+</body>
+</html>

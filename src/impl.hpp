@@ -111,7 +111,15 @@ struct Browser::Impl {
     bool interactive = false;   // open(): deadlines are per script, the page stays loaded
     uint64_t epoch = 0;         // bumped by load()/open(): callbacks of an older page are dropped
     LoadResult log;             // open(): the requests and errors of the live page (capped)
-    std::vector<std::string> history;
+    // Back entries of the main document: its URL then, and the document (Frame::generation) it was in;
+    // an entry of the document still shown is traversed within it (popstate), others load it again.
+    struct HistoryEntry {
+        std::string url;
+        uint64_t generation = 0;
+    };
+    std::vector<HistoryEntry> history;
+    void url_changed(Frame *frame);  // on_url_changed for the main document
+    bool go_back();
     uint64_t dom_version = 0;   // any frame's DOM changed, or a frame came or went
 
     // Media elements, when opt.media is set.

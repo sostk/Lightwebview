@@ -37,6 +37,14 @@ or stop the page when a URL it wants appears.
   channel up/down scroll the page (an arrow the page cannot scroll any further
   moves focus on), a pointer click is a click on the page, the wheel scrolls,
   Back goes back, Play/Pause toggles the page's first media element.
+  The app hears of the main document's loads (`on_load_started`,
+  `on_load_finished`), URL changes without a load (redirects, `pushState`,
+  `#fragments`, back within the page) and title changes, may cancel the
+  navigations the page asks for (`on_navigation`), and exchanges strings with
+  it: the page calls `lwvHost.postMessage(text)` (`on_message`) and gets the
+  app's `post_message(text)` as `message` events on `lwvHost`. `pushState`,
+  `replaceState`, fragments and `history.back()` work within a document
+  (`popstate`, `hashchange`).
 * **lwv-view** (`viewer/`): one WebView filling the screen.
   **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
   label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.

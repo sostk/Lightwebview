@@ -207,6 +207,8 @@ class Engine {
     render::Page *page() { return page_.get(); }
     std::shared_ptr<const render::DisplayList> display_list() const { return page_ ? page_->display_list() : nullptr; }
     const Options &options() const { return opt_; }
+    // Engine thread, after the page drew again: the title it now has (called only when it changes).
+    std::function<void(const std::string &)> on_title;
 
  private:
     void loop() {
@@ -238,7 +240,14 @@ class Engine {
             script_ms += std::chrono::duration<double, std::milli>(now - t0).count();
             if (now - last >= gap) {
                 last = now;
-                if (page_->update()) ctx_.dispatcher().post([] {});  // wakes the UI to draw it
+                if (page_->update()) {
+                    ctx_.dispatcher().post([] {});  // wakes the UI to draw it
+                    std::string t = browser_->title();
+                    if (t != title_) {
+                        title_ = std::move(t);
+                        if (on_title) on_title(title_);
+                    }
+                }
                 const auto spent = std::chrono::steady_clock::now() - now;
                 update_ms += std::chrono::duration<double, std::milli>(spent).count();
                 // Pages that change their DOM all the time (players' time displays, animations) would
@@ -285,6 +294,7 @@ class Engine {
     std::atomic<bool> quit_{false};
     std::unique_ptr<Browser> browser_;
     std::unique_ptr<render::Page> page_;
+    std::string title_;
     std::mutex early_mutex_;
     std::vector<std::function<void()>> early_;
     bool running_ = false;
@@ -385,6 +395,16 @@ void WebView::load(const std::string &url) {
     });
 }
 
+void WebView::reload() {
+    if (!url_.empty()) load(url_);
+}
+
+void WebView::post_message(const std::string &text) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    impl_->engine->post([e, text] { e->browser().post_message(text); });
+}
+
 void WebView::go_back(std::function<void(bool)> done) {
     if (impl_->stopped) return;
     Engine *e = impl_->engine.get();
@@ -423,6 +443,41 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
     opt.load_images = config_.load_images;
     opt.block_regex = config_.block_regex;
     opt.on_request = config_.on_request;
+    opt.on_navigation = config_.on_navigation;
+    // Page events reach the app on the UI thread; url() and title() follow them.
+    {
+        Impl *impl = impl_.get();
+        WebView *self = this;
+        opt.on_load_started = [impl, self](const std::string &url) {
+            impl->to_ui([self, url] {
+                self->url_ = url;
+                if (self->config_.on_load_started) self->config_.on_load_started(url);
+            });
+        };
+        opt.on_load_finished = [impl, self](const std::string &url, const std::string &error) {
+            impl->to_ui([self, url, error] {
+                if (error.empty()) self->url_ = url;
+                if (self->config_.on_load_finished) self->config_.on_load_finished(url, error);
+            });
+        };
+        opt.on_url_changed = [impl, self](const std::string &url) {
+            impl->to_ui([self, url] {
+                self->url_ = url;
+                if (self->config_.on_url_changed) self->config_.on_url_changed(url);
+            });
+        };
+        opt.on_host_message = [impl, self](const std::string &text) {
+            impl->to_ui([self, text] {
+                if (self->config_.on_message) self->config_.on_message(text);
+            });
+        };
+        impl_->engine->on_title = [impl, self](const std::string &title) {
+            impl->to_ui([self, title] {
+                self->title_ = title;
+                if (self->config_.on_title_changed) self->config_.on_title_changed(title);
+            });
+        };
+    }
     if (config_.on_console) {
         Impl *impl = impl_.get();
         auto cb = config_.on_console;

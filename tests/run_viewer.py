@@ -7,6 +7,7 @@
 Needs ffmpeg (with libx264 and libmp3lame) to make the test media the first time.
 """
 import functools
+import json
 import http.server
 import os
 import re
@@ -81,6 +82,16 @@ CASES = [
     # wide, 48 px margins: x 960 is (960 - 48) / 1.425 = 640); the Title button asks the page.
     ("embed:embed.html", "wait@2500,move@580:80,click@580:80,wait@600,move@960:700,wheel@-3,wait@300,click@960:700,wait@800,wait@10",
      [r"embed viewport 1280x6\d\d", r'title: "Embedded page"', r"embed click at 640,\d+ scrolled 360"]),
+    # Page events and messages (lwv-embed logs them; block=blocked cancels navigations to such URLs):
+    # lwvHost both ways, the title, pushState, a #fragment, history.back() within the page (popstate,
+    # hashchange), a cancelled navigation, a load of another page.
+    ("embed:nav.html|block=blocked", "wait@4500,wait@10",
+     [r"load started \S+/nav\.html", r"load finished \S+/nav\.html", r"message: hello from page",
+      r"nav: page got pong: hello from page", r"title changed: Nav one", r"url \S+/nav\.html\?step=",
+      r"nav: pushed \?step=1 length 2", r"url \S+#part", r"nav: scrolled true", r"nav: hashchange to #part",
+      r"nav: popstate \{\"n\":1\} at \?step=1", r"url \S+/nav\.html\n", r"nav: popstate null at",
+      r"nav2\.html\?blocked cancelled", r"nav2\.html allowed", r"nav: still here at /nav\.html",
+      r"load started \S+/nav2\.html", r"load finished \S+/nav2\.html", r"title changed: Nav two"]),
     ("partial.html", "wait@6400,wait@10",
      [r"partial class: a 300 b 150 c 33", r"partial data: 44", r"partial append: l2 9 l3 17", r"partial text: 4\d",
       r"partial style: 61 44", r"partial undo: a 100 b 100 c 10 l2 17",
@@ -109,10 +120,16 @@ def main():
                 print("SKIP %d %s (no --embed)" % (i, page))
                 continue
             exe = embed
+        # "page|name=value,...": more launch parameters.
+        extra = {}
+        if "|" in page:
+            page, more = page.split("|", 1)
+            extra = dict(kv.split("=", 1) for kv in more.split(","))
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=keys)
         if shots:
             env["WNK_SHOT"] = os.path.join(shots, "case%d.bmp" % i)
-        r = subprocess.run([exe, '{"url":"%s%s"}' % (base, page)], env=env, cwd=os.path.dirname(exe),
+        params = json.dumps(dict({"url": base + page}, **extra))
+        r = subprocess.run([exe, params], env=env, cwd=os.path.dirname(exe),
                            capture_output=True, text=True, timeout=60)
         log = r.stdout + r.stderr
         pos, missing = 0, None

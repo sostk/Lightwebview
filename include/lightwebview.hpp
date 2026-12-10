@@ -99,6 +99,20 @@ struct Options {
     // <img> elements download their image, report its size and fire load or error, as in a browser. Off:
     // their requests are still reported (on_request) but not made, and they fire load at once, sizeless.
     bool load_images = true;
+
+    // The main document, in interactive use (open()); engine thread. A load began (open(), a link, a
+    // form, location, back()); it ended (error empty: the document loaded and its parser scripts ran);
+    // its URL changed without a new document (a redirect, pushState, replaceState, a #fragment, back()
+    // within the document).
+    std::function<void(const std::string &url)> on_load_started;
+    std::function<void(const std::string &url, const std::string &error)> on_load_finished;
+    std::function<void(const std::string &url)> on_url_changed;
+    // A navigation of the main document the page asked for (links, forms, location, history): false
+    // cancels it (an app opening it elsewhere, say). Not asked for open() and back() from the host.
+    std::function<bool(const std::string &url)> on_navigation;
+    // The page called lwvHost.postMessage(text) (main document; text is a string, JSON if the page
+    // wants structure). The host answers with Browser::post_message.
+    std::function<void(const std::string &text)> on_host_message;
 };
 
 struct LoadResult {
@@ -137,9 +151,12 @@ class Browser {
     void post(std::function<void()> fn);
     // Any thread: what a MediaHost player reports; the element's events fire from it.
     void media_state(int id, const MediaState &state);
-    // The main document's URL; history back (false when there is none).
+    // The main document's URL and title; history back (false when there is none).
     std::string url() const;
+    std::string title() const;
     bool back();
+    // A "message" event with data = text on the main document's lwvHost object.
+    void post_message(const std::string &text);
 
     struct Impl;
     Impl &impl() { return *impl_; }

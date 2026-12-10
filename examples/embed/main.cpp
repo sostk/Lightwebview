@@ -4,9 +4,13 @@
 //
 //   Back / Home        the page's history; the start page
 //   Title              asks the page for document.title (WebView::evaluate) and shows it
-//   the label          the page's last console message (WebViewConfig::on_console)
+//   the label          the page's title, or its last console message
 //
-// Launch parameters {"url": "..."} as for lwv-view.
+// Page events are logged under "embed"; a message the page sends with lwvHost.postMessage(text) is
+// answered with "pong: " + text (WebView::post_message).
+//
+// Launch parameters: {"url": "..."} as for lwv-view; "block": navigations the page asks for whose URL
+// contains this text are cancelled (WebViewConfig::on_navigation).
 #include <string>
 
 #include "lwv/webview.hpp"
@@ -17,8 +21,8 @@
 
 namespace {
 
-std::string url_param(const std::string &params_json) {
-    const size_t k = params_json.find("\"url\"");
+std::string param(const std::string &params_json, const char *name) {
+    const size_t k = params_json.find("\"" + std::string(name) + "\"");
     if (k == std::string::npos) return {};
     const size_t q = params_json.find('"', params_json.find(':', k) + 1);
     const size_t e = q == std::string::npos ? q : params_json.find('"', q + 1);
@@ -28,7 +32,8 @@ std::string url_param(const std::string &params_json) {
 class Embed : public wnk::app::Delegate {
  public:
     void on_start(wnk::app::Context &ctx) override {
-        home_ = url_param(ctx.launch().params_json);
+        home_ = param(ctx.launch().params_json, "url");
+        const std::string block = param(ctx.launch().params_json, "block");
         if (home_.empty()) home_ = "https://example.com/";
 
         auto &screen = ctx.ui().root().add<wnk::ui::Column>(24);
@@ -55,6 +60,26 @@ class Embed : public wnk::app::Delegate {
             WNK_LOGI("console", "%s: %.2000s", level.c_str(), text.c_str());
             status_->set_text(text);
         };
+        config.on_load_started = [](const std::string &url) { WNK_LOGI("embed", "load started %s", url.c_str()); };
+        config.on_load_finished = [](const std::string &url, const std::string &error) {
+            WNK_LOGI("embed", "load finished %s%s%s", url.c_str(), error.empty() ? "" : ": ", error.c_str());
+        };
+        config.on_url_changed = [](const std::string &url) { WNK_LOGI("embed", "url %s", url.c_str()); };
+        config.on_title_changed = [this](const std::string &title) {
+            WNK_LOGI("embed", "title changed: %s", title.c_str());
+            status_->set_text(title);
+        };
+        config.on_message = [this](const std::string &text) {
+            WNK_LOGI("embed", "message: %s", text.c_str());
+            web_->post_message("pong: " + text);
+        };
+        if (!block.empty()) {
+            config.on_navigation = [block](const std::string &url) {  // engine thread
+                const bool allow = url.find(block) == std::string::npos;
+                WNK_LOGI("embed", "navigation to %s %s", url.c_str(), allow ? "allowed" : "cancelled");
+                return allow;
+            };
+        }
         wnk::app::Context *c = &ctx;
         config.on_back_at_start = [c] { c->quit("back at the first page"); };
         web_ = &screen.add<lwv::WebView>(ctx, config);

@@ -109,7 +109,8 @@ enum Native {
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
-    N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED
+    N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE
 };
 
 std::vector<std::pair<std::string, std::string>> header_list(JSContext *ctx, JSValueConst arr) {
@@ -478,10 +479,39 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string url = f->resolve(arg(0));
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
             if (url.rfind("javascript:", 0) == 0) return JS_UNDEFINED;
-            if (f == b->main && b->interactive) b->history.push_back(f->url);
+            if (f == b->main && b->interactive) {
+                if (b->opt.on_navigation && !b->opt.on_navigation(url)) return JS_UNDEFINED;
+                b->history.push_back({f->url, f->generation});
+            }
             b->navigate(f, url);
             return JS_UNDEFINED;
         }
+        case N_HISTORY_PUSH: {
+            // pushState / replaceState / a #fragment: the document's URL changes, the document stays.
+            // Same origin only, as in browsers.
+            const std::string url = f->resolve(arg(0));
+            if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
+            auto origin = [](const std::string &u) {
+                const size_t s = u.find("://");
+                if (s == std::string::npos) return u.substr(0, u.find(':'));
+                const size_t e = u.find_first_of("/?#", s + 3);
+                return u.substr(0, e);
+            };
+            if (origin(url) != origin(f->url)) return JS_ThrowTypeError(ctx, "SecurityError: not the document's origin");
+            const bool replace = argc > 1 && JS_ToBool(ctx, argv[1]);
+            if (!replace && f == b->main && b->interactive) b->history.push_back({f->url, f->generation});
+            if (f->base_url == f->url) f->base_url = url;
+            f->url = url;
+            b->url_changed(f);
+            return JS_UNDEFINED;
+        }
+        case N_HISTORY_BACK:
+            // history.back(): as the host's back(), after the script returns.
+            if (f == b->main && b->interactive) b->post(f, [b] { b->go_back(); });
+            return JS_UNDEFINED;
+        case N_HOST_MESSAGE:
+            if (f == b->main && b->opt.on_host_message) b->opt.on_host_message(arg(0));
+            return JS_UNDEFINED;
         case N_FRAME_WINDOW: {
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             if (n == nullptr) return JS_NULL;
@@ -602,6 +632,9 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("url", 0, native, N_URL),
     JS_CFUNC_MAGIC_DEF("referrer", 0, native, N_REFERRER),
     JS_CFUNC_MAGIC_DEF("navigate", 1, native, N_NAVIGATE),
+    JS_CFUNC_MAGIC_DEF("historyPush", 2, native, N_HISTORY_PUSH),
+    JS_CFUNC_MAGIC_DEF("historyBack", 0, native, N_HISTORY_BACK),
+    JS_CFUNC_MAGIC_DEF("hostMessage", 1, native, N_HOST_MESSAGE),
     JS_CFUNC_MAGIC_DEF("frameWindow", 1, native, N_FRAME_WINDOW),
     JS_CFUNC_MAGIC_DEF("parentWindow", 0, native, N_PARENT),
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
@@ -878,6 +911,8 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
                                const std::vector<std::pair<std::string, std::string>> &headers) {
     std::string html;
     f->url = url;
+    const bool top = f == main && interactive;
+    if (top && opt.on_load_started) opt.on_load_started(url);
     if (srcdoc != nullptr) {
         html = *srcdoc;
         if (url != "about:blank") f->url = "about:srcdoc";
@@ -893,6 +928,9 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
             f->url = r.url;
             html = std::move(r.body);
             if (f == main && result != nullptr) result->ok = true;
+            if (top && f->url != url) url_changed(f);  // redirected
+        } else if (top && opt.on_load_finished) {
+            opt.on_load_finished(url, r.error.empty() ? "no response" : r.error);
         }
     }
     // about:srcdoc and about:blank documents take their base from the parent, as in browsers.
@@ -942,6 +980,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     ready(f, "interactive");
     post(f, [this, f, ready] {
         ready(f, "complete");
+        if (f == main && interactive && opt.on_load_finished) opt.on_load_finished(f->url, "");
         if (f->parent != nullptr && f->parent->ctx != nullptr && f->element != nullptr) {
             JSValue el = wrap(f->parent, f->element);
             fire(f->parent, el, "load");
@@ -1638,13 +1677,67 @@ void Browser::media_state(int id, const MediaState &state) {
 
 std::string Browser::url() const { return impl_->main != nullptr ? impl_->main->url : std::string(); }
 
-bool Browser::back() {
-    Impl &b = *impl_;
-    if (b.history.empty() || b.main == nullptr) return false;
-    const std::string url = b.history.back();
-    b.history.pop_back();
-    b.navigate(b.main, url);
+bool Browser::back() { return impl_->go_back(); }
+
+bool Browser::Impl::go_back() {
+    if (history.empty() || main == nullptr) return false;
+    const HistoryEntry e = history.back();
+    history.pop_back();
+    if (e.generation == main->generation && main->ctx != nullptr) {
+        // An entry of this document (pushState, a fragment): no load, popstate.
+        const std::string old = main->url;
+        if (main->base_url == main->url) main->base_url = e.url;
+        main->url = e.url;
+        url_changed(main);
+        JSValue a = JS_NewStringLen(main->ctx, old.data(), old.size());
+        call_hook(main, "traverse", a);
+        JS_FreeValue(main->ctx, a);
+        run_jobs();
+        return true;
+    }
+    navigate(main, e.url);
     return true;
+}
+
+void Browser::Impl::url_changed(Frame *f) {
+    if (f == main && interactive && opt.on_url_changed) opt.on_url_changed(f->url);
+}
+
+std::string Browser::title() const {
+    const Impl &b = *impl_;
+    if (b.main == nullptr || b.main->doc == nullptr) return {};
+    lxb_dom_node_t *t = nullptr;  // the first <title> in document order
+    for (lxb_dom_node_t *n = lxb_dom_interface_node(b.main->doc); n != nullptr && t == nullptr;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && tag_name(n) == "title") t = n;
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+        } else {
+            while (n != nullptr && n->next == nullptr) n = n->parent;
+            if (n != nullptr) n = n->next;
+        }
+    }
+    if (t == nullptr) return {};
+    // Whitespace collapsed, as document.title.
+    std::string out;
+    for (char c : text_content(t)) {
+        const bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+        if (space) {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+        } else {
+            out += c;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+void Browser::post_message(const std::string &text) {
+    Impl &b = *impl_;
+    if (b.main == nullptr || b.main->ctx == nullptr) return;
+    JSValue a = JS_NewStringLen(b.main->ctx, text.data(), text.size());
+    b.call_hook(b.main, "hostMessage", a);
+    JS_FreeValue(b.main->ctx, a);
+    b.run_jobs();
 }
 
 std::string Browser::evaluate(const std::string &script) {

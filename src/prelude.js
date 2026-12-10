@@ -402,8 +402,8 @@
         const href = el.getAttribute('href');
         if (/^\s*javascript:/i.test(href)) {
           try { (0, eval)(decodeURIComponent(href.replace(/^\s*javascript:/i, ''))); } catch (e) { reportError(e); }
-        } else if (!href.startsWith('#')) {
-          native.navigate(el.href);
+        } else {
+          location.assign(el.href);  // a #fragment stays in this document
         }
         return;
       }
@@ -1448,7 +1448,15 @@
     assign(v) {
       const target = new URL(toStr(v), native.url());
       const cur = new URL(native.url());
-      if (target.href.replace(/#.*$/, '') === cur.href.replace(/#.*$/, '') && target.hash) return;  // fragment only
+      if (target.href.replace(/#.*$/, '') === cur.href.replace(/#.*$/, '') && target.hash) {
+        // A fragment: the URL and history change in this document, which scrolls to the target.
+        if (target.href === cur.href) { scrollToFragment(target.hash); return; }
+        native.historyPush(target.href, false);
+        historyStates.push(null);
+        scrollToFragment(target.hash);
+        native.post(() => dispatch(G, new HashChangeEvent('hashchange', { oldURL: cur.href, newURL: target.href })));
+        return;
+      }
       native.navigate(target.href);
     }
     replace(v) { this.assign(v); }
@@ -1465,12 +1473,41 @@
   const location = new Location();
   define(G, 'location', () => location, (v) => { location.href = v; });
   W('Location', Location);
-  const historyState = { state: null, length: 1 };
+  // The states of this document's history entries (pushState, fragments); the engine keeps their URLs.
+  const historyStates = [null];
+  function scrollToFragment(hash) {
+    const id = decodeURIComponent(hash.replace(/^#/, ''));
+    const el = id ? (document.getElementById(id) || document.querySelector(`a[name="${CSS.escape(id)}"]`)) : null;
+    if (el) el.scrollIntoView(); else if (!id || id === 'top') native.scrollTo(0, 0);
+  }
+  const structured = (s) => (s === undefined ? null : structuredClone(s));
   W('history', {
-    get length() { return historyState.length; }, get state() { return historyState.state; }, scrollRestoration: 'auto',
-    pushState(s) { historyState.state = s; historyState.length++; }, replaceState(s) { historyState.state = s; },
-    back() {}, forward() {}, go() {},
+    get length() { return historyStates.length; },
+    get state() { return historyStates[historyStates.length - 1]; },
+    scrollRestoration: 'auto',
+    pushState(s, title, url) {
+      const st = structured(s);
+      native.historyPush(url == null ? native.url() : toStr(url), false);
+      historyStates.push(st);
+    },
+    replaceState(s, title, url) {
+      const st = structured(s);
+      if (url != null) native.historyPush(toStr(url), true);
+      historyStates[historyStates.length - 1] = st;
+    },
+    back() { native.historyBack(); },
+    go(n) { if (Number(n) < 0) native.historyBack(); },
+    forward() {},
   });
+
+  // lwvHost: messages between the page and the app showing it (the main document only). The page
+  // sends strings with lwvHost.postMessage(text) and gets the app's as "message" events (data: text).
+  if (native.isTop) {
+    const host = new EventTarget();
+    host.onmessage = null;
+    host.postMessage = (text) => native.hostMessage(toStr(text));
+    W('lwvHost', host);
+  }
 
   // navigator, screen
   const ua = native.userAgent;
@@ -2675,6 +2712,23 @@
     },
     fire(target, type) {
       dispatch(target, new Event(type, { bubbles: false, cancelable: false }));
+    },
+    // Back within this document (the engine set the URL already): popstate, and hashchange when only
+    // the fragment differs.
+    traverse(oldUrl) {
+      if (historyStates.length > 1) historyStates.pop();
+      const now = native.url();
+      dispatch(G, new PopStateEvent('popstate', { state: historyStates[historyStates.length - 1] }));
+      if (oldUrl.replace(/#.*$/, '') === now.replace(/#.*$/, '') && oldUrl !== now) {
+        dispatch(G, new HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: now }));
+      }
+    },
+    hostMessage(text) {
+      const host = G.lwvHost;
+      if (!host) return;
+      const ev = new MessageEvent('message', { data: text });
+      dispatch(host, ev);
+      if (typeof host.onmessage === 'function') { try { host.onmessage(ev); } catch (e) { reportError(e); } }
     },
     ready(state) {
       readyState = state;
