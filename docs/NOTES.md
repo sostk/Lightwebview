@@ -61,6 +61,17 @@ or stop the page when a URL it wants appears.
   app's `post_message(text)` as `message` events on `lwvHost`. `pushState`,
   `replaceState`, fragments and `history.back()` work within a document
   (`popstate`, `hashchange`).
+  Forms post (urlencoded, multipart, text/plain; a 303 or a 301/302 after a
+  POST continues with GET, as browsers do) and reach their controls by name
+  (`form.q`, `form.elements.q`). An app can open a document from markup
+  (`open_html(html, base_url)`; back to it opens that markup again, not
+  `base_url`), add headers to a document's request (`open(url, headers)`), run
+  its own scripts in each document before and after the page's
+  (`set_user_scripts`), resize the page (`Page::set_viewport`, a `resize`
+  event) and ask `can_go_back()`. The remote skips elements that can't be
+  seen (`visibility: hidden`, opacity 0), and `body`'s overflow is the
+  viewport's when the root's is visible (pages with `html, body { height:
+  100% }` scroll whole).
 * **lwv-view** (`viewer/`): one WebView filling the screen.
   **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
   label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.
@@ -111,7 +122,7 @@ or stop the page when a URL it wants appears.
 
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
 text selection, `:focus` styles (the ring is the WebView's), focus inside
-iframes, `<select>` lists, form POST, `position: fixed` (scrolls with the
+iframes, `<select>` lists, `position: fixed` (scrolls with the
 page), native media controls (`controls` draws an empty bar), italic and
 monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the

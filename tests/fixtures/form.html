@@ -1,0 +1,17 @@
+<!doctype html><html><body>
+<form method="post" action="/post?enc=x">
+  <input name="user" value="ana b">
+  <input type="password" name="pass" value="p&amp;=1">
+  <input type="checkbox" name="keep" checked>
+  <input type="checkbox" name="skip">
+  <button type="submit">Sign in</button>
+</form>
+<script>
+  const enc = new URLSearchParams(location.search).get('enc');
+  const form = document.forms[0];
+  form.action = '/post?enc=' + enc;
+  form.enctype = { urlencoded: 'application/x-www-form-urlencoded', multipart: 'multipart/form-data', plain: 'text/plain' }[enc];
+  form.addEventListener('submit', (e) => { window.submitted = true; });
+  setTimeout(() => form.querySelector('button').click(), 50);
+</script>
+</body></html>

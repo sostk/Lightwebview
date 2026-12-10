@@ -616,9 +616,11 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (url.rfind("javascript:", 0) == 0) return JS_UNDEFINED;
             if (f == b->main && b->interactive) {
                 if (b->opt.on_navigation && !b->opt.on_navigation(url)) return JS_UNDEFINED;
-                b->history.push_back({f->url, f->generation});
+                b->history.push_back({f->url, f->generation, b->main_html});
             }
-            b->navigate(f, url);
+            std::shared_ptr<const Browser::Impl::FormPost> post;
+            if (argc >= 4 && arg(1) == "POST") post = std::make_shared<const Browser::Impl::FormPost>(Browser::Impl::FormPost{arg(2), arg(3)});
+            b->navigate(f, url, std::move(post));
             return JS_UNDEFINED;
         }
         case N_HISTORY_PUSH: {
@@ -628,7 +630,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
             if (url_origin(url) != url_origin(f->url)) return JS_ThrowTypeError(ctx, "SecurityError: not the document's origin");
             const bool replace = argc > 1 && JS_ToBool(ctx, argv[1]);
-            if (!replace && f == b->main && b->interactive) b->history.push_back({f->url, f->generation});
+            if (!replace && f == b->main && b->interactive) b->history.push_back({f->url, f->generation, b->main_html});
             if (f->base_url == f->url) f->base_url = url;
             f->url = url;
             b->url_changed(f);
@@ -1100,32 +1102,44 @@ void Browser::Impl::teardown(Frame *f) {
     f->doc = nullptr;
 }
 
-void Browser::Impl::navigate(Frame *f, const std::string &url) {
+void Browser::Impl::navigate(Frame *f, const std::string &url, std::shared_ptr<const FormPost> form,
+                             std::shared_ptr<const std::string> html) {
     // As a task, so the script that asked finishes first; later script work in that document is dropped.
     Frame *parent = f->parent;
     lxb_dom_node_t *element = f->element;
-    post(f, [this, f, url, parent, element] {
+    // A form's POST goes to the server with the origin of the document that sent it.
+    const std::string origin = form ? url_origin(f->url) : std::string();
+    post(f, [this, f, url, parent, element, form, origin, html] {
         teardown(f);
         f->parent = parent;
         f->element = element;
         if (parent != nullptr) parent->children[element] = f;
-        load_frame(f, url, nullptr, {});
+        std::vector<std::pair<std::string, std::string>> headers;
+        if (form && origin != "null") headers.emplace_back("Origin", origin);
+        load_frame(f, url, html.get(), headers, form.get());
     });
 }
 
 void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::string *srcdoc,
-                               const std::vector<std::pair<std::string, std::string>> &headers) {
+                               const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form) {
     std::string html;
     f->url = url;
+    if (f == main) main_html = srcdoc != nullptr ? std::make_shared<const std::string>(*srcdoc) : nullptr;
     const bool top = f == main && interactive;
     if (top && opt.on_load_started) opt.on_load_started(url);
     if (srcdoc != nullptr) {
         html = *srcdoc;
-        if (url != "about:blank") f->url = "about:srcdoc";
+        // an iframe's srcdoc; the main document's markup (Browser::open_html) keeps the URL it was given
+        if (url != "about:blank" && f->parent != nullptr) f->url = "about:srcdoc";
     } else {
         HttpRequest req;
         req.url = url;
         req.headers = headers;
+        if (form != nullptr) {
+            req.method = "POST";
+            req.body = form->body;
+            req.headers.emplace_back("Content-Type", form->type);
+        }
         if (f->parent != nullptr && f->parent->url.rfind("http", 0) == 0) req.headers.emplace_back("Referer", f->parent->url);
         req.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         HttpResponse r = fetch(f, f->parent == nullptr ? RequestKind::Document : RequestKind::Frame, req);
@@ -1166,6 +1180,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     dom_changed(f);
     setup_context(f);
     if (f->ctx == nullptr) return;
+    if (top) run_user_script(f, user_start, "lwv:user-start");
 
     f->parsing = true;
     run_parser_scripts(f);
@@ -1186,6 +1201,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     ready(f, "interactive");
     post(f, [this, f, ready] {
         ready(f, "complete");
+        if (f == main && interactive) run_user_script(f, user_end, "lwv:user-end");
         if (f == main && interactive && opt.on_load_finished) opt.on_load_finished(f->url, "");
         if (f->parent != nullptr && f->parent->ctx != nullptr && f->element != nullptr) {
             JSValue el = wrap(f->parent, f->element);
@@ -1841,7 +1857,18 @@ LoadResult Browser::load(const std::string &url) {
     return result;
 }
 
-void Browser::open(const std::string &url) {
+void Browser::open(const std::string &url) { open(url, {}); }
+
+void Browser::open(const std::string &url, const std::vector<std::pair<std::string, std::string>> &headers) {
+    open_document(url, nullptr, headers);
+}
+
+void Browser::open_html(const std::string &html, const std::string &base_url) {
+    open_document(base_url.empty() ? std::string("about:blank") : base_url, &html, {});
+}
+
+void Browser::open_document(const std::string &url, const std::string *html,
+                            const std::vector<std::pair<std::string, std::string>> &headers) {
     Impl &b = *impl_;
     b.reset();
     b.interactive = true;
@@ -1855,7 +1882,9 @@ void Browser::open(const std::string &url) {
         b.log.error = why;
         return;
     }
-    b.load_frame(b.main, url, nullptr, b.opt.headers);
+    std::vector<std::pair<std::string, std::string>> all = b.opt.headers;
+    all.insert(all.end(), headers.begin(), headers.end());
+    b.load_frame(b.main, url, html, all);
     b.log.final_url = b.main->url;
 }
 
@@ -1886,6 +1915,8 @@ std::string Browser::url() const { return impl_->main != nullptr ? impl_->main->
 
 bool Browser::back() { return impl_->go_back(); }
 
+bool Browser::can_go_back() const { return !impl_->history.empty() && impl_->main != nullptr; }
+
 bool Browser::Impl::go_back() {
     if (history.empty() || main == nullptr) return false;
     const HistoryEntry e = history.back();
@@ -1902,7 +1933,7 @@ bool Browser::Impl::go_back() {
         run_jobs();
         return true;
     }
-    navigate(main, e.url);
+    navigate(main, e.url, nullptr, e.html);
     return true;
 }
 
@@ -1985,5 +2016,30 @@ std::string Browser::evaluate(const std::string &script) {
 }
 
 void Browser::stop() { impl_->stop_requested = true; }
+
+void Browser::Impl::set_viewport(int width, int height) {
+    if (width == opt.viewport_width && height == opt.viewport_height) return;
+    opt.viewport_width = width;
+    opt.viewport_height = height;
+    if (main == nullptr || main->ctx == nullptr) return;
+    JSValue size = JS_NewArray(main->ctx);
+    JS_SetPropertyUint32(main->ctx, size, 0, JS_NewInt32(main->ctx, width));
+    JS_SetPropertyUint32(main->ctx, size, 1, JS_NewInt32(main->ctx, height));
+    call_hook(main, "resize", size);
+    JS_FreeValue(main->ctx, size);
+    run_jobs();
+}
+
+void Browser::set_user_scripts(const std::string &at_start, const std::string &at_end) {
+    impl_->user_start = at_start;
+    impl_->user_end = at_end;
+}
+
+void Browser::Impl::run_user_script(Frame *f, const std::string &script, const char *name) {
+    if (script.empty() || f->ctx == nullptr) return;
+    JSValue v;
+    if (eval(f, script, name, &v)) JS_FreeValue(f->ctx, v);  // a failure is reported as the page's own are
+    run_jobs();
+}
 
 }  // namespace lwv

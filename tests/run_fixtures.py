@@ -28,14 +28,48 @@ CASES = {
     "range.html": (["/stream/range-pass.m3u8"], ["range-fail"]),
     "events.html": (["/stream/events-pass.m3u8"], ["events-fail"]),
     "images.html": (["/stream/images-pass.m3u8", "/render/logo.png"], ["images-fail"]),
+    "forms.html": (["/stream/form-urlencoded-pass.m3u8", "/stream/form-multipart-pass.m3u8", "/stream/form-plain-pass.m3u8"],
+                   ["-fail"]),
 }
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}
 
 
+# What forms.html's forms must send (form.html): the fields of each encoding, unchecked box left out.
+FORM_FIELDS = [("user", "ana b"), ("pass", "p&=1"), ("keep", "on")]
+
+
+def form_ok(enc, content_type, body):
+    if enc == "urlencoded":
+        return content_type.startswith("application/x-www-form-urlencoded") and body == "user=ana+b&pass=p%26%3D1&keep=on"
+    if enc == "plain":
+        return content_type.startswith("text/plain") and body == "".join(f"{k}={v}\r\n" for k, v in FORM_FIELDS)
+    if enc == "multipart":
+        if not content_type.startswith("multipart/form-data; boundary="):
+            return False
+        boundary = content_type.split("boundary=", 1)[1]
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in FORM_FIELDS]
+        return body == "".join(parts) + f"--{boundary}--\r\n"
+    return False
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    # /post?enc=...: a form's POST; answered with a 303 to a page that reports what was found
+    def do_POST(self):
+        path, _, query = self.path.partition("?")
+        if path != "/post":
+            self.send_error(404)
+            return
+        enc = dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("enc", "")
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        ok = form_ok(enc, self.headers.get("Content-Type", ""), body) and self.headers.get("Origin", "").startswith("http://127.0.0.1:")
+        self.send_response(303)
+        self.send_header("Location", f"/fixtures/post-result.html?enc={enc}&ok={1 if ok else 0}")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 def main():

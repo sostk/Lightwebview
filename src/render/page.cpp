@@ -273,6 +273,17 @@ class View : public litehtml::document_container {
     }
 
     // The node's border box in this document's coordinates.
+    // Whether the element can be seen: not visibility: hidden, nor under opacity 0 (an overlay that
+    // shows only when a menu opens is no place for the remote).
+    bool shown(lxb_dom_node_t *node) const {
+        auto it = el_of_.find(node);
+        if (it == el_of_.end()) return false;
+        if (it->second->css().get_visibility() != litehtml::visibility_visible) return false;
+        for (litehtml::element::ptr e = it->second; e; e = e->parent())
+            if (e->css().get_opacity() <= 0.01f) return false;
+        return true;
+    }
+
     bool rect_of(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
         auto it = el_of_.find(node);
         if (it == el_of_.end()) return false;
@@ -1593,7 +1604,7 @@ void Page::Impl::collect_focusables(View *v, FocusList &dl) {
                 descend = false;  // nothing the remote focuses
             } else if (focusable(n)) {
                 double r[4];
-                if (v->rect_of(n, r, &memo) && r[2] > 0 && r[3] > 0) {
+                if (v->rect_of(n, r, &memo) && r[2] > 0 && r[3] > 0 && v->shown(n)) {
                     dl.items.push_back({Box{static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]),
                                                  static_cast<float>(r[3])},
                                              reinterpret_cast<uintptr_t>(n), typed_into(n)});
@@ -1782,6 +1793,13 @@ bool Page::update() {
 }
 
 Page::Stats Page::stats() const { return impl_->stats; }
+
+void Page::set_viewport(int width, int height) {
+    Impl &p = *impl_;
+    if (width <= 0 || height <= 0 || (width == p.b.opt.viewport_width && height == p.b.opt.viewport_height)) return;
+    p.b.set_viewport(width, height);
+    p.relayout = true;
+}
 
 std::shared_ptr<const DisplayList> Page::display_list() const {
     std::lock_guard<std::mutex> lock(impl_->list_mutex);

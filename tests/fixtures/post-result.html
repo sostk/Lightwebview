@@ -1,0 +1,5 @@
+<!doctype html><html><body><script>
+  // the server sent us here (303) with what it found: ?enc=...&ok=1|0
+  const q = new URLSearchParams(location.search);
+  fetch(`/stream/form-${q.get('enc')}-${q.get('ok') === '1' ? 'pass' : 'fail'}.m3u8`);
+</script></body></html>

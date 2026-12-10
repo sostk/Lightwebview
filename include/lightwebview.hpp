@@ -145,12 +145,21 @@ class Browser {
     // Runs script in the main document after load (WebView.evaluateJavascript); returns its value as
     // JSON, or an error starting with "Error:".
     std::string evaluate(const std::string &script);
+    // Engine thread: scripts the app runs in each main document opened from now on (interactive use):
+    // at_start once its scripting environment is ready, before the page's own scripts; at_end when it
+    // has loaded (before on_load_finished). Empty: none.
+    void set_user_scripts(const std::string &at_start, const std::string &at_end);
     // Ends the current load as soon as the running script returns. Safe from on_request.
     void stop();
 
     // Interactive use, all on one thread (the engine thread) except post() and media_state().
     // Loads url and runs its parser scripts; the page then lives until the next open().
     void open(const std::string &url);
+    // The same with headers for this document's request (after Options::headers).
+    void open(const std::string &url, const std::vector<std::pair<std::string, std::string>> &headers);
+    // A document from markup instead of a request, as if base_url had served it (its scripts, links and
+    // storage are base_url's); empty base_url: about:blank.
+    void open_html(const std::string &html, const std::string &base_url);
     // Runs tasks, timers and finished requests for up to max_ms, sleeping while there is nothing to do
     // (post() wakes it). True if anything ran.
     bool run_for(int max_ms);
@@ -162,6 +171,7 @@ class Browser {
     std::string url() const;
     std::string title() const;
     bool back();
+    bool can_go_back() const;
     // A "message" event with data = text on the main document's lwvHost object.
     void post_message(const std::string &text);
 
@@ -183,6 +193,8 @@ class Browser {
 
  private:
     std::unique_ptr<Impl> impl_;
+    void open_document(const std::string &url, const std::string *html,
+                       const std::vector<std::pair<std::string, std::string>> &headers);
 };
 
 }  // namespace lwv

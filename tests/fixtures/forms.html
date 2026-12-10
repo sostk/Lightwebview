@@ -1,0 +1,7 @@
+<!doctype html><html><body>
+<!-- A form in each encoding posts in its own frame (form.html?enc=...); the server answers each POST with
+     a 303 to post-result.html, which requests /stream/form-<enc>-pass.m3u8 if the POST was right. -->
+<iframe src="form.html?enc=urlencoded"></iframe>
+<iframe src="form.html?enc=multipart"></iframe>
+<iframe src="form.html?enc=plain"></iframe>
+</body></html>

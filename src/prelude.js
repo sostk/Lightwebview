@@ -546,16 +546,40 @@
   }
   html('HTMLFormElement', ['form'], (p) => {
     reflect(p, 'action', 'action', 'url'); reflect(p, 'method'); reflect(p, 'name'); reflect(p, 'target'); reflect(p, 'enctype');
-    define(p, 'elements', function () { return this.querySelectorAll('input,select,textarea,button'); });
+    // the form's controls, also by name or id (form.elements.q, form.elements.namedItem('q'))
+    define(p, 'elements', function () {
+      const list = Array.from(this.querySelectorAll('input,select,textarea,button,fieldset,output,object'));
+      const named = (k) => list.find((el) => el.id === k) || list.find((el) => el.getAttribute('name') === k) || null;
+      Object.defineProperty(list, 'namedItem', { value: (k) => named(String(k)) });
+      for (const el of list) for (const k of [el.id, el.getAttribute('name')]) if (k && !(k in list)) list[k] = el;
+      return list;
+    });
     value(p, 'submit', function () {
       const params = new URLSearchParams(formFields(this));
       const method = (this.getAttribute('method') || 'get').toLowerCase();
       const action = this.action || native.url();
-      if (method === 'get') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href); }
-      else native.log('warn', 'form POST submission is not supported');
+      if (method === 'get') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href); return; }
+      if (method !== 'post') return;  // dialog: nothing to send
+      const enctype = (this.getAttribute('enctype') || '').toLowerCase();
+      let body;
+      if (enctype === 'multipart/form-data') { const fd = new FormData(); for (const [k, v] of formFields(this)) fd.append(k, v); body = bodyOf(fd); }
+      else if (enctype === 'text/plain') body = { data: formFields(this).map(([k, v]) => `${k}=${v}`).join('\r\n') + '\r\n', type: 'text/plain' };
+      else body = { data: params.toString(), type: 'application/x-www-form-urlencoded' };
+      native.navigate(action, 'POST', body.data, body.type);
     });
     value(p, 'requestSubmit', function () { if (dispatch(this, new Event('submit', { bubbles: true, cancelable: true }))) this.submit(); });
     value(p, 'reset', function () {});
+    // form.q: a control by name or id, as browsers' named properties (below the prototype's own:
+    // form.action is still the action)
+    Object.setPrototypeOf(p, new Proxy(Object.getPrototypeOf(p), {
+      get(t, k, receiver) {
+        if (typeof k === 'string' && !(k in t) && receiver instanceof Node) {
+          const el = receiver.elements.namedItem(k);
+          if (el) return el;
+        }
+        return Reflect.get(t, k, receiver);
+      },
+    }));
   });
   const formControl = (p) => {
     reflect(p, 'name'); reflect(p, 'type'); reflect(p, 'disabled', 'disabled', 'bool'); reflect(p, 'placeholder');
@@ -1603,9 +1627,12 @@
   W('clientInformation', navigator);
   W('screen', { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
     orientation: { type: 'landscape-primary', angle: 0, addEventListener() {}, lock: () => Promise.resolve() } });
-  const vw = native.viewportWidth, vh = native.viewportHeight;
-  for (const [k, v] of [['innerWidth', vw], ['innerHeight', vh], ['outerWidth', vw], ['outerHeight', vh], ['devicePixelRatio', 1920 / vw],
-    ['screenX', 0], ['screenY', 0], ['screenLeft', 0], ['screenTop', 0]]) W(k, v);
+  // the viewport's size: the app may change it (hooks.resize)
+  let vw = native.viewportWidth, vh = native.viewportHeight;
+  for (const k of ['innerWidth', 'outerWidth']) define(G, k, () => vw);
+  for (const k of ['innerHeight', 'outerHeight']) define(G, k, () => vh);
+  define(G, 'devicePixelRatio', () => 1920 / vw);
+  for (const k of ['screenX', 'screenY', 'screenLeft', 'screenTop']) W(k, 0);
   for (const k of ['scrollX', 'pageXOffset']) define(G, k, () => native.scrollPosition()[0]);
   for (const k of ['scrollY', 'pageYOffset']) define(G, k, () => native.scrollPosition()[1]);
   W('visualViewport', { width: 1920, height: 1080, scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener() {}, removeEventListener() {} });
@@ -2765,6 +2792,11 @@
     }
   };
   return {
+    resize([w, h]) {
+      if (w === vw && h === vh) return;
+      vw = w; vh = h;
+      dispatch(G, new Event('resize'));
+    },
     init(doc) {
       document = doc;
       value(G, 'document', doc);

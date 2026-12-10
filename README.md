@@ -130,7 +130,7 @@ See [`include/lightwebview.hpp`](include/lightwebview.hpp).
 ## Limitations
 
 No DRM (EME), so Vimeo and other protected video don't play. Also missing: `position: fixed`,
-`<select>` lists, form POST, text selection and a movable caret, `:focus` styles, italic and
+`<select>` lists, text selection and a movable caret, `:focus` styles, italic and
 monospace fonts, icon fonts and CSS `scale` transforms. A page that changes all the time is laid out
 whole on each change, which is the main cost on large pages.
 

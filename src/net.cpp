@@ -373,7 +373,9 @@ HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std
     if (request.method == "HEAD") {
         api.easy_setopt(c, CURLOPT_NOBODY, 1L);
     } else if (request.method != "GET") {
-        api.easy_setopt(c, CURLOPT_CUSTOMREQUEST, request.method.c_str());
+        // POST is libcurl's own method: after a 301, 302 or 303 it follows with GET, as browsers do. A
+        // custom method would be kept across the redirect.
+        if (request.method != "POST") api.easy_setopt(c, CURLOPT_CUSTOMREQUEST, request.method.c_str());
         api.easy_setopt(c, CURLOPT_POSTFIELDS, request.body.data());
         api.easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
     }

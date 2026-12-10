@@ -1,0 +1,27 @@
+diff --git a/include/litehtml/render_item.h b/include/litehtml/render_item.h
+index 64d47c81..4434a462 100644
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -946,8 +946,20 @@ namespace litehtml
+                                    const clipping* fixed_clipping = nullptr);
+         bool         uses_element_overflow() const
+         {
+-            // The host manages the viewport; the root is not an element scrollport.
+-            return !is_root() && css().get_display() != display_inline;
++            // The host manages the viewport; the root is not an element scrollport. Nor is <body> when
++            // the root's overflow is visible: its overflow is the viewport's then (CSS Overflow 3,
++            // "overflow viewport propagation"), as with html, body { height: 100% } body { overflow-x: hidden }.
++            if(is_root() || css().get_display() == display_inline) return false;
++            if(src_el()->is_body())
++            {
++                const auto root = parent();
++                if(root && root->is_root() && root->css().get_overflow_x() == overflow_visible &&
++                   root->css().get_overflow_y() == overflow_visible)
++                {
++                    return false;
++                }
++            }
++            return true;
+         }
+         bool clips_overflow_x() const
+         {

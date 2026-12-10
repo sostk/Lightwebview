@@ -117,12 +117,19 @@ struct Browser::Impl {
     LoadResult log;             // open(): the requests and errors of the live page (capped)
     // Back entries of the main document: its URL then, and the document (Frame::generation) it was in;
     // an entry of the document still shown is traversed within it (popstate), others load it again.
+    // html: the document's markup when the app gave it (Browser::open_html), opened again from it.
     struct HistoryEntry {
         std::string url;
         uint64_t generation = 0;
+        std::shared_ptr<const std::string> html;
     };
     std::vector<HistoryEntry> history;
+    std::shared_ptr<const std::string> main_html;  // the main document's markup, when the app gave it
+    // The app's scripts for each main document (Browser::set_user_scripts): at its start, at its load.
+    std::string user_start, user_end;
+    void run_user_script(Frame *frame, const std::string &script, const char *name);
     void url_changed(Frame *frame);  // on_url_changed for the main document
+    void set_viewport(int width, int height);  // Page::set_viewport
     // localStorage (kept in opt.data_dir) and sessionStorage, by origin.
     struct StorageArea {
         std::map<std::string, std::string> items;
@@ -207,10 +214,15 @@ struct Browser::Impl {
 
     // Frames.
     Frame *new_frame(Frame *parent, lxb_dom_node_t *element);
+    // A form submitted with POST: its encoded fields and their Content-Type.
+    struct FormPost {
+        std::string body, type;
+    };
     void load_frame(Frame *frame, const std::string &url, const std::string *srcdoc,
-                    const std::vector<std::pair<std::string, std::string>> &headers);
+                    const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form = nullptr);
     void teardown(Frame *frame);  // frees the document and context; the Frame object stays
-    void navigate(Frame *frame, const std::string &url);
+    void navigate(Frame *frame, const std::string &url, std::shared_ptr<const FormPost> post = nullptr,
+                  std::shared_ptr<const std::string> html = nullptr);
     void setup_context(Frame *frame);
     void run_parser_scripts(Frame *frame);
     void run_script(Frame *frame, lxb_dom_node_t *script, bool dynamic);

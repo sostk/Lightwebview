@@ -127,6 +127,10 @@ class Page {
     };
     Stats stats() const;
 
+    // Engine thread: the viewport's new size in CSS pixels (the view showing the page was resized): the
+    // page is laid out again at that width and gets a resize event.
+    void set_viewport(int width, int height);
+
     // The main document's scroll position in CSS pixels (clamped to the document).
     void scroll_to(float x, float y);
     void scroll_by(float dx, float dy);
