@@ -3,15 +3,57 @@
 
 #include <curl/curl.h>
 #include <dlfcn.h>
+#include <link.h>
+#include <pthread.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <vector>
 
 namespace lwv {
 
 namespace {
+
+// OpenSSL before 1.1 is thread-safe only once the application installs locking callbacks, and
+// libcurl does not install them. webOS 1 to 5 ship OpenSSL 1.0, so requests on several threads at
+// once could corrupt its state there. Finds the libcrypto the TV's libcurl loaded and, if it has the
+// 1.0 callback API (1.1 made those functions macros, so the symbols are absent), installs locks.
+namespace openssl_locks {
+std::vector<pthread_mutex_t> *g_locks = nullptr;
+void locking(int mode, int n, const char *, int) {
+    if (g_locks == nullptr || n < 0 || static_cast<size_t>(n) >= g_locks->size()) return;
+    if (mode & 1 /* CRYPTO_LOCK */) pthread_mutex_lock(&(*g_locks)[static_cast<size_t>(n)]);
+    else pthread_mutex_unlock(&(*g_locks)[static_cast<size_t>(n)]);
+}
+unsigned long thread_id() { return static_cast<unsigned long>(pthread_self()); }
+
+void install() {
+    std::string path;
+    dl_iterate_phdr(
+        [](dl_phdr_info *info, size_t, void *out) {
+            if (info->dlpi_name == nullptr || std::strstr(info->dlpi_name, "libcrypto.so") == nullptr) return 0;
+            *static_cast<std::string *>(out) = info->dlpi_name;
+            return 1;
+        },
+        &path);
+    if (path.empty()) return;
+    void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
+    if (h == nullptr) return;
+    auto num_locks = reinterpret_cast<int (*)()>(dlsym(h, "CRYPTO_num_locks"));
+    auto set_locking = reinterpret_cast<void (*)(void (*)(int, int, const char *, int))>(dlsym(h, "CRYPTO_set_locking_callback"));
+    auto get_locking = reinterpret_cast<void *(*)()>(dlsym(h, "CRYPTO_get_locking_callback"));
+    auto set_id = reinterpret_cast<void (*)(unsigned long (*)())>(dlsym(h, "CRYPTO_set_id_callback"));
+    if (num_locks == nullptr || set_locking == nullptr) return; // OpenSSL 1.1 or later
+    if (get_locking != nullptr && get_locking() != nullptr) return; // the app installed its own
+    g_locks = new std::vector<pthread_mutex_t>(static_cast<size_t>(num_locks()));
+    for (auto &m : *g_locks) pthread_mutex_init(&m, nullptr);
+    if (set_id != nullptr) set_id(&thread_id);
+    set_locking(&locking);
+}
+} // namespace openssl_locks
 
 struct CurlApi {
     CURLcode (*global_init)(long);
@@ -30,9 +72,12 @@ struct CurlApi {
 const CurlApi &curl_api() {
     static const CurlApi api = [] {
         CurlApi a{};
-        void *h = dlopen("libcurl.so.4", RTLD_NOW | RTLD_GLOBAL);
+        // webOS 3.5 and some others name it libcurl.so.5 (curl 7 all the same)
+        void *h = nullptr;
+        for (const char *name : {"libcurl.so.4", "libcurl.so.5", "libcurl-gnutls.so.4", "libcurl.so"})
+            if ((h = dlopen(name, RTLD_NOW | RTLD_GLOBAL)) != nullptr) break;
         if (h == nullptr) {
-            a.error = std::string("libcurl.so.4: ") + dlerror();
+            a.error = std::string("libcurl: ") + dlerror();
             return a;
         }
         auto sym = [&](const char *name) { return dlsym(h, name); };
@@ -47,10 +92,11 @@ const CurlApi &curl_api() {
         a.slist_free_all = reinterpret_cast<decltype(a.slist_free_all)>(sym("curl_slist_free_all"));
         if (!a.global_init || !a.easy_init || !a.easy_setopt || !a.easy_perform || !a.easy_getinfo ||
             !a.easy_cleanup || !a.easy_strerror || !a.slist_append || !a.slist_free_all) {
-            a.error = "libcurl.so.4 lacks a needed function";
+            a.error = "the TV's libcurl lacks a needed function";
             return a;
         }
         a.global_init(CURL_GLOBAL_DEFAULT);
+        openssl_locks::install();
         a.ok = true;
         return a;
     }();
