@@ -137,7 +137,9 @@
   function inlineHandler(target, name) {
     const prop = Object.prototype.hasOwnProperty.call(target, name) ? target[name] : undefined;
     if (typeof prop === 'function') return prop;
-    if (target instanceof Element && target.hasAttribute(name)) {
+    let attr = false;  // objects made from Element.prototype that are not nodes have no attributes
+    try { attr = target instanceof Element && target.hasAttribute(name); } catch (e) {}
+    if (attr) {
       let byName = compiled.get(target);
       if (!byName) compiled.set(target, (byName = {}));
       const src = target.getAttribute(name);
@@ -244,6 +246,39 @@
   define(Node.prototype, 'children', function () { return listOf(this._children); });
   define(Node.prototype, 'childElementCount', function () { return this._children.length; });
   value(Node.prototype, 'hasChildNodes', function () { return this.firstChild !== null; });
+  // Selectors lexbor parses but cannot match are written as ones it can: :focus-within as the element
+  // or a descendant focused, :scope as the element asked (by a marker attribute), :lang() by the lang
+  // attribute; states the engine never has (:visited, :fullscreen, ...) match nothing. Pages test
+  // for these, and one exception stops their script.
+  const NONE = ':not(*)';
+  const fixSelector = (sel, scoped) => {
+    let t = String(sel);
+    if (!/:(?:focus|focus-within|focus-visible|scope|lang|dir|target|visited|invalid|valid|fullscreen|modal|popover-open|defined|host|user-invalid|user-valid|picture-in-picture|playing|paused)\b/.test(t)) return t;
+    return t.replace(/:focus-within\b/g, ':is([lwv-focus], :has([lwv-focus]))')
+      .replace(/:focus(?:-visible)?(?![\w-])/g, '[lwv-focus]')
+      .replace(/:scope\b/g, scoped ? '[lwv-scope]' : ':root')
+      .replace(/:lang\(\s*["']?([\w-]+)["']?\s*\)/g, (m, l) => `:is([lang|="${l}"], [lang|="${l}"] *)`)
+      .replace(/:dir\(\s*rtl\s*\)/g, ':is([dir=rtl], [dir=rtl] *)').replace(/:dir\(\s*ltr\s*\)/g, ':not([dir=rtl], [dir=rtl] *)')
+      .replace(/:defined\b/g, '').replace(/:(?:host|target|visited|invalid|valid|fullscreen|modal|popover-open|user-invalid|user-valid|picture-in-picture|playing|paused)\b(\([^)]*\))?/g, NONE);
+  };
+  for (const name of ['querySelector', '_querySelectorAll', 'matches', 'closest']) {
+    const original = Node.prototype[name];
+    value(Node.prototype, name, function (sel) {
+      const fixed = fixSelector(sel, this.nodeType === 1);
+      if (fixed === sel) return original.call(this, sel);
+      // markers for the query's length: the element asked (:scope) and the focused one (:focus)
+      const marked = this.nodeType === 1 && fixed.includes('[lwv-scope]') && !this.hasAttribute('lwv-scope');
+      const doc = this.nodeType === 9 ? this : this.ownerDocument;
+      const active = fixed.includes('[lwv-focus]') && doc ? doc.activeElement : null;
+      const focusMark = active && active.nodeType === 1 && active !== doc.body && !active.hasAttribute('lwv-focus');
+      if (marked) this.setAttribute('lwv-scope', '');
+      if (focusMark) active.setAttribute('lwv-focus', '');
+      try { return original.call(this, fixed); } finally {
+        if (marked) this.removeAttribute('lwv-scope');
+        if (focusMark) active.removeAttribute('lwv-focus');
+      }
+    });
+  }
   value(Node.prototype, 'querySelectorAll', function (s) { return listOf(this._querySelectorAll(s)); });
   value(Node.prototype, 'getElementsByTagName', function (s) { return listOf(this._getElementsByTagName(s)); });
   value(Node.prototype, 'getElementsByClassName', function (s) { return listOf(this._getElementsByClassName(s)); });
@@ -292,7 +327,15 @@
     value(list, 'getNamedItem', (n) => list.find((a) => a.name === String(n).toLowerCase()) || null);
     return listOf(list);
   });
-  value(E, 'getAttributeNode', function (n) { return this.hasAttribute(n) ? { name: n, value: this.getAttribute(n) } : null; });
+  value(E, 'getAttributeNode', function (n) { return this.hasAttribute(n) ? { name: n, localName: n, nodeName: n, value: this.getAttribute(n), specified: true, ownerElement: this } : null; });
+  // attribute nodes are plain records here: these take one by its name (React's hydration removes them so)
+  value(E, 'removeAttributeNode', function (a) {
+    if (!a || !this.hasAttribute(a.name)) throw new DOMException('the attribute is not on this element', 'NotFoundError');
+    this.removeAttribute(a.name);
+    return a;
+  });
+  value(E, 'setAttributeNode', function (a) { const old = this.getAttributeNode(a.name); this.setAttribute(a.name, a.value); return old; });
+  value(E, 'setAttributeNodeNS', function (a) { return this.setAttributeNode(a); });
   value(E, 'toggleAttribute', function (n, force) {
     const on = force === undefined ? !this.hasAttribute(n) : !!force;
     if (on) { if (!this.hasAttribute(n)) this.setAttribute(n, ''); } else this.removeAttribute(n);
@@ -390,6 +433,26 @@
     const w = big ? 1280 : 100, h = big ? 720 : 20;
     return { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h, toJSON() { return this; } };
   };
+  class DOMRectReadOnly {
+    constructor(x = 0, y = 0, width = 0, height = 0) { value(this, '_r', [+x, +y, +width, +height]); }
+    get x() { return this._r[0]; }
+    get y() { return this._r[1]; }
+    get width() { return this._r[2]; }
+    get height() { return this._r[3]; }
+    get top() { return Math.min(this.y, this.y + this.height); }
+    get bottom() { return Math.max(this.y, this.y + this.height); }
+    get left() { return Math.min(this.x, this.x + this.width); }
+    get right() { return Math.max(this.x, this.x + this.width); }
+    toJSON() { const { x, y, width, height, top, right, bottom, left } = this; return { x, y, width, height, top, right, bottom, left }; }
+    static fromRect(o = {}) { return new this(o.x, o.y, o.width, o.height); }
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x() { return this._r[0]; } set x(v) { this._r[0] = +v; }
+    get y() { return this._r[1]; } set y(v) { this._r[1] = +v; }
+    get width() { return this._r[2]; } set width(v) { this._r[2] = +v; }
+    get height() { return this._r[3]; } set height(v) { this._r[3] = +v; }
+  }
+  value(G, 'DOMRectReadOnly', DOMRectReadOnly); value(G, 'DOMRect', DOMRect);
   value(E, 'getBoundingClientRect', function () { return rect(this); });
   value(E, 'getClientRects', function () { return [rect(this)]; });
   for (const [p, k] of [['offsetWidth', 'width'], ['offsetHeight', 'height'], ['clientWidth', 'width'], ['clientHeight', 'height'], ['scrollWidth', 'width'], ['scrollHeight', 'height']]) {
@@ -522,7 +585,7 @@
   html('HTMLTitleElement', ['title'], (p) => define(p, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; }));
   html('HTMLMetaElement', ['meta'], (p) => { reflect(p, 'name'); reflect(p, 'content'); reflect(p, 'httpEquiv', 'http-equiv'); reflect(p, 'charset'); });
   html('HTMLLinkElement', ['link'], (p) => { reflect(p, 'href', 'href', 'url'); reflect(p, 'rel'); reflect(p, 'type'); reflect(p, 'as'); reflect(p, 'crossOrigin', 'crossorigin'); reflect(p, 'integrity'); reflect(p, 'media'); });
-  html('HTMLStyleElement', ['style'], (p) => { reflect(p, 'type'); reflect(p, 'media'); define(p, 'sheet', () => ({ cssRules: [], insertRule() { return 0; }, deleteRule() {} })); });
+  html('HTMLStyleElement', ['style'], (p) => { reflect(p, 'type'); reflect(p, 'media'); });
   html('HTMLScriptElement', ['script'], (p) => {
     reflect(p, 'src', 'src', 'url'); reflect(p, 'type'); reflect(p, 'charset'); reflect(p, 'crossOrigin', 'crossorigin');
     reflect(p, 'integrity'); reflect(p, 'referrerPolicy', 'referrerpolicy'); reflect(p, 'async', 'async', 'bool');
@@ -2452,8 +2515,69 @@
       maximize() { return this; }
       minimize() { return this; }
     }
+    // English names of common languages, regions, scripts and currencies; others answer with their code
+    const NAMES = {
+      language: { ar: 'Arabic', bn: 'Bangla', cs: 'Czech', da: 'Danish', de: 'German', el: 'Greek', en: 'English', es: 'Spanish',
+        fa: 'Persian', fi: 'Finnish', fil: 'Filipino', fr: 'French', he: 'Hebrew', hi: 'Hindi', hu: 'Hungarian', id: 'Indonesian',
+        it: 'Italian', ja: 'Japanese', ko: 'Korean', ms: 'Malay', ne: 'Nepali', nl: 'Dutch', no: 'Norwegian', nb: 'Norwegian Bokm\u00e5l',
+        pl: 'Polish', pt: 'Portuguese', ro: 'Romanian', ru: 'Russian', sk: 'Slovak', sv: 'Swedish', sw: 'Swahili', ta: 'Tamil',
+        te: 'Telugu', th: 'Thai', tr: 'Turkish', uk: 'Ukrainian', ur: 'Urdu', vi: 'Vietnamese', zh: 'Chinese' },
+      region: { AE: 'United Arab Emirates', AR: 'Argentina', AT: 'Austria', AU: 'Australia', BD: 'Bangladesh', BE: 'Belgium',
+        BR: 'Brazil', CA: 'Canada', CH: 'Switzerland', CL: 'Chile', CN: 'China', CO: 'Colombia', CZ: 'Czechia', DE: 'Germany',
+        DK: 'Denmark', EG: 'Egypt', ES: 'Spain', FI: 'Finland', FR: 'France', GB: 'United Kingdom', GR: 'Greece', HK: 'Hong Kong',
+        HU: 'Hungary', ID: 'Indonesia', IE: 'Ireland', IL: 'Israel', IN: 'India', IT: 'Italy', JP: 'Japan', KE: 'Kenya',
+        KR: 'South Korea', MX: 'Mexico', MY: 'Malaysia', NG: 'Nigeria', NL: 'Netherlands', NO: 'Norway', NP: 'Nepal',
+        NZ: 'New Zealand', PH: 'Philippines', PK: 'Pakistan', PL: 'Poland', PT: 'Portugal', RO: 'Romania', RU: 'Russia',
+        SA: 'Saudi Arabia', SE: 'Sweden', SG: 'Singapore', TH: 'Thailand', TR: 'T\u00fcrkiye', TW: 'Taiwan', UA: 'Ukraine',
+        US: 'United States', VN: 'Vietnam', ZA: 'South Africa', '001': 'world', '150': 'Europe', '419': 'Latin America' },
+      script: { Arab: 'Arabic', Cyrl: 'Cyrillic', Deva: 'Devanagari', Grek: 'Greek', Hans: 'Simplified Han', Hant: 'Traditional Han',
+        Hebr: 'Hebrew', Jpan: 'Japanese', Kore: 'Korean', Latn: 'Latin', Thai: 'Thai' },
+      currency: { USD: 'US Dollar', EUR: 'Euro', GBP: 'British Pound', JPY: 'Japanese Yen', INR: 'Indian Rupee', CNY: 'Chinese Yuan',
+        KRW: 'South Korean Won', CAD: 'Canadian Dollar', AUD: 'Australian Dollar', NPR: 'Nepalese Rupee' },
+    };
+    class DisplayNames {
+      constructor(locales, o = {}) {
+        if (!o || !o.type) throw new TypeError('Intl.DisplayNames needs a type');
+        this._o = { locale: LOCALE, style: o.style || 'long', type: o.type, fallback: o.fallback || 'code', languageDisplay: o.languageDisplay || 'dialect' };
+      }
+      of(code) {
+        const c = String(code), t = this._o.type;
+        let name;
+        if (t === 'language') {
+          const [lang, ...rest] = c.split(/[-_]/), base = NAMES.language[lang.toLowerCase()];
+          const region = rest.find((x) => /^[A-Za-z]{2}$|^\d{3}$/.test(x));
+          name = base && region ? `${base} (${NAMES.region[region.toUpperCase()] || region.toUpperCase()})` : base;
+        } else if (t === 'region') name = NAMES.region[c.toUpperCase()];
+        else if (t === 'script') name = NAMES.script[c[0].toUpperCase() + c.slice(1).toLowerCase()];
+        else if (t === 'currency') name = NAMES.currency[c.toUpperCase()];
+        return name !== undefined ? name : this._o.fallback === 'none' ? undefined : c;
+      }
+      resolvedOptions() { return Object.assign({}, this._o); }
+      static supportedLocalesOf(l) { return canon(l); }
+    }
+    // graphemes (code points, with combining marks and joiners kept together), words and sentences
+    class Segmenter {
+      constructor(locales, o = {}) { this._o = { locale: LOCALE, granularity: o.granularity || 'grapheme' }; }
+      segment(input) {
+        const str = String(input), g = this._o.granularity;
+        const re = g === 'word' ? /[\p{L}\p{N}_'\u2019]+|\s+|[^\p{L}\p{N}_\s]/gu
+          : g === 'sentence' ? /[^.!?\u3002]+(?:[.!?\u3002]+\s*|$)|[.!?\u3002]+\s*/gu
+          : /\P{M}\p{M}*(?:\u200d\P{M}\p{M}*)*|\p{M}+/gu;
+        const out = [];
+        for (const m of str.matchAll(re)) {
+          if (!m[0]) continue;
+          const seg = { segment: m[0], index: m.index, input: str };
+          if (g === 'word') seg.isWordLike = /[\p{L}\p{N}]/u.test(m[0]);
+          out.push(seg);
+        }
+        const segs = { [Symbol.iterator]: () => out[Symbol.iterator](), containing: (i = 0) => out.find((x) => i >= x.index && i < x.index + x.segment.length) };
+        return segs;
+      }
+      resolvedOptions() { return Object.assign({}, this._o); }
+      static supportedLocalesOf(l) { return canon(l); }
+    }
     W('Intl', {
-      NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Locale,
+      NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Locale, DisplayNames, Segmenter,
       getCanonicalLocales: canon,
       supportedValuesOf: (k) => ({ currency: Object.keys(CURRENCY), timeZone: ['UTC'], unit: ['byte', 'second'] }[k] || []),
     });
@@ -2867,10 +2991,31 @@
     }
     unobserve() {} disconnect() {} takeRecords() { return []; }
   }
+  // One entry per observed element, once: its content box (inside padding and border) and border box,
+  // in each of the forms pages read (contentRect, contentBoxSize, borderBoxSize, device pixels).
+  const resizeEntry = (el) => {
+    const r = rect(el);
+    let pl = 0, pt = 0, pr = 0, pb = 0;
+    try {
+      const cs = getComputedStyle(el), n = (k) => parseFloat(cs.getPropertyValue(k)) || 0;
+      pl = n('padding-left') + n('border-left-width'); pr = n('padding-right') + n('border-right-width');
+      pt = n('padding-top') + n('border-top-width'); pb = n('padding-bottom') + n('border-bottom-width');
+    } catch (e) {}
+    const w = Math.max(0, r.width - pl - pr), h = Math.max(0, r.height - pt - pb);
+    const size = (inlineSize, blockSize) => Object.freeze([Object.freeze({ inlineSize, blockSize })]);
+    const dpr = G.devicePixelRatio || 1;
+    return { target: el, contentRect: new DOMRectReadOnly(pl, pt, w, h), contentBoxSize: size(w, h),
+      borderBoxSize: size(r.width, r.height), devicePixelContentBoxSize: size(Math.round(w * dpr), Math.round(h * dpr)) };
+  };
   class ResizeObserver {
-    constructor(cb) { this._cb = cb; }
-    observe(el) { native.post(() => this._cb([{ target: el, contentRect: rect(el), borderBoxSize: [{ inlineSize: rect(el).width, blockSize: rect(el).height }] }], this)); }
-    unobserve() {} disconnect() {}
+    constructor(cb) { this._cb = cb; this._els = new Set(); }
+    observe(el) {
+      if (this._els.has(el)) return;
+      this._els.add(el);
+      native.post(() => { if (this._els.has(el)) this._cb([resizeEntry(el)], this); });
+    }
+    unobserve(el) { this._els.delete(el); }
+    disconnect() { this._els.clear(); }
   }
   W('MutationObserver', MutationObserver); W('WebKitMutationObserver', MutationObserver);
   W('IntersectionObserver', IntersectionObserver); W('ResizeObserver', ResizeObserver);
@@ -3605,6 +3750,55 @@
     }
     return rules.filter(Boolean);
   };
+  // CSSOM rules over a sheet's text: a rule is the text of one, found by its path of indexes (a rule
+  // inside @media is [i, j]); editing one writes the sheet's text again.
+  const insertAt = (rules, rule, index) => {
+    index = index === undefined ? 0 : Number(index);
+    if (!(index >= 0 && index <= rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
+    rules.splice(index, 0, toStr(rule).trim());
+    return index;
+  };
+  const deleteAt = (rules, index) => {
+    if (!(index >= 0 && index < rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
+    rules.splice(index, 1);
+  };
+  const editIn = (text, path, fn) => {
+    const rules = splitRules(text);
+    if (!path.length) { const res = fn(rules); return [rules.join('\n'), res]; }
+    const rule = rules[path[0]], open = rule.indexOf('{');
+    const [inner, res] = editIn(rule.slice(open + 1, rule.lastIndexOf('}')), path.slice(1), fn);
+    rules[path[0]] = rule.slice(0, open + 1) + inner + '}';
+    return [rules.join('\n'), res];
+  };
+  const editRules = (sheet, path, fn) => { const [text, res] = editIn(sheet._text, path, fn); sheet.replaceSync(text); return res; };
+  const GROUPS = { media: 4, supports: 12, container: 0, layer: 0, document: 13, scope: 0 };
+  const rulesOf = (sheet, texts, path, parentRule = null) => listOf(texts.map((cssText, i) => {
+    const r = { cssText, parentStyleSheet: sheet, parentRule };
+    const at = /^@([\w-]+)\s*([^{]*)\{/.exec(cssText);
+    if (at && at[1] in GROUPS) {
+      const where = [...path, i];
+      r.type = GROUPS[at[1]];
+      r.conditionText = at[2].trim();
+      if (at[1] === 'media') r.media = { mediaText: r.conditionText, length: 1, item: () => r.conditionText };
+      define(r, 'cssRules', () => {
+        let t = sheet._text;  // the rule as it is now: rules inserted into it since change its text
+        for (const k of where) { const rule = splitRules(t)[k] || '{}'; t = rule.slice(rule.indexOf('{') + 1, rule.lastIndexOf('}')); }
+        return rulesOf(sheet, splitRules(t), where, r);
+      });
+      r.insertRule = (rule, index) => editRules(sheet, where, (rules) => insertAt(rules, rule, index));
+      r.deleteRule = (index) => editRules(sheet, where, (rules) => deleteAt(rules, index));
+    } else if (at) {
+      r.type = at[1] === 'keyframes' ? 7 : at[1] === 'font-face' ? 5 : at[1] === 'page' ? 6 : 0;
+      if (r.type === 7) r.name = at[2].trim();
+    } else {
+      const open = cssText.indexOf('{');
+      r.type = 1;
+      r.selectorText = cssText.slice(0, open).trim();
+      const body = cssText.slice(open + 1, cssText.lastIndexOf('}')).trim();
+      r.style = { cssText: body, getPropertyValue: (n) => { const m = new RegExp('(?:^|;)\\s*' + n + '\\s*:\\s*([^;]*)').exec(body); return m ? m[1].trim() : ''; } };
+    }
+    return r;
+  }));
   class CSSStyleSheet {
     constructor(opts = {}) {
       Object.defineProperty(this, '_text', { value: '', writable: true });
@@ -3613,28 +3807,36 @@
       this.href = null; this.ownerNode = null; this.ownerRule = null; this.parentStyleSheet = null;
       this.title = null; this.type = 'text/css';
     }
-    get cssRules() { return listOf(splitRules(this._text).map((cssText) => ({ cssText, parentStyleSheet: this }))); }
+    get cssRules() { return rulesOf(this, splitRules(this._text), []); }
     get rules() { return this.cssRules; }
     replaceSync(text) { this._text = toStr(text); const o = sheetOwners.get(this); if (o) o.forEach(pushAdopted); }
     replace(text) { try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
-    insertRule(rule, index = 0) {
-      const rules = splitRules(this._text);
-      if (index < 0 || index > rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
-      rules.splice(index, 0, toStr(rule));
-      this.replaceSync(rules.join('\n'));
-      return index;
-    }
-    deleteRule(index) {
-      const rules = splitRules(this._text);
-      if (!(index >= 0 && index < rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
-      rules.splice(index, 1);
-      this.replaceSync(rules.join('\n'));
-    }
+    insertRule(rule, index = 0) { return editRules(this, [], (rules) => insertAt(rules, rule, index)); }
+    deleteRule(index) { editRules(this, [], (rules) => deleteAt(rules, index)); }
     addRule(sel, style, index) { return this.insertRule(`${sel} { ${style} }`, index === undefined ? splitRules(this._text).length : index); }
     removeRule(i) { this.deleteRule(i || 0); }
   }
   W('CSSStyleSheet', CSSStyleSheet);
   W('StyleSheet', CSSStyleSheet);
+  // A <style>'s sheet is its text: rules inserted (CSS-in-JS libraries insert theirs one by one) are
+  // written into the element, so they style the page as they do in browsers. One sheet per element.
+  const elementSheets = new WeakMap();
+  define(byTag.get('style'), 'sheet', function () {
+    if (!this.isConnected) return null;
+    let sh = elementSheets.get(this);
+    if (!sh) {
+      sh = Object.create(CSSStyleSheet.prototype);
+      const el = this;
+      Object.defineProperty(sh, '_text', { get: () => el.textContent, set: (v) => { if (el.textContent !== v) el.textContent = v; } });
+      Object.assign(sh, { disabled: false, href: null, ownerNode: el, ownerRule: null, parentStyleSheet: null, title: el.getAttribute('title'), type: 'text/css' });
+      sh.media = { mediaText: el.getAttribute('media') || '', length: 0 };
+      elementSheets.set(this, sh);
+    }
+    return sh;
+  });
+  define(Document.prototype, 'styleSheets', function () {
+    return listOf([...this.querySelectorAll('style')].map((el) => el.sheet).filter(Boolean));
+  });
   for (const P of [Document.prototype, ShadowRoot.prototype]) {
     define(P, 'adoptedStyleSheets', function () { return adoptedOf.get(this) || []; }, function (list) {
       const sheets = Array.from(list || []);

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What sites' frameworks use</title></head><body>
+<div id=a lang="en-GB"><p id=p><b id=b>x</b><input id=i></p></div><script>
+// Gaps found on real sites (Next.js, React hydration, CSS-in-JS libraries, Intl in menus): each of these
+// threw before and stopped the page's script.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')+'='+JSON.stringify(v)); };
+(async()=>{
+  // ResizeObserver entries in every form (Next.js reads contentBoxSize[0])
+  const entry = await new Promise((res) => new ResizeObserver((es) => res(es[0])).observe(document.getElementById('a')));
+  ok('resize sizes', [!!entry.contentBoxSize[0], !!entry.borderBoxSize[0], !!entry.devicePixelContentBoxSize[0], entry.contentRect instanceof DOMRectReadOnly], [true, true, true, true]);
+  ok('DOMRect', [new DOMRect(1, 2, 3, 4).right, DOMRect.fromRect({ width: 5 }).width], [4, 5]);
+  // React hydration: attribute nodes
+  const p = document.getElementById('p'); p.setAttribute('data-x', '1'); p.removeAttributeNode(p.getAttributeNode('data-x'));
+  ok('removeAttributeNode', p.hasAttribute('data-x'), false);
+  // Intl as menus use it
+  ok('DisplayNames', [new Intl.DisplayNames(['en'], { type: 'region' }).of('NP'), new Intl.DisplayNames(['en'], { type: 'language' }).of('fr')], ['Nepal', 'French']);
+  ok('Segmenter', [...new Intl.Segmenter('en', { granularity: 'word' }).segment('Hi there!')].filter((s) => s.isWordLike).map((s) => s.segment), ['Hi', 'there']);
+  // CSS-in-JS: rules inserted into a <style>'s sheet, inside @media groups too
+  const st = document.createElement('style'); document.head.appendChild(st);
+  st.sheet.insertRule('@media all{}', 0); st.sheet.insertRule('#b{color:red}', 1);
+  const g = st.sheet.cssRules[0]; g.insertRule('#b{font-weight:bold}', 0);
+  ok('sheet', [st.sheet === st.sheet, st.sheet.cssRules.length, g.cssRules.length, g.cssRules[0].selectorText, document.styleSheets.length > 0], [true, 2, 1, '#b', true]);
+  ok('sheet text', /@media all\s*\{\s*#b\{font-weight:bold\}\s*\}/.test(st.textContent), true);
+  // selectors lexbor cannot match
+  document.getElementById('i').focus();
+  const a = document.getElementById('a');
+  ok('focus-within', [a.matches(':focus-within'), document.getElementById('b').matches(':focus-within')], [true, false]);
+  ok('scope', [p.querySelectorAll(':scope > b').length, a.querySelectorAll(':scope > b').length, p.hasAttribute('lwv-scope')], [1, 0, false]);
+  ok('others', [p.matches(':lang(en)'), a.matches(':visited'), document.getElementById('i').matches(':focus-visible')], [true, false, true]);
+})().catch((e)=>failed.push('threw-'+(e&&e.name)+'-'+(e&&e.message))).finally(()=>{
+  fetch(failed.length ? '/stream/sites-fail.m3u8?failed=' + encodeURIComponent(failed.join(',')) : '/stream/sites-pass.m3u8').catch(function () {});
+});
+</script></body></html>

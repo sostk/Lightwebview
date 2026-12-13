@@ -17,7 +17,8 @@ cannot embed the system browser, and for any Linux device.
 * **Network:** libcurl, loaded at run time (`libcurl.so.4`), with a cookie jar.
 * **The browser environment** (`src/prelude.js`): events, DOM interfaces, timers,
   `fetch` (with streamed bodies: `ReadableStream`, `WritableStream`, `TransformStream` and the
-  text encoding streams), `XMLHttpRequest`, `URL`, storage, `postMessage`, iframes (each with
+  text encoding streams), `XMLHttpRequest`, `URL`, storage, `postMessage`, a CSSOM over `<style>`
+  elements (`insertRule` writes into them, as CSS-in-JS libraries need), iframes (each with
   its own global object), `document.write`, module scripts, and media elements
   and `MediaSource` that accept a stream without playing it (headless) or
   play it through the app's media host.
