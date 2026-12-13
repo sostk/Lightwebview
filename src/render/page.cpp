@@ -137,16 +137,26 @@ struct Page::Impl {
     size_t image_id(Frame *f, const std::string &src, const std::string &base);
     void publish(DisplayList dl);
     void collect_focusables(View *v, FocusList &list);
-    lxb_dom_node_t *focusable_node(uintptr_t id) const;  // of the last list, or null
-    std::vector<lxb_dom_node_t *> focus_nodes;         // the last list's focusables
-    lxb_html_document_t *focus_doc = nullptr;           // the document they are in (its generation)
-    uint64_t focus_gen = 0;
+    // A frame's focusables, offset by where its document starts in the main one and kept to `clip`
+    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth);
+    // The last list's focusables, each with its frame and that frame's document (and generation) then
+    struct FocusNode {
+        Frame *frame;
+        lxb_dom_node_t *node;
+        lxb_html_document_t *doc;
+        uint64_t gen;
+    };
+    std::vector<FocusNode> focus_nodes;
+    const FocusNode *focus_entry(uintptr_t id) const;  // of the last list, still in its document, or null
+    bool live(const Frame *f) const;
+    Frame *focus_frame = nullptr;  // the frame the remote's focus is in (null: the main one)
+    Frame *active_frame() const;   // focus_frame while it lives, else the main frame
     std::shared_ptr<const FocusList> focus_list = std::make_shared<FocusList>();  // under list_mutex
     bool focus_dirty = false;
     std::chrono::steady_clock::time_point focus_made{};
     lxb_dom_node_t *focus_seen = nullptr, *focus_asked = nullptr;  // focused at the last list; by Page::focus
     uint64_t page_moves = 0;
-    void call(const char *hook, JSValue arg);           // the main document's hooks.<hook>(arg)
+    void call(const char *hook, JSValue arg, Frame *f = nullptr);  // hooks.<hook>(arg) of f (the main frame)
 };
 
 class View : public litehtml::document_container {
@@ -299,6 +309,22 @@ class View : public litehtml::document_container {
         if (it->second->css().get_visibility() != litehtml::visibility_visible) return false;
         for (litehtml::element::ptr e = it->second; e; e = e->parent())
             if (e->css().get_opacity() <= 0.01f) return false;
+        return true;
+    }
+
+    // An iframe's document box (inside its border and padding), in this document.
+    bool frame_box(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
+        double r[4];
+        if (!rect_of(node, r, memo)) return false;
+        const auto &css = el_of_.find(node)->second->css();
+        const double l = css.get_borders().left.width.val() + css.get_padding().left.val();
+        const double t = css.get_borders().top.width.val() + css.get_padding().top.val();
+        const double rt = css.get_borders().right.width.val() + css.get_padding().right.val();
+        const double b = css.get_borders().bottom.width.val() + css.get_padding().bottom.val();
+        out[0] = r[0] + l;
+        out[1] = r[1] + t;
+        out[2] = std::max(0.0, r[2] - l - rt);
+        out[3] = std::max(0.0, r[3] - t - b);
         return true;
     }
 
@@ -1811,9 +1837,14 @@ static bool typed_into(lxb_dom_node_t *n) {
 
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
     focus_nodes.clear();
-    Frame *f = b.main;
-    focus_doc = f->doc;
-    focus_gen = f->generation;
+    const double all[4] = {-1e9, -1e9, 2e9, 2e9};
+    collect_in(b.main, v, 0, 0, all, dl, 0);
+}
+
+// Elements in frames come into the list as the main document's are: in document order, the frame's
+// in place of its <iframe>, placed where the frame shows them and only where it shows them.
+void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth) {
+    Frame *active = active_frame();
     View::Placements memo;
     for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
         bool descend = true;
@@ -1821,14 +1852,34 @@ void Page::Impl::collect_focusables(View *v, FocusList &dl) {
             const auto t = n->local_name;
             if (t == LXB_TAG_HEAD || t == LXB_TAG_TEMPLATE || t == LXB_TAG_SCRIPT || t == LXB_TAG_STYLE || t == LXB_TAG_SVG) {
                 descend = false;  // nothing the remote focuses
+            } else if (t == LXB_TAG_IFRAME || t == LXB_TAG_FRAME) {
+                descend = false;
+                auto ch = f->children.find(n);
+                auto cv = ch != f->children.end() && ch->second->doc != nullptr ? views.find(ch->second) : views.end();
+                double box[4];
+                if (depth < 8 && cv != views.end() && v->shown(n) && v->frame_box(n, box, &memo) && box[2] > 0 && box[3] > 0) {
+                    const double x0 = std::max(clip[0], box[0] + ox), y0 = std::max(clip[1], box[1] + oy);
+                    const double x1 = std::min(clip[0] + clip[2], box[0] + ox + box[2]);
+                    const double y1 = std::min(clip[1] + clip[3], box[1] + oy + box[3]);
+                    if (x1 > x0 && y1 > y0) {
+                        const double inner[4] = {x0, y0, x1 - x0, y1 - y0};
+                        collect_in(ch->second, cv->second.get(), box[0] + ox, box[1] + oy, inner, dl, depth + 1);
+                    }
+                }
             } else if (focusable(n)) {
                 double r[4];
                 if (v->rect_of(n, r, &memo) && r[2] > 0 && r[3] > 0 && v->shown(n)) {
-                    dl.items.push_back({Box{static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]),
-                                                 static_cast<float>(r[3])},
-                                             reinterpret_cast<uintptr_t>(n), typed_into(n)});
-                    focus_nodes.push_back(n);
-                    if (n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
+                    // kept to the frame's box: half a button outside it is the half the remote can reach
+                    const double x0 = std::max(clip[0], r[0] + ox), y0 = std::max(clip[1], r[1] + oy);
+                    const double x1 = std::min(clip[0] + clip[2], r[0] + ox + r[2]);
+                    const double y1 = std::min(clip[1] + clip[3], r[1] + oy + r[3]);
+                    if (x1 > x0 && y1 > y0) {
+                        dl.items.push_back({Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0),
+                                                static_cast<float>(y1 - y0)},
+                                            reinterpret_cast<uintptr_t>(n), typed_into(n)});
+                        focus_nodes.push_back({f, n, f->doc, f->generation});
+                        if (f == active && n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
+                    }
                 }
             }
         }
@@ -1840,6 +1891,15 @@ void Page::Impl::collect_focusables(View *v, FocusList &dl) {
         }
     }
 }
+
+bool Page::Impl::live(const Frame *f) const {
+    if (f == nullptr) return false;
+    for (auto &fr : b.frames)
+        if (fr.get() == f) return f->doc != nullptr && f->ctx != nullptr;
+    return false;
+}
+
+Frame *Page::Impl::active_frame() const { return focus_frame != nullptr && live(focus_frame) ? focus_frame : b.main; }
 
 bool Page::update_focus_list(int interval_ms) {
     Impl &p = *impl_;
@@ -1853,7 +1913,8 @@ bool Page::update_focus_list(int interval_ms) {
     auto it = f != nullptr ? p.views.find(f) : p.views.end();
     if (it != p.views.end() && f->doc != nullptr) p.collect_focusables(it->second.get(), *list);
     else p.focus_nodes.clear();
-    lxb_dom_node_t *now_focused = f != nullptr ? f->focused : nullptr;
+    Frame *af = p.active_frame();
+    lxb_dom_node_t *now_focused = af != nullptr ? af->focused : nullptr;
     if (now_focused != p.focus_seen) {
         p.focus_seen = now_focused;
         if (now_focused != p.focus_asked) ++p.page_moves;
@@ -1869,17 +1930,18 @@ std::shared_ptr<const FocusList> Page::focus_list() const {
     return impl_->focus_list;
 }
 
-lxb_dom_node_t *Page::Impl::focusable_node(uintptr_t id) const {
-    // Only the current document's: an id from a list made before a navigation names freed nodes.
-    if (b.main == nullptr || b.main->doc != focus_doc || b.main->generation != focus_gen) return nullptr;
-    for (lxb_dom_node_t *n : focus_nodes) {
-        if (reinterpret_cast<uintptr_t>(n) == id) return n;
+const Page::Impl::FocusNode *Page::Impl::focus_entry(uintptr_t id) const {
+    // Only of documents still shown: an id from a list made before a navigation names freed nodes.
+    for (const FocusNode &e : focus_nodes) {
+        if (reinterpret_cast<uintptr_t>(e.node) != id) continue;
+        if (!live(e.frame) || e.frame->doc != e.doc || e.frame->generation != e.gen) return nullptr;
+        return &e;
     }
     return nullptr;
 }
 
-void Page::Impl::call(const char *hook, JSValue arg) {
-    Frame *f = b.main;
+void Page::Impl::call(const char *hook, JSValue arg, Frame *f) {
+    if (f == nullptr) f = b.main;
     b.active = f;
     b.call_hook(f, hook, arg);
     JS_FreeValue(f->ctx, arg);
@@ -1888,29 +1950,37 @@ void Page::Impl::call(const char *hook, JSValue arg) {
 
 void Page::focus(uintptr_t id) {
     Impl &p = *impl_;
-    Frame *f = p.b.main;
-    if (f == nullptr || f->ctx == nullptr) return;
-    lxb_dom_node_t *n = id != 0 ? p.focusable_node(id) : nullptr;
-    if (id != 0 && n == nullptr) return;  // gone since the list was made
+    if (p.b.main == nullptr || p.b.main->ctx == nullptr) return;
+    const Impl::FocusNode *e = id != 0 ? p.focus_entry(id) : nullptr;
+    if (id != 0 && e == nullptr) return;  // gone since the list was made
+    Frame *f = e != nullptr ? e->frame : p.active_frame();
+    lxb_dom_node_t *n = e != nullptr ? e->node : nullptr;
+    // Focus going to another frame leaves the one it was in: that frame's element blurs.
+    Frame *was = p.active_frame();
+    p.focus_frame = f == p.b.main ? nullptr : f;
     p.focus_asked = n;
-    p.call("focus", n != nullptr ? p.b.wrap(f, n) : JS_NULL);
+    if (was != f && was != nullptr && was->ctx != nullptr && was->focused != nullptr) p.call("focus", JS_NULL, was);
+    p.call("focus", n != nullptr ? p.b.wrap(f, n) : JS_NULL, f);
 }
 
 bool Page::focused_is_text() {
-    Frame *f = impl_->b.main;
+    Frame *f = impl_->active_frame();
     return f != nullptr && f->focused != nullptr && typed_into(f->focused);
 }
 
 bool Page::activate() {
     Impl &p = *impl_;
-    Frame *f = p.b.main;
+    Frame *f = p.active_frame();
     if (f == nullptr || f->focused == nullptr) return false;
     if (typed_into(f->focused)) return true;  // the host opens its keyboard; no click
     double r[4];
     auto it = p.views.find(f);
     if (it == p.views.end() || !it->second->rect_of(f->focused, r)) return false;
-    // A click at its centre: on the element itself, even when something is drawn over it.
-    const float x = static_cast<float>(r[0] + r[2] / 2) - p.sx.load(), y = static_cast<float>(r[1] + r[3] / 2) - p.sy.load();
+    // A click at its centre: on the element itself, even when something is drawn over it. Points are
+    // the frame's own (only the main document scrolls).
+    const bool main = f == p.b.main;
+    const float x = static_cast<float>(r[0] + r[2] / 2) - (main ? p.sx.load() : 0.f);
+    const float y = static_cast<float>(r[1] + r[3] / 2) - (main ? p.sy.load() : 0.f);
     JSValue el = p.b.wrap(f, f->focused);
     JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "click");
     JSValue args[3] = {el, JS_NewFloat64(f->ctx, x), JS_NewFloat64(f->ctx, y)};
@@ -1925,15 +1995,15 @@ bool Page::activate() {
 }
 
 void Page::type_text(const std::string &utf8) {
-    Frame *f = impl_->b.main;
+    Frame *f = impl_->active_frame();
     if (f == nullptr || f->ctx == nullptr) return;
-    impl_->call("type", JS_NewStringLen(f->ctx, utf8.data(), utf8.size()));
+    impl_->call("type", JS_NewStringLen(f->ctx, utf8.data(), utf8.size()), f);
 }
 
 void Page::edit_key(const std::string &key) {
-    Frame *f = impl_->b.main;
+    Frame *f = impl_->active_frame();
     if (f == nullptr || f->ctx == nullptr) return;
-    impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()));
+    impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()), f);
 }
 
 // --- Page --------------------------------------------------------------------------------------------
@@ -1975,7 +2045,7 @@ bool Page::update() {
         p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
         // The old document's focusables are freed: no list names them, and the new one comes at once.
         p.focus_nodes.clear();
-        p.focus_doc = nullptr;
+        p.focus_frame = nullptr;
         {
             std::lock_guard<std::mutex> lock(p.list_mutex);
             auto empty = std::make_shared<FocusList>();

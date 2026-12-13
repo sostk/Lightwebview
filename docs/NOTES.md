@@ -16,7 +16,8 @@ cannot embed the system browser, and for any Linux device.
   later (lexbor also has a CSS parser and style module).
 * **Network:** libcurl, loaded at run time (`libcurl.so.4`), with a cookie jar.
 * **The browser environment** (`src/prelude.js`): events, DOM interfaces, timers,
-  `fetch`, `XMLHttpRequest`, `URL`, storage, `postMessage`, iframes (each with
+  `fetch` (with streamed bodies: `ReadableStream`, `WritableStream`, `TransformStream` and the
+  text encoding streams), `XMLHttpRequest`, `URL`, storage, `postMessage`, iframes (each with
   its own global object), `document.write`, module scripts, and media elements
   and `MediaSource` that accept a stream without playing it (headless) or
   play it through the app's media host.
@@ -127,8 +128,7 @@ or stop the page when a URL it wants appears.
   AV1, HDR, EME.
 
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
-text selection, `:focus` styles (the ring is the WebView's), focus inside
-iframes, `<select>` lists, `position: fixed` (scrolls with the
+text selection, `:focus` styles (the ring is the WebView's), `<select>` lists, `position: fixed` (scrolls with the
 page), seeking from the media controls, italic and
 monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the

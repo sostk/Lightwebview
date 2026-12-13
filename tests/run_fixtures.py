@@ -35,6 +35,7 @@ CASES = {
     "gaps.html": (["/stream/gaps-pass.m3u8"], ["gaps-fail"]),
     "idb.html": (["/stream/idb-pass.m3u8"], ["idb-fail"]),
     "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),
+    "streams.html": (["/stream/streams-pass.m3u8"], ["streams-fail"]),
 }
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}

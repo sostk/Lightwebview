@@ -24,7 +24,7 @@ to find the stream URL a player page builds.
   Video plays on the TV's hardware video plane, or in software on a PC.
 - **Images and SVG:** `<img>` with load events, inline SVG, SVG images and backgrounds.
 - **`lwv::WebView`**, a kit view an app places wherever it likes:
-  - **Remote control:** the arrows move a focus ring between links, buttons and fields, and scroll
+  - **Remote control:** the arrows move a focus ring between links, buttons and fields (in iframes too, such as an embedded player's play button), and scroll
     when there is nothing to move to. OK clicks the focused element; on a text field it opens LG's
     on-screen keyboard. Back goes back.
   - **Page events:** load started and finished, URL changed, title changed, and a hook to cancel

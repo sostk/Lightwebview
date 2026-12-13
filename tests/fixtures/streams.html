@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Streams</title></head><body><script>
+// What pages do with streams: Next.js's flight data (a ReadableStream fed by the page and read with a
+// streaming TextDecoder), fetch bodies read chunk by chunk, pipes through transforms, tee, BYOB reads.
+const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')+'='+JSON.stringify(v)); };
+const collect=async(rs)=>{ const out=[]; for await (const c of rs) out.push(c); return out; };
+(async()=>{
+  ok('globals', ['ReadableStream','WritableStream','TransformStream','TextEncoderStream','TextDecoderStream','ByteLengthQueuingStrategy','CountQueuingStrategy','ReadableStreamDefaultReader'].map(n=>typeof window[n]), Array(8).fill('function'));
+  // Next.js: chunks enqueued as the page streams them in, closed at DOMContentLoaded
+  let ctl; const flight=new ReadableStream({start(c){ ctl=c; }});
+  const enc=new TextEncoder(); ctl.enqueue(enc.encode('0:["$","div"')); setTimeout(()=>{ ctl.enqueue(enc.encode(',null,{}]\n')); ctl.close(); },10);
+  const reader=flight.getReader(); const dec=new TextDecoder(); let text='';
+  for(;;){ const {value,done}=await reader.read(); if(done) break; text+=dec.decode(value,{stream:true}); }
+  text+=dec.decode(); ok('flight', text, '0:["$","div",null,{}]\n');
+  // a character cut between chunks
+  const euro=enc.encode('€'); const d2=new TextDecoder();
+  ok('split utf8', d2.decode(euro.subarray(0,1),{stream:true})+d2.decode(euro.subarray(1),{stream:true})+d2.decode(), '€');
+  ok('pull', await collect(new ReadableStream({n:0, pull(c){ if(this.n<3) c.enqueue(this.n++); else c.close(); }})), [0,1,2]);
+  ok('error', await new ReadableStream({start(c){ c.error(new Error('x')); }}).getReader().read().then(()=>'no',e=>e.message), 'x');
+  // fetch: body as a stream, bodyUsed, clone
+  const r=await fetch('/fixtures/api.json'); const r2=r.clone();
+  const bytes=[]; for await (const c of r.body) bytes.push(...c);
+  ok('body stream', JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))).stream!==undefined, true);
+  ok('bodyUsed', r.bodyUsed, true); ok('clone text', typeof (await r2.json()), 'object');
+  ok('response from stream', await new Response(new ReadableStream({start(c){ c.enqueue(enc.encode('a')); c.enqueue(enc.encode('b')); c.close(); }})).text(), 'ab');
+  ok('blob stream', await new Response(new Blob(['xyz']).stream()).text(), 'xyz');
+  // pipeThrough: text decoding and a transform
+  const upper=new TransformStream({transform(chunk,c){ c.enqueue(chunk.toUpperCase()); }});
+  const piped=new Blob(['hello ','world']).stream().pipeThrough(new TextDecoderStream()).pipeThrough(upper);
+  ok('pipeThrough', (await collect(piped)).join(''), 'HELLO WORLD');
+  // pipeTo a WritableStream
+  const got=[]; await ReadableStream.from(['a','b','c']).pipeTo(new WritableStream({write(c){ got.push(c); }}));
+  ok('pipeTo', got, ['a','b','c']);
+  const w=new WritableStream({write(){}}).getWriter(); await w.ready; await w.write(1); await w.close(); ok('writer', await w.closed, undefined);
+  const [t1,t2]=ReadableStream.from([1,2]).tee(); ok('tee', [await collect(t1), await collect(t2)], [[1,2],[1,2]]);
+  const bs=new ReadableStream({type:'bytes', start(c){ c.enqueue(new Uint8Array([1,2,3,4,5])); c.close(); }});
+  const br=bs.getReader({mode:'byob'}); const a=await br.read(new Uint8Array(3)); const b=await br.read(new Uint8Array(3));
+  ok('byob', [[...a.value],[...b.value]], [[1,2,3],[4,5]]);
+  ok('encoder stream', [...(await collect(ReadableStream.from(['hi']).pipeThrough(new TextEncoderStream())))[0]], [104,105]);
+})().catch((e)=>failed.push('threw-'+(e&&e.name)+'-'+(e&&e.message))).finally(()=>{
+  fetch(failed.length ? '/stream/streams-fail.m3u8?failed=' + encodeURIComponent(failed.join(',')) : '/stream/streams-pass.m3u8').catch(function () {});
+});
+</script></body></html>
