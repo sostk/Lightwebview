@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "lightwebview.hpp"
+#include "crypto.hpp"
 #include "mse.hpp"
 #include "net.hpp"
 #include "wasm_js.hpp"

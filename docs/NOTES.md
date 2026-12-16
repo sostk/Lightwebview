@@ -269,6 +269,9 @@ system's): curl licence. `webview/`, `viewer/` and `examples/` link the native
 app kit and are GPL-3.0-or-later, as is any app using `lwv::WebView`; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
 as built.
 
-## Rejected promises
+## crypto.subtle
+
+`src/crypto.cpp` has its own hashes and ciphers, so nothing depends on which OpenSSL a TV has. They are written
+for speed and not against timing attacks from the same device. `crypto.html`'s answers come from Node.
 
 A rejected promise is reported after the waiting jobs have run, if nothing handles it by then.

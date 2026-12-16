@@ -1405,6 +1405,7 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
     JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, opt.viewport_height));
     JS_SetPropertyStr(f->ctx, nat, "domStorage", JS_NewBool(f->ctx, opt.dom_storage));
+    crypto::install(f->ctx, nat);
     f->wasm = wasm_begin(f->ctx, nat, [this] { return !out_of_time(); });
     install_dom(this, f, nat);
     JSValue fn = JS_Eval(f->ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL);

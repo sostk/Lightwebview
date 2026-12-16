@@ -19,6 +19,8 @@ to find the stream URL a player page builds.
   custom elements and shadow DOM, `postMessage`, `history`, storage.
 - **WebAssembly** by an interpreter of its own (2.0 without vectors): externref and growing tables, as
   wasm-bindgen's output needs, several results, bulk memory, streaming compilation.
+- `crypto.subtle` on secure pages: SHA-1/2, HMAC, AES (CBC, CTR, GCM), PBKDF2 and HKDF; no
+  public-key algorithms.
 - **HTML and CSS selectors** by [lexbor](https://github.com/lexbor/lexbor). **Layout** by
   [litehtml](https://github.com/litehtml/litehtml), patched so that a DOM change restyles only the
   part it touched.

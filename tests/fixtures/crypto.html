@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<title>crypto</title>
+<script>
+// crypto.subtle: each algorithm against a result from another implementation, and what it must refuse.
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const text = (s) => new TextEncoder().encode(s);
+const from = (n, at = 0) => Uint8Array.from({ length: n }, (_, i) => i + at);
+const S = crypto.subtle, got = {}, want = {
+ "SHA-1": "54d11e99127d159799dbce10f51a75e697780478",
+ "SHA-256": "1901da1c9f699b48f6b2636e65cbf73abf99d0441ef67f5c540a42f7051dec6f",
+ "SHA-384": "7ea4bb2534c67036f49de7beb5fe8a2478df04ff3fef40a9cd4923999a590e9912df1297217ce1a021aa2fb1013498b8",
+ "SHA-512": "986058e9895e2c2ab8f9e8cbdf801db12a44842a56a91d5a4e87b1fc98b293722c4664142e42c3c551ff898646268cd92b84ed230b8c94bed7798d4f27cd7465",
+ "view": "df3153762678d531e5a044492e169302be007fa367f33f9b38febcba6ffca465",
+ "hmac": "f240f05170a262a4a89c9e962db26accac667007d1b94906ee14854664dd5dfa",
+ "verify": "true,false",
+ "jwk": "{\"alg\":\"HS256\",\"ext\":true,\"k\":\"AAECAwQFBgcICQoLDA0ODxAREhM\",\"key_ops\":[\"sign\",\"verify\"],\"kty\":\"oct\"}",
+ "key": "secret,true,sign,verify,HMAC,SHA-256,160,true",
+ "AES-CBC16": "69c4ad3b2fdab26cd7626cabdbf2e989a9a3288e839d8a684e552241318d71a50e943e594fc9f43459bb1a8ddf863df8",
+ "AES-CBC16 damaged": "OperationError",
+ "AES-CBC24": "55f002d54b92b784603f11788537e103d32e328ed631d00f63e06e081a4d220f8f44ac7fde019245af0dfcb2328a9502",
+ "AES-CBC24 damaged": "OperationError",
+ "AES-CBC32": "3ce7f95ee2db92b19a4993950a59da070a6ba89b15077957e64b3f073d5eb68cf729da3f110e0770669e94ccf81a184f",
+ "AES-CBC32 damaged": "OperationError",
+ "AES-CTR16": "c48a815f9fdf1c40c0c1ffac4cbf385925941dc4c787e5f6afbab3f8142965e5e196f63543",
+ "AES-CTR24": "38cbb90ad1dfa0346d2b65b45e6d4a27cb7eb4392cdd9f3df3b9c4ce76181d180cc6e53edc",
+ "AES-CTR32": "d411ff4bc5da017c9be184b2905916a3ff82ad7ce02c82b0547d46a6f7e3337242f28c2c51",
+ "AES-GCM16": "ff7da2df933656b728cb85e14d9fd2b44102f379a988f38d5415f8a377b1669bd7a85e460f6f072961755ce55d41e0ccc58b80d89b",
+ "AES-GCM16 damaged": "OperationError",
+ "AES-GCM24": "7047bd031c9ccefe459a140ec6335d2de82d6050eedeadb3ece7a0421e50124bbb8ed93038651362920c010f05deb16145eb66c162",
+ "AES-GCM24 damaged": "OperationError",
+ "AES-GCM32": "9580df468767e59a5561a16cb928216ea5b654826848b6954debcee94baaf651962fc167b20a1ea025c07690bc87dbc71519569cae",
+ "AES-GCM32 damaged": "OperationError",
+ "counter": "3c441f32ce07822364d7a2990e50bb13b56193186b904e6b79a22c4319b9945c71bb956f7d18019d",
+ "pbkdf2": "74fa56865460887f822579e1365363efdbdae5ee80079997950272373aa14d710f047f7e2dd1dfd6018f159550c5418e6eece4e433445241afd6a36c459b8f0ad58fdaf2ab5fbac657c3ce",
+ "derived": "8478fd92dd42204820a8cfd02ca87414ca055dac3867d7a7bf7bf9b362c38eb4",
+ "hkdf": "fcc6de0db545789b7ff19c4b9756b4cd88ae235acc445dadc653a3b276a9640657fd6c33b6d23af4ba18a81f03a97fd47ec9134c5de955f9d9e471312e0c0aa734d986078d7808abd6d9dec0713ee62f9f2e35531c60eeac45d70a6cd8beeb0c90ddf3f8",
+ "unwrapped": "000102030405060708090a0b0c0d0e0f10111213",
+ "generated": "24,128",
+ "another hash": "NotSupportedError",
+ "not data": "TypeError",
+ "usage": "InvalidAccessError",
+ "not extractable": "InvalidAccessError",
+ "short key": "DataError",
+ "no usages": "SyntaxError",
+ "wrong usages": "SyntaxError"
+};
+const refused = async (name, f) => { try { await f(); got[name] = 'accepted'; } catch (e) { got[name] = e.name; } };
+async function run() {
+  for (const h of ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']) got[h] = hex(await S.digest(h, from(200)));
+  got.view = hex(await S.digest({ name: 'sha-256' }, from(200).subarray(3, 9)));
+  const mac = await S.importKey('raw', from(20), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const sig = await S.sign('HMAC', mac, text('héllo'));
+  got.hmac = hex(sig);
+  got.verify = [await S.verify('HMAC', mac, sig, text('héllo')), await S.verify('HMAC', mac, sig, text('hello'))].join();
+  got.jwk = JSON.stringify(await S.exportKey('jwk', mac), ['alg', 'ext', 'k', 'key_ops', 'kty']);
+  got.key = [mac.type, mac.extractable, mac.usages, mac.algorithm.name, mac.algorithm.hash.name, mac.algorithm.length, mac instanceof CryptoKey].join();
+  for (const [name, a] of Object.entries({ 'AES-CBC': { iv: from(16, 9) }, 'AES-CTR': { counter: from(16, 240), length: 128 }, 'AES-GCM': { iv: from(12, 5), additionalData: text('more') } })) {
+    for (const size of [16, 24, 32]) {
+      const key = await S.importKey('raw', from(size, 50), name, false, ['encrypt', 'decrypt']);
+      const sealed = await S.encrypt({ name, ...a }, key, from(37));
+      got[name + size] = hex(sealed) + (hex(await S.decrypt({ name, ...a }, key, sealed)) === hex(from(37)) ? '' : ' not decrypted');
+      if (name !== 'AES-CTR') await refused(name + size + ' damaged', () => S.decrypt({ name, ...a }, key, sealed.slice(0, 17)));
+    }
+  }
+  { // only the last bits of the counter count on
+    const key = await S.importKey('raw', from(16), 'AES-CTR', false, ['encrypt']);
+    got.counter = hex(await S.encrypt({ name: 'AES-CTR', counter: new Uint8Array(16).fill(255), length: 5 }, key, new Uint8Array(40)));
+  }
+  const pass = await S.importKey('raw', text('password'), 'PBKDF2', false, ['deriveBits', 'deriveKey']);
+  got.pbkdf2 = hex(await S.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: from(9), iterations: 1000 }, pass, 600));
+  const derived = await S.deriveKey({ name: 'PBKDF2', hash: 'SHA-1', salt: from(9), iterations: 10 }, pass, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'wrapKey', 'unwrapKey']);
+  got.derived = hex(await S.exportKey('raw', derived));
+  const secret = await S.importKey('raw', from(30), 'HKDF', false, ['deriveBits']);
+  got.hkdf = hex(await S.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: from(5), info: text('info') }, secret, 800));
+  const gcm = { name: 'AES-GCM', iv: from(12) };
+  const wrapped = await S.wrapKey('jwk', mac, derived, gcm);
+  got.unwrapped = hex(await S.exportKey('raw', await S.unwrapKey('jwk', wrapped, derived, gcm, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])));
+  got.generated = (await S.exportKey('raw', await S.generateKey({ name: 'AES-CBC', length: 192 }, true, ['encrypt']))).byteLength
+    + ',' + (await S.exportKey('raw', await S.generateKey({ name: 'HMAC', hash: 'SHA-384' }, true, ['sign']))).byteLength;
+  await refused('another hash', () => S.digest('MD5', from(1)));
+  await refused('not data', () => S.digest('SHA-1', 'text'));
+  await refused('usage', () => S.encrypt(gcm, pass, from(1)));
+  await refused('not extractable', () => S.exportKey('raw', pass));
+  await refused('short key', () => S.importKey('raw', from(5), 'AES-CBC', true, ['encrypt']));
+  await refused('no usages', () => S.importKey('raw', from(16), 'AES-CBC', true, []));
+  await refused('wrong usages', () => S.importKey('raw', from(16), 'AES-CBC', true, ['sign']));
+  return got;
+}
+</script>
+<script>
+run().then((r) => {
+  const bad = Object.keys({ ...r, ...want }).filter((k) => r[k] !== want[k]);
+  if (bad.length || !isSecureContext) console.error(bad.map((k) => `${k}: ${r[k]}, not ${want[k]}`).join('\n'));
+  fetch(bad.length || !isSecureContext ? '/stream/crypto-fail.m3u8' : '/stream/crypto-pass.m3u8');
+}).catch((e) => { console.error(String(e.stack || e)); fetch('/stream/crypto-fail.m3u8'); });
+</script>

@@ -2751,8 +2751,212 @@
       const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
       return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
     },
-    subtle: undefined,
   });
+  // Secure: https, this device, and documents made by such a page (about:srcdoc, blob:).
+  define(G, 'isSecureContext', () => {
+    const url = /^http/.test(native.url()) ? native.url() : native.referrer();
+    return /^https:|^http:\/\/(localhost|[^/:]*\.localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/?#]|$)/i.test(url);
+  });
+
+  // crypto.subtle (secure pages only): hashes, HMAC, AES (CBC, CTR, GCM), PBKDF2 and HKDF, over
+  // native.digest/hmac/pbkdf2/aes. Public-key algorithms are refused with NotSupportedError.
+  const HASHES = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
+  const HASH_SIZES = [20, 32, 48, 64];
+  const HASH_BLOCKS = [64, 64, 128, 128];
+  const keyBytes = new WeakMap();
+  class CryptoKey { constructor(token) { if (token !== keyBytes) illegal(); } }
+  W('CryptoKey', CryptoKey);
+  const fails = (name, message) => new DOMException(message || 'The operation failed for an operation-specific reason', name);
+  // what the caller may change afterwards is copied, and comes out as an ArrayBuffer of its own
+  const copied = (v, what) => {
+    if (v instanceof ArrayBuffer) return v.slice(0);
+    if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+    throw new TypeError(`${what || 'data'} is not an ArrayBuffer or a view of one`);
+  };
+  const algorithmOf = (a) => {
+    const o = typeof a === 'string' ? { name: a } : Object(a);
+    if (o.name === undefined) throw new TypeError('Algorithm: name: Missing or not a string');
+    const name = toStr(o.name).toUpperCase();
+    return Object.assign({}, o, { name: { 'AES-CBC': 'AES-CBC', 'AES-CTR': 'AES-CTR', 'AES-GCM': 'AES-GCM' }[name] || name });
+  };
+  const hashOf = (h) => {
+    if (h === undefined) throw new TypeError('Algorithm: hash: Missing or not an AlgorithmIdentifier');
+    const i = HASHES.indexOf(algorithmOf(h).name);
+    if (i < 0) throw fails('NotSupportedError', 'Unrecognized hash');
+    return i;
+  };
+  const unsupported = (a) => fails('NotSupportedError', `Algorithm: ${a.name} is not supported`);
+  const USAGES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey'];
+  const allowed = (name) => /^AES-(CBC|CTR|GCM)$/.test(name) ? ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']
+    : name === 'HMAC' ? ['sign', 'verify'] : name === 'PBKDF2' || name === 'HKDF' ? ['deriveKey', 'deriveBits'] : null;
+  const makeKey = (bytes, algorithm, extractable, usages) => {
+    const list = [...usages].map(toStr);
+    for (const u of list) if (!USAGES.includes(u)) throw new TypeError(`'${u}' is not a valid KeyUsage`);
+    const may = allowed(algorithm.name);
+    if (list.some((u) => !may.includes(u))) throw fails('SyntaxError', 'Cannot create a key using the specified key usages.');
+    if (!list.length) throw fails('SyntaxError', 'Usages cannot be empty when creating a key.');
+    const key = new CryptoKey(keyBytes);
+    keyBytes.set(key, bytes);
+    const facts = { type: 'secret', extractable: !!extractable, algorithm, usages: USAGES.filter((u) => list.includes(u)) };
+    for (const k in facts) Object.defineProperty(key, k, { value: facts[k], enumerable: true });
+    return key;
+  };
+  const useKey = (key, name, usage) => {
+    if (!keyBytes.has(key)) throw new TypeError("parameter is not of type 'CryptoKey'");
+    if (key.algorithm.name !== name) throw fails('InvalidAccessError', 'key.algorithm does not match that of operation');
+    if (!key.usages.includes(usage)) throw fails('InvalidAccessError', `key.usages does not permit this operation`);
+    return keyBytes.get(key);
+  };
+  const aes = (a, key, data, usage) => {
+    const raw = useKey(key, a.name, usage);
+    const un = usage === 'decrypt' || usage === 'unwrapKey' ? 4 : 0;
+    const none = new ArrayBuffer(0);
+    let out;
+    if (a.name === 'AES-CBC') {
+      const iv = copied(a.iv, 'iv');
+      if (iv.byteLength !== 16) throw fails('OperationError', 'algorithm.iv must contain exactly 16 bytes');
+      out = native.aes(0 + un, raw, iv, data, 0, none);
+    } else if (a.name === 'AES-CTR') {
+      const counter = copied(a.counter, 'counter');
+      if (counter.byteLength !== 16) throw fails('OperationError', 'algorithm.counter must be 16 bytes');
+      if (!(a.length >= 1 && a.length <= 128)) throw fails('OperationError', 'algorithm.length must be between 1 and 128');
+      if (a.length < 32 && Math.ceil(data.byteLength / 16) > 2 ** a.length) throw fails('OperationError', 'The counter would repeat');
+      out = native.aes(1, raw, counter, data, a.length | 0, none);
+    } else {
+      const bits = a.tagLength === undefined ? 128 : a.tagLength;
+      if (![32, 64, 96, 104, 112, 120, 128].includes(bits)) throw fails('OperationError', 'The tag length is invalid');
+      const iv = copied(a.iv, 'iv');
+      if (!iv.byteLength) throw fails('OperationError', 'algorithm.iv must not be empty');
+      out = native.aes(2 + un, raw, iv, data, bits / 8, a.additionalData === undefined ? none : copied(a.additionalData, 'additionalData'));
+    }
+    if (out === null) throw fails('OperationError');
+    return out;
+  };
+  const joined = (...parts) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let at = 0;
+    for (const p of parts) { out.set(new Uint8Array(p), at); at += p.byteLength; }
+    return out.buffer;
+  };
+  const derive = (a, key, bits, usage) => {
+    const raw = useKey(key, a.name, usage);
+    if (a.name !== 'PBKDF2' && a.name !== 'HKDF') throw unsupported(a);
+    const h = hashOf(a.hash), salt = copied(a.salt, 'salt');
+    if (bits === null || bits === undefined || bits % 8 || bits < 0) throw fails('OperationError', 'The length must be a multiple of 8');
+    const size = bits / 8;
+    if (a.name === 'PBKDF2') {
+      if (!(a.iterations > 0)) throw fails('OperationError', 'PBKDF2 requires at least one iteration');
+      return native.pbkdf2(h, raw, salt, a.iterations, size);
+    }
+    const info = copied(a.info, 'info');
+    if (size > 255 * HASH_SIZES[h]) throw fails('OperationError', 'The length is too large for HKDF');
+    const prk = native.hmac(h, salt, raw);
+    let out = new ArrayBuffer(0), last = out;
+    for (let i = 1; out.byteLength < size; i++) { last = native.hmac(h, prk, joined(last, info, new Uint8Array([i]).buffer)); out = joined(out, last); }
+    return out.slice(0, size);
+  };
+  const base64url = (buf) => native.btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const aesLength = (bits) => { if (![128, 192, 256].includes(bits)) throw fails('OperationError', 'AES key length must be 128, 192, or 256 bits'); return bits; };
+  const hmacLength = (a) => { if (a.length === 0) throw fails('OperationError', 'HMAC key length must not be zero'); return a.length === undefined ? HASH_BLOCKS[hashOf(a.hash)] * 8 : a.length; };
+  const importKey = (format, data, a, extractable, usages) => {
+    if (!allowed(a.name)) throw unsupported(a);
+    let bytes;
+    if (format === 'raw') bytes = copied(data, 'key data');
+    else if (format === 'jwk' && /^(AES|HMAC)/.test(a.name)) {
+      if (!data || data.kty !== 'oct' || typeof data.k !== 'string') throw fails('DataError', 'The JWK is not a secret key');
+      if (data.ext === false && extractable) throw fails('DataError', 'The JWK is not extractable');
+      if (data.key_ops && [...usages].some((u) => !data.key_ops.includes(u))) throw fails('DataError', 'The JWK does not permit these usages');
+      const s = native.atob(data.k.replace(/-/g, '+').replace(/_/g, '/'));
+      bytes = Uint8Array.from(s, (c) => c.charCodeAt(0)).buffer;
+    } else throw fails('NotSupportedError', `Unsupported import key format for ${a.name}`);
+    const bits = bytes.byteLength * 8;
+    if (a.name === 'HMAC') {
+      const h = hashOf(a.hash);
+      if (!bits) throw fails('DataError', 'HMAC key data must not be empty');
+      return makeKey(bytes, { name: a.name, hash: { name: HASHES[h] }, length: bits }, extractable, usages);
+    }
+    if (a.name === 'PBKDF2' || a.name === 'HKDF') {
+      if (extractable) throw fails('SyntaxError', `${a.name} keys must not be extractable`);
+      return makeKey(bytes, { name: a.name }, false, usages);
+    }
+    if (![128, 192, 256].includes(bits)) throw fails('DataError', 'AES key data must be 128, 192 or 256 bits');
+    return makeKey(bytes, { name: a.name, length: bits }, extractable, usages);
+  };
+  const exportKey = (format, key) => {
+    if (!keyBytes.has(key)) throw new TypeError("parameter is not of type 'CryptoKey'");
+    if (!key.extractable) throw fails('InvalidAccessError', 'key is not extractable');
+    const bytes = keyBytes.get(key), a = key.algorithm;
+    if (format === 'raw') return bytes.slice(0);
+    if (format !== 'jwk') throw fails('NotSupportedError', `Unsupported export key format for ${a.name}`);
+    return { alg: a.name === 'HMAC' ? 'HS' + a.hash.name.slice(4) : `A${a.length}${a.name.slice(4)}`, ext: true, k: base64url(bytes), key_ops: [...key.usages], kty: 'oct' };
+  };
+  const generateKey = (a, extractable, usages) => {
+    if (!allowed(a.name) || a.name === 'PBKDF2' || a.name === 'HKDF') throw unsupported(a);
+    const bits = a.name === 'HMAC' ? hmacLength(a) : aesLength(a.length);
+    const algorithm = a.name === 'HMAC' ? { name: a.name, hash: { name: HASHES[hashOf(a.hash)] }, length: bits } : { name: a.name, length: bits };
+    return makeKey(native.random(Math.ceil(bits / 8)), algorithm, extractable, usages);
+  };
+  const cipher = (usage) => (a, key, data) => {
+    a = algorithmOf(a);
+    if (!/^AES-(CBC|CTR|GCM)$/.test(a.name)) throw unsupported(a);
+    return aes(a, key, copied(data), usage);
+  };
+  class SubtleCrypto {
+    constructor() { illegal(); }
+  }
+  const subtleMethods = {
+    digest(a, data) {
+      a = algorithmOf(a);
+      const h = HASHES.indexOf(a.name);
+      if (h < 0) throw unsupported(a);
+      return native.digest(h, copied(data));
+    },
+    encrypt: cipher('encrypt'),
+    decrypt: cipher('decrypt'),
+    sign(a, key, data) {
+      a = algorithmOf(a);
+      if (a.name !== 'HMAC') throw unsupported(a);
+      const raw = useKey(key, a.name, 'sign');
+      return native.hmac(HASHES.indexOf(key.algorithm.hash.name), raw, copied(data));
+    },
+    verify(a, key, signature, data) {
+      a = algorithmOf(a);
+      if (a.name !== 'HMAC') throw unsupported(a);
+      const raw = useKey(key, a.name, 'verify');
+      const want = new Uint8Array(native.hmac(HASHES.indexOf(key.algorithm.hash.name), raw, copied(data))), got = new Uint8Array(copied(signature, 'signature'));
+      let differs = want.length ^ got.length;
+      for (let i = 0; i < want.length; i++) differs |= want[i] ^ got[i];
+      return differs === 0;
+    },
+    deriveBits(a, key, bits) { return derive(algorithmOf(a), key, bits, 'deriveBits'); },
+    deriveKey(a, key, to, extractable, usages) {
+      to = algorithmOf(to);
+      const bits = to.name === 'HMAC' ? hmacLength(to) : /^AES-(CBC|CTR|GCM)$/.test(to.name) ? aesLength(to.length) : null;
+      if (bits === null) throw unsupported(to);
+      return importKey('raw', derive(algorithmOf(a), key, bits, 'deriveKey'), to, extractable, usages);
+    },
+    generateKey(a, extractable, usages) { return generateKey(algorithmOf(a), extractable, usages); },
+    importKey(format, data, a, extractable, usages) { return importKey(toStr(format), data, algorithmOf(a), extractable, usages); },
+    exportKey(format, key) { return exportKey(toStr(format), key); },
+    wrapKey(format, key, wrapping, a) {
+      const out = exportKey(toStr(format), key);
+      return aes(algorithmOf(a), wrapping, format === 'jwk' ? native.utf8Encode(JSON.stringify(out)) : out, 'wrapKey');
+    },
+    unwrapKey(format, wrapped, wrapping, a, to, extractable, usages) {
+      const raw = aes(algorithmOf(a), wrapping, copied(wrapped), 'unwrapKey');
+      return importKey(toStr(format), format === 'jwk' ? JSON.parse(native.utf8Decode(raw)) : raw, algorithmOf(to), extractable, usages);
+    },
+  };
+  for (const name in subtleMethods) {
+    const run = subtleMethods[name];
+    value(SubtleCrypto.prototype, name, { async [name](...args) {
+      if (args.length < run.length) throw new TypeError(`${run.length} arguments required, but only ${args.length} present.`);
+      return run(...args);
+    } }[name]);
+  }
+  W('SubtleCrypto', SubtleCrypto);
+  const subtle = Object.create(SubtleCrypto.prototype);
+  define(G.crypto, 'subtle', () => (G.isSecureContext ? subtle : undefined));
 
   // Blob, File, FormData
   const bytesOf = (part) => {

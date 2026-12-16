@@ -37,6 +37,7 @@ CASES = {
     "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),
     "streams.html": (["/stream/streams-pass.m3u8"], ["streams-fail"]),
     "decoder.html": (["/stream/decoder-pass.m3u8"], ["decoder-fail"]),
+    "crypto.html": (["/stream/crypto-pass.m3u8"], ["crypto-fail"]),
     "shadow-frames.html": (["/fixtures/frame-in.html?plain", "/fixtures/frame-in.html?open", "/fixtures/frame-in.html?closed", "/fixtures/frame-in.html?late", "/stream/shadow-frames-pass.m3u8"], ["shadow-frames-fail"]),
     "wasm.html": (["/stream/wasm-pass.m3u8"], ["wasm-fail"]),
     "sites.html": (["/stream/sites-pass.m3u8"], ["sites-fail"]),
