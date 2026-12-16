@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -64,6 +65,9 @@ class Http {
  public:
     // Loads libcurl.so.4; false (with why) when it cannot be loaded.
     static bool available(std::string *why = nullptr);
+    // Looks host names up in place of the system (any thread; before the first request): comma-separated
+    // addresses, "" for the system's own lookup, "!" when the name does not exist.
+    static void set_resolver(std::function<std::string(const std::string &host)> resolver);
     // Blocking request; cookies from jar are sent and stored when jar is not null.
     static HttpResponse perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent);
 };

@@ -100,6 +100,9 @@ struct Options {
     std::string block_regex;        // requests whose URL matches are not made (ads, analytics)
     // Called for every request, before it is made; return false to block it.
     std::function<bool(const RequestInfo &)> on_request;
+    // Looks host names up in place of the system (any thread; shared by every browser of the process):
+    // comma-separated addresses, "" for the system's own lookup, "!" when the name does not exist.
+    std::function<std::string(const std::string &host)> resolve_host;
     // Called after on_request allowed it; true: `out` is the answer and the request is not made.
     std::function<bool(const RequestInfo &, ServedResponse &out)> on_intercept;
     std::function<void(const std::string &level, const std::string &text)> on_console;

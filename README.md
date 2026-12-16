@@ -103,7 +103,8 @@ lwv::Browser browser(opt);
 lwv::LoadResult result = browser.load("https://example.com/player");
 ```
 
-See [`include/lightwebview.hpp`](include/lightwebview.hpp).
+`on_intercept` can answer a request in the server's place, and `resolve_host` looks host names up (DNS over
+HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/lightwebview.hpp).
 
 ## Layout of the repository
 

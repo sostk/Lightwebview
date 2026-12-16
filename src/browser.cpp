@@ -1063,6 +1063,7 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     JSClassDef def{};
     def.class_name = "Node";
     JS_NewClass(rt, node_class, &def);
+    if (opt.resolve_host) Http::set_resolver(opt.resolve_host);
     if (!opt.block_regex.empty()) {
         block = std::make_unique<std::regex>(opt.block_regex, std::regex::ECMAScript | std::regex::icase);
     }
