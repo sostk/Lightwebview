@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<title>decoder</title>
+<script>
+// Decoding a view of a buffer leaves no error behind: the next import() took it for its own.
+(async () => {
+  const text = new TextDecoder().decode(new Uint8Array([120, 104, 105]).subarray(1));
+  const { name } = await import('/fixtures/decoder-module.js');
+  const ok = text === 'hi' && name === 'module';
+  fetch(ok ? '/stream/decoder-pass.m3u8' : '/stream/decoder-fail.m3u8');
+})().catch((e) => { console.error(String(e)); fetch('/stream/decoder-fail.m3u8'); });
+</script>

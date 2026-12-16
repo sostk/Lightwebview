@@ -286,6 +286,7 @@ std::string bytes_of(JSContext *ctx, JSValueConst v) {
     if (JS_IsUndefined(v) || JS_IsNull(v)) return {};
     size_t size = 0;
     if (uint8_t *p = JS_GetArrayBuffer(ctx, &size, v)) return std::string(reinterpret_cast<char *>(p), size);
+    JS_FreeValue(ctx, JS_GetException(ctx));  // not an ArrayBuffer: nothing may stay pending for the script
     size_t off = 0, elem = 0;
     JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &off, &size, &elem);
     if (!JS_IsException(buf)) {
