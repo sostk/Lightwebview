@@ -205,6 +205,17 @@ and in CMake (inside this tree, with `LWV_BUILD_VIEWER=ON`):
     lwv_webview_add_package(TARGET my-app APPID ... TITLE ... VERSION ... VENDOR ...
                             ICON ... LARGE_ICON ... EXPECTED_NEEDED ...)  # webOS: the kit's
                                                 # package, with the fonts and FFmpeg
+## WebAssembly
+
+`src/wasm.cpp` validates a module whole and translates each function to three-address code over its
+frame's slots, then interprets it; `src/wasm_js.cpp` and the prelude make the page's `WebAssembly` object.
+
+`tests/run_wasm_spec.py` runs the official core suite (specification tag wg-2.0.draft1, converted with
+wabt 1.0.42): 27,273 assertions pass, also under AddressSanitizer, and 2 fail. Those two in
+`conversions.wast` pass a signalling NaN through a script number, which makes it quiet.
+
+On a PC a loop of eight instructions takes about 5 ns a turn. Not measured on a TV.
+
 ## Status
 
 Prototype. Tested on a PC: the headless fixtures in `tests/fixtures`, and in
