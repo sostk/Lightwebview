@@ -214,7 +214,8 @@ struct Browser::Impl {
     bool out_of_time() const { return stop_requested || now_ms() >= deadline_ms; }
 
     // Network: every request goes through here (logged, filtered, then made).
-    bool allow(Frame *frame, RequestKind kind, const std::string &method, const std::string &url);
+    bool allow(Frame *frame, RequestKind kind, const std::string &method, const std::string &url, const HttpRequest *request = nullptr);
+    std::shared_ptr<HttpResponse> served;  // by allow(): the app's own answer to that request
     HttpResponse fetch(Frame *frame, RequestKind kind, HttpRequest request);
     void record_media(Frame *frame, lxb_dom_node_t *node, const std::string &url, RequestKind kind);
 

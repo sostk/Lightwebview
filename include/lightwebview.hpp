@@ -23,6 +23,13 @@ struct RequestInfo {
     std::string url;
     std::string frame_url;  // the document that made it
     long status = 0;        // 0 for media and images (recorded, not fetched)
+    std::vector<std::pair<std::string, std::string>> headers;  // on_request: the ones the engine adds itself left out
+};
+
+// An answer the app gives in the server's place (Options::on_intercept).
+struct ServedResponse {
+    long status = 200;
+    std::string mime, body;
 };
 
 // What a media element's player reports (MediaHost implementations send it with Browser::media_state).
@@ -93,6 +100,8 @@ struct Options {
     std::string block_regex;        // requests whose URL matches are not made (ads, analytics)
     // Called for every request, before it is made; return false to block it.
     std::function<bool(const RequestInfo &)> on_request;
+    // Called after on_request allowed it; true: `out` is the answer and the request is not made.
+    std::function<bool(const RequestInfo &, ServedResponse &out)> on_intercept;
     std::function<void(const std::string &level, const std::string &text)> on_console;
     // Interactive use: plays media; when set, MediaSource is not offered, so players fall back to giving
     // the element their HLS or DASH URL (which the host plays).

@@ -1089,10 +1089,23 @@ int64_t Browser::Impl::now_ms() const {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
-bool Browser::Impl::allow(Frame *frame, RequestKind kind, const std::string &method, const std::string &url) {
-    RequestInfo info{kind, method, url, frame != nullptr ? frame->url : std::string(), 0};
+bool Browser::Impl::allow(Frame *frame, RequestKind kind, const std::string &method, const std::string &url, const HttpRequest *request) {
+    RequestInfo info{kind, method, url, frame != nullptr ? frame->url : std::string(), 0, {}};
+    if (request != nullptr) info.headers = request->headers;
+    served.reset();
     bool ok = !(block && std::regex_search(url, *block));
     if (ok && opt.on_request && !opt.on_request(info)) ok = false;
+    if (ok && request != nullptr && opt.on_intercept) {
+        ServedResponse out;
+        if (opt.on_intercept(info, out)) {
+            served = std::make_shared<HttpResponse>();
+            served->status = out.status;
+            served->url = url;
+            if (!out.mime.empty()) served->headers.emplace_back("content-type", out.mime);
+            served->headers.emplace_back("access-control-allow-origin", "*");
+            served->body = std::move(out.body);
+        }
+    }
     if (!ok) info.status = -1;
     if (result != nullptr) {
         if (interactive && result->requests.size() >= 5000) result->requests.erase(result->requests.begin(), result->requests.begin() + 2500);
@@ -1104,9 +1117,13 @@ bool Browser::Impl::allow(Frame *frame, RequestKind kind, const std::string &met
 
 HttpResponse Browser::Impl::fetch(Frame *frame, RequestKind kind, HttpRequest request) {
     HttpResponse r;
-    if (!allow(frame, kind, request.method, request.url)) {
+    if (!allow(frame, kind, request.method, request.url, &request)) {
         r.error = "blocked";
         return r;
+    }
+    if (served) {
+        const auto given = std::move(served);
+        return *given;
     }
     const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
     request.timeout_ms = std::max<int64_t>(1000, std::min<int64_t>(request.timeout_ms, deadline_ms - now_ms()));
@@ -1694,12 +1711,16 @@ void Browser::Impl::wait_inbox(int64_t ms) {
 }
 
 void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done) {
-    if (!allow(frame, kind, request.method, request.url)) {
+    if (!allow(frame, kind, request.method, request.url, &request)) {
         post(frame, [done] {
             HttpResponse r;
             r.error = "blocked";
             done(r);
         });
+        return;
+    }
+    if (served) {
+        post(frame, [done, given = std::move(served)] { done(*given); });
         return;
     }
     const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
