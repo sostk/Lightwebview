@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<title>shadow-frames</title>
+<body>
+<script>
+// A frame loads once, also when it is in a shadow tree that joins the page later than it.
+const seen = [];
+addEventListener('message', (e) => seen.push(e.data));
+for (const how of ['plain', 'open', 'closed', 'late']) {
+  const host = document.createElement('div');
+  const root = how === 'plain' ? host : host.attachShadow({ mode: how === 'closed' ? 'closed' : 'open' });
+  const frame = document.createElement('iframe');
+  if (how === 'late') document.body.append(host);
+  frame.src = 'frame-in.html?' + how;
+  root.append(frame);
+  if (how !== 'late') document.body.append(host);
+}
+setTimeout(() => {
+  const ok = seen.sort().join() === '?closed,?late,?open,?plain';
+  if (!ok) console.error(seen.join());
+  fetch(ok ? '/stream/shadow-frames-pass.m3u8' : '/stream/shadow-frames-fail.m3u8');
+}, 1500);
+</script>
+</body>

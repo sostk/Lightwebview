@@ -1641,9 +1641,19 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
             record_media(f, n, f->resolve(attr(n, "data")), RequestKind::Media);
         }
     };
+    // A shadow tree joins the document with its host.
+    auto shadow = [&](lxb_dom_node_t *n) {
+        const auto it = f->shadow_roots.find(n);
+        if (it == f->shadow_roots.end()) return;
+        std::vector<lxb_dom_node_t *> top;
+        for (lxb_dom_node_t *c = it->second->first_child; c != nullptr; c = c->next) top.push_back(c);
+        for (lxb_dom_node_t *c : top) connected(f, c, scripts_allowed);
+    };
     visit(root);
+    shadow(root);
     for (lxb_dom_node_t *n = root->first_child; n != nullptr;) {
         visit(n);
+        shadow(n);
         if (n->first_child != nullptr) {
             n = n->first_child;
             continue;
