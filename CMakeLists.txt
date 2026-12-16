@@ -56,7 +56,7 @@ add_custom_command(
         DEPENDS src/prelude.js cmake/embed.cmake
         COMMENT "Embedding the prelude")
 
-add_library(lightwebview STATIC src/browser.cpp src/crypto.cpp src/dom.cpp src/images.cpp src/mse.cpp src/net.cpp src/wasm.cpp src/wasm_js.cpp "${LWV_PRELUDE_INC}")
+add_library(lightwebview STATIC src/browser.cpp src/crypto.cpp src/dom.cpp src/images.cpp src/mse.cpp src/net.cpp src/wasm.cpp src/wasm_js.cpp src/websocket.cpp "${LWV_PRELUDE_INC}")
 # These are worth their size in speed whatever the rest is built for.
 set_source_files_properties(src/crypto.cpp src/wasm.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 target_include_directories(lightwebview
