@@ -37,6 +37,7 @@ CASES = {
     "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),
     "streams.html": (["/stream/streams-pass.m3u8"], ["streams-fail"]),
     "decoder.html": (["/stream/decoder-pass.m3u8"], ["decoder-fail"]),
+    "wasm.html": (["/stream/wasm-pass.m3u8"], ["wasm-fail"]),
     "sites.html": (["/stream/sites-pass.m3u8"], ["sites-fail"]),
 }
 # Extra lwv arguments per page.

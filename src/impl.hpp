@@ -22,6 +22,7 @@
 #include "lightwebview.hpp"
 #include "mse.hpp"
 #include "net.hpp"
+#include "wasm_js.hpp"
 
 #include <vector>
 
@@ -64,6 +65,7 @@ struct Frame {
     std::string base_url;               // <base href> or url
     lxb_html_document_t *doc = nullptr;
     JSContext *ctx = nullptr;
+    std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
     JSValue hooks = JS_UNDEFINED;       // what the prelude returns: fire, error, proto, ...
     bool parsing = false;               // the initial, in-order script run
     lxb_dom_node_t *current_script = nullptr;

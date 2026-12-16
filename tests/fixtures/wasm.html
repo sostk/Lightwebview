@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<title>wasm</title>
+<script>
+// WebAssembly as pages use it: wasm-bindgen's externref table, memory that grows under a view, traps,
+// errors of imports, several results, streaming. tests/run_wasm_spec.py runs the official suite.
+const str = (s) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
+const sec = (id, b) => [id, b.length, ...b];
+const I = 0x7f, L = 0x7e, X = 0x6f;
+const body = (...c) => [c.length + 2, 0, ...c, 0x0b];
+const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  ...sec(1, [5, 0x60, 1, X, 1, X, 0x60, 2, I, L, 2, L, I, 0x60, 0, 0, 0x60, 1, I, 1, I, 0x60, 1, I, 1, X]),
+  ...sec(2, [2, ...str('e'), ...str('id'), 0, 0, ...str('e'), ...str('boom'), 0, 2]),
+  ...sec(3, [7, 0, 1, 2, 3, 2, 4, 2]),
+  ...sec(4, [1, X, 0, 2]),
+  ...sec(5, [1, 1, 1, 4]),
+  ...sec(7, [10, ...str('pass'), 0, 2, ...str('swap'), 0, 3, ...str('trap'), 0, 4, ...str('grow'), 0, 5, ...str('host'), 0, 6,
+    ...str('get'), 0, 7, ...str('deep'), 0, 8, ...str('mem'), 2, 0, ...str('tab'), 1, 0, ...str('id'), 0, 0]),
+  ...sec(10, [7, ...body(0x20, 0, 0x10, 0), ...body(0x20, 1, 0x20, 0), ...body(0x00), ...body(0x20, 0, 0x40, 0),
+    ...body(0x10, 1), ...body(0x20, 0, 0x25, 0), ...body(0x10, 8)]),
+  ...sec(11, [1, 0, 0x41, 8, 0x0b, 3, 1, 2, 3]),
+]);
+const fails = [];
+const check = (name, ok) => { if (!ok) fails.push(name); };
+const throws = (name, C, f) => { try { f(); fails.push(name); } catch (e) { check(name + ': ' + e, e instanceof C); } };
+(async () => {
+  const thing = { a: 1 }, seen = [];
+  const imports = { e: { id: (x) => { seen.push(x); return x; }, boom() { throw new RangeError('mine'); } } };
+  const { module, instance } = await WebAssembly.instantiate(bytes.buffer, imports);
+  const x = instance.exports;
+  check('module', module instanceof WebAssembly.Module && WebAssembly.Module.imports(module).length === 2);
+  check('exports', WebAssembly.Module.exports(module).map((e) => e.kind).join().endsWith('memory,table,function'));
+  check('object', x.pass(thing) === thing && seen[0] === thing);
+  check('null and undefined', x.pass(null) === null && x.pass(undefined) === undefined);
+  for (let i = 0; i < 20000; i++) if (x.pass({ i }).i !== i) { fails.push('object ' + i); break; }
+  const r = x.swap(-5, 1n << 63n);
+  check('two results', Array.isArray(r) && r[0] === -(1n << 63n) && r[1] === -5);
+  throws('number for i64', TypeError, () => x.swap(1, 2));
+  throws('trap', WebAssembly.RuntimeError, () => x.trap());
+  throws('own exception', RangeError, () => x.host());
+  try { x.deep(); fails.push('deep'); } catch (e) { /* out of stack, and still alive */ }
+  // memory: shared with scripts, and a new buffer after growing
+  const view = new Uint8Array(x.mem.buffer);
+  check('data', view[8] === 1 && view[10] === 3 && x.mem.buffer === x.mem.buffer);
+  view[9] = 77;
+  check('grow', x.grow(1) === 1 && view.length === 0 && x.mem.buffer.byteLength === 131072 && new Uint8Array(x.mem.buffer)[9] === 77);
+  check('grow too far', x.grow(100) === -1);
+  throws('grow too far from a script', RangeError, () => x.mem.grow(100));
+  // the table wasm-bindgen sets up
+  const at = x.tab.grow(4);
+  x.tab.set(0, undefined); x.tab.set(at + 1, null); x.tab.set(at + 2, thing);
+  check('table', at === 2 && x.tab.length === 6 && x.get(at + 2) === thing && x.get(0) === undefined && x.get(at + 1) === null);
+  throws('table end', RangeError, () => x.tab.get(6));
+  throws('table end in code', WebAssembly.RuntimeError, () => x.get(6));
+  check('imported again', x.id === (await WebAssembly.instantiate(module, { e: { id: x.id, boom() {} } })).exports.id);
+  throws('not callable', WebAssembly.LinkError, () => new WebAssembly.Instance(module, { e: { id: 1, boom() {} } }));
+  throws('no module', TypeError, () => new WebAssembly.Instance(module, {}));
+  throws('broken', WebAssembly.CompileError, () => new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73])));
+  check('validate', WebAssembly.validate(bytes) && !WebAssembly.validate(bytes.slice(0, 60)));
+  const g = new WebAssembly.Global({ value: 'i64', mutable: true }, 5n); g.value = 9n;
+  check('global', g.value === 9n);
+  const response = () => Promise.resolve(new Response(bytes, { headers: { 'content-type': 'application/wasm' } }));
+  check('streaming', (await WebAssembly.instantiateStreaming(response(), imports)).instance.exports.pass(thing) === thing);
+  // a page that leaves while its code runs
+  const f = document.createElement('iframe');
+  document.body.appendChild(f);
+  const other = new f.contentWindow.WebAssembly.Instance(new f.contentWindow.WebAssembly.Module(bytes), { e: { id: (v) => { f.remove(); return v; }, boom() {} } });
+  try { other.exports.pass(thing); } catch (e) { /* its page has ended */ }
+  try { other.exports.pass(thing); } catch (e) { /* so it stays */ }
+  if (fails.length) console.error(fails.join('; '));
+  fetch(fails.length ? '/stream/wasm-fail.m3u8' : '/stream/wasm-pass.m3u8');
+})().catch((e) => { console.error(String(e.stack || e)); fetch('/stream/wasm-fail.m3u8'); });
+</script>
+<body></body>

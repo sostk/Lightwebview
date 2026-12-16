@@ -1893,6 +1893,153 @@
     }
   }
   W('TextEncoder', TextEncoder); W('TextDecoder', TextDecoder);
+  // --- WebAssembly (wasm.cpp runs it) ----------------------------------------------------------------
+  {
+    const wasm = native.wasm;
+    const subError = (name) => {
+      const C = class extends Error { constructor(...a) { super(...a); } };
+      Object.defineProperty(C, 'name', { value: name });
+      value(C.prototype, 'name', name);
+      return C;
+    };
+    const CompileError = subError('CompileError'), LinkError = subError('LinkError'), RuntimeError = subError('RuntimeError');
+    const arrayFrom = Array.from;
+    wasm.setup([CompileError, LinkError, RuntimeError, (v) => {
+      if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function') throw new TypeError('the imported function must return an iterable');
+      return arrayFrom(v);
+    }]);
+    const ID = new WeakMap();  // wrapper -> its number
+    const ids = (o, C) => { if (!(o instanceof C) || !ID.has(o)) throw new TypeError('Receiver is not a WebAssembly.' + C.name); return ID.get(o); };
+    const made = { memory: new Map(), table: new Map(), global: new Map() };  // number -> wrapper
+    const wrap = (kind, C, n) => {
+      let o = made[kind].get(n);
+      if (!o) { o = Object.create(C.prototype); ID.set(o, n); made[kind].set(n, o); }
+      return o;
+    };
+    const make = (kind, self, n) => { ID.set(self, n); made[kind].set(n, self); };
+    const u32 = (v, what) => {
+      const n = Math.trunc(Number(v));
+      if (!(n >= 0 && n <= 4294967295)) throw new TypeError('WebAssembly: ' + what + ' must be an unsigned 32-bit number');
+      return n;
+    };
+    const limits = (d, what, most) => {
+      if (d === null || typeof d !== 'object' && typeof d !== 'function') throw new TypeError('WebAssembly.' + what + ': a descriptor is needed');
+      const min = d.initial !== undefined ? d.initial : d.minimum;
+      if (min === undefined) throw new TypeError('WebAssembly.' + what + ": property 'initial' is required");
+      const a = u32(min, 'initial'), b = d.maximum === undefined ? undefined : u32(d.maximum, 'maximum');
+      if (a > most || (b !== undefined && b > most)) throw new TypeError('WebAssembly.' + what + ': too big');
+      if (b !== undefined && b < a) throw new RangeError('WebAssembly.' + what + ': maximum is below initial');
+      return [a, b];
+    };
+    const VALUE_TYPES = ['i32', 'i64', 'f32', 'f64', 'funcref', 'anyfunc', 'externref'];
+    const bytesIn = (b) => {
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      throw new TypeError('WebAssembly: the first argument must be an ArrayBuffer or a typed array');
+    };
+    class Module {
+      constructor(bytes) { ID.set(this, wasm.compile(bytesIn(bytes))); }
+      static imports(m) { return wasm.info(ids(m, Module))[0].map(([module, name, kind]) => ({ module, name, kind })); }
+      static exports(m) { return wasm.info(ids(m, Module))[1].map(([name, kind]) => ({ name, kind })); }
+      static customSections(m, name) {
+        if (name === undefined) throw new TypeError('WebAssembly.Module.customSections: a name is needed');
+        return wasm.custom(ids(m, Module), String(name));
+      }
+    }
+    class Memory {
+      constructor(d) { make('memory', this, wasm.memNew(...limits(d, 'Memory', 65536))); }
+      get buffer() { return wasm.memBuffer(ids(this, Memory)); }
+      grow(n) { return wasm.memGrow(ids(this, Memory), u32(n, 'delta')); }
+    }
+    class Table {
+      constructor(d, init) {
+        const l = limits(d, 'Table', 4294967295), t = String(d.element);
+        if (t !== 'anyfunc' && t !== 'funcref' && t !== 'externref') throw new TypeError("WebAssembly.Table: 'element' must be a reference type");
+        // an externref table starts with undefined, a funcref one with null
+        make('table', this, wasm.tableNew(t, l[0], l[1], arguments.length > 1 && init !== undefined ? init : t === 'externref' && arguments.length > 1 ? init : undefined));
+      }
+      get length() { return wasm.tableLength(ids(this, Table)); }
+      get(i) { return wasm.tableGet(ids(this, Table), u32(i, 'index')); }
+      set(i, v) { const t = ids(this, Table); i = u32(i, 'index'); if (arguments.length > 1) wasm.tableSet(t, i, v); else wasm.tableSet(t, i); }
+      grow(n, v) { const t = ids(this, Table); n = u32(n, 'delta'); return arguments.length > 1 ? wasm.tableGrow(t, n, v) : wasm.tableGrow(t, n); }
+    }
+    class Global {
+      constructor(d, v) {
+        if (d === null || typeof d !== 'object') throw new TypeError('WebAssembly.Global: a descriptor is needed');
+        const t = String(d.value);
+        if (!VALUE_TYPES.includes(t)) throw new TypeError("WebAssembly.Global: 'value' must be a value type");
+        if (v === undefined && !(t === 'externref' && arguments.length > 1)) v = t === 'i64' ? 0n : t[0] === 'i' || t[0] === 'f' && t !== 'funcref' ? 0 : t === 'externref' ? undefined : null;
+        make('global', this, wasm.globalNew(t, !!d.mutable, v));
+      }
+      get value() { return wasm.globalGet(ids(this, Global)); }
+      set value(v) { wasm.globalSet(ids(this, Global), v); }
+      valueOf() { return this.value; }
+    }
+    const resolveImports = (m, imports) => {
+      const wanted = wasm.info(m)[0];
+      if (wanted.length && (imports === undefined || imports === null || typeof imports !== 'object' && typeof imports !== 'function')) {
+        throw new TypeError('WebAssembly.Instance: imports must be an object');
+      }
+      return wanted.map(([module, name, kind, type, mutable], i) => {
+        const from = imports[module], where = 'WebAssembly.Instance: import ' + module + '.' + name + ': ';
+        if (from === null || typeof from !== 'object' && typeof from !== 'function') throw new TypeError(where + 'module is not an object or function');
+        const v = from[name];
+        if (kind === 'function') {
+          if (typeof v !== 'function') throw new LinkError(where + 'function import requires a callable');
+          const known = wasm.funcIndex(v);
+          return known >= 0 ? known : wasm.hostFunc(m, i, v);
+        }
+        if (kind === 'memory' || kind === 'table') {
+          if (!(v instanceof (kind === 'memory' ? Memory : Table)) || !ID.has(v)) throw new LinkError(where + kind + ' import must be a WebAssembly.' + (kind === 'memory' ? 'Memory' : 'Table'));
+          return ID.get(v);
+        }
+        if (v instanceof Global && ID.has(v)) return ID.get(v);
+        const bad = mutable || (type === 'i64' ? typeof v !== 'bigint' : type === 'i32' || type === 'f32' || type === 'f64' ? typeof v !== 'number'
+          : type === 'funcref' && v !== null && wasm.funcIndex(v) < 0);
+        if (bad) throw new LinkError(where + 'global import must be ' + (mutable ? 'a mutable WebAssembly.Global' : 'a value of its type or a WebAssembly.Global'));
+        return wasm.globalNew(type, false, v);
+      });
+    };
+    class Instance {
+      constructor(module, imports) {
+        const m = ids(module, Module), out = Object.create(null);
+        for (const [name, kind, n] of wasm.instantiate(m, resolveImports(m, imports))) {
+          const v = kind === 'function' ? wasm.func(n) : wrap(kind, kind === 'memory' ? Memory : kind === 'table' ? Table : Global, n);
+          Object.defineProperty(out, name, { value: v, enumerable: true });
+        }
+        Object.defineProperty(this, 'exports', { value: Object.preventExtensions(out), enumerable: true });
+      }
+    }
+    const compile = async (bytes) => new Module(bytes);
+    const instantiate = async (source, imports) => {
+      if (source instanceof Module) { await null; return new Instance(source, imports); }
+      const module = new Module(source);
+      await null;
+      return { module, instance: new Instance(module, imports) };
+    };
+    const download = async (source) => {
+      const r = await source;
+      if (!(r instanceof G.Response)) throw new TypeError('WebAssembly: a Response is needed');
+      if (!r.ok) throw new TypeError('WebAssembly: HTTP status code is not ok');
+      const type = (r.headers.get('content-type') || '').trim().toLowerCase();
+      if (type !== 'application/wasm') throw new TypeError("WebAssembly: Incorrect response MIME type. Expected 'application/wasm'.");
+      return r.arrayBuffer();
+    };
+    const WebAssembly = {};
+    Object.defineProperty(WebAssembly, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });
+    for (const [k, v] of Object.entries({
+      Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError, compile, instantiate,
+      validate(bytes) { bytes = bytesIn(bytes); try { new Module(bytes); return true; } catch (e) { if (e instanceof CompileError) return false; throw e; } },
+      compileStreaming: async (source) => new Module(await download(source)),
+      instantiateStreaming: async (source, imports) => instantiate(await download(source), imports),
+    })) {
+      value(WebAssembly, k, v);
+      if (typeof v === 'function' && v.prototype && !(v.prototype instanceof Error)) {
+        Object.defineProperty(v.prototype, Symbol.toStringTag, { value: 'WebAssembly.' + k, configurable: true });
+      }
+    }
+    W('WebAssembly', WebAssembly);
+  }
   // --- Streams (WHATWG): ReadableStream, WritableStream, TransformStream ----------------------------
   // In JavaScript over promises, as the standard describes them; fetch bodies, Blob.stream() and the
   // text encoding streams use them. Byte streams take BYOB readers too.

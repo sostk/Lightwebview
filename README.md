@@ -17,6 +17,8 @@ to find the stream URL a player page builds.
 - **JavaScript** by [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (ES2023, modules), with a
   browser environment written for it: DOM, events, timers, `fetch`, `XMLHttpRequest`, iframes,
   custom elements and shadow DOM, `postMessage`, `history`, storage.
+- **WebAssembly** by an interpreter of its own (2.0 without vectors): externref and growing tables, as
+  wasm-bindgen's output needs, several results, bulk memory, streaming compilation.
 - **HTML and CSS selectors** by [lexbor](https://github.com/lexbor/lexbor). **Layout** by
   [litehtml](https://github.com/litehtml/litehtml), patched so that a DOM change restyles only the
   part it touched.
@@ -131,7 +133,8 @@ HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/ligh
 
 ## Limitations
 
-No DRM (EME), so Vimeo and other protected video don't play. Also missing: `position: fixed`,
+No DRM (EME), so Vimeo and other protected video don't play. WebAssembly has no vectors (SIMD) or threads.
+Also missing: `position: fixed`,
 `<select>` lists, text selection and a movable caret, `:focus` styles, italic and
 monospace fonts, icon fonts and CSS `scale` transforms. A page that changes all the time is laid out
 whole on each change, which is the main cost on large pages.
