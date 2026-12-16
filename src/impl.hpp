@@ -33,6 +33,22 @@ namespace lwv {
 
 struct Frame;
 
+// A script value kept by native code.
+struct Held {
+    JSRuntime *rt;
+    JSValue v;
+    Held(JSContext *ctx, JSValueConst value) : rt(JS_GetRuntime(ctx)), v(JS_DupValue(ctx, value)) {}
+    ~Held() { JS_FreeValueRT(rt, v); }
+    Held(const Held &) = delete;
+    Held &operator=(const Held &) = delete;
+};
+
+// A promise rejected with no handler so far.
+struct Rejection {
+    Frame *frame;
+    std::shared_ptr<Held> promise, reason;
+};
+
 struct Timer {
     Frame *frame;
     uint64_t generation;
@@ -260,7 +276,10 @@ struct Browser::Impl {
     // JavaScript.
     bool eval(Frame *frame, const std::string &code, const std::string &filename, JSValue *out = nullptr);
     void run_jobs();
-    void report_exception(Frame *frame, const char *prefix = "");
+    // promise: the one it rejected, when that is what went wrong
+    void report_exception(Frame *f, const char *prefix = "", JSValueConst promise = JS_UNDEFINED);
+    void report_rejections();
+    std::vector<Rejection> rejections;
     void fire(Frame *frame, JSValue target, const char *type);
     void call_hook(Frame *frame, const char *name, JSValue arg);  // the prelude's hooks.<name>(arg)
     JSValue wrap(Frame *frame, lxb_dom_node_t *node);

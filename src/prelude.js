@@ -4494,6 +4494,7 @@
       const w = workerObjects.get(id);
       if (w) w._fail(message);
     },
+    rejected([promise, reason]) { dispatch(G, new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true })); },
     uncaught(e) { windowError(e); },  // a script's uncaught exception (already logged)
     hostMessage(text) {
       const host = G.lwvHost;

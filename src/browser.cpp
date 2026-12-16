@@ -31,15 +31,6 @@ lxb_dom_interface_destroy_f g_lexbor_destroy = nullptr;
 
 // A JavaScript value held by a queued task; released through the runtime, so dropping the task is safe
 // even after its context is gone.
-struct Held {
-    JSRuntime *rt;
-    JSValue v;
-    Held(JSContext *ctx, JSValueConst value) : rt(JS_GetRuntime(ctx)), v(JS_DupValue(ctx, value)) {}
-    ~Held() { JS_FreeValueRT(rt, v); }
-    Held(const Held &) = delete;
-    Held &operator=(const Held &) = delete;
-};
-
 lxb_dom_interface_t *on_destroy(lxb_dom_interface_t *intrfc) {
     lxb_dom_node_t *node = lxb_dom_interface_node(intrfc);
     if (node->owner_document != nullptr && node->owner_document->user != nullptr) {
@@ -1050,13 +1041,17 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     // A rejected promise nobody handles is the usual way a modern page fails: report it as an error.
     JS_SetHostPromiseRejectionTracker(
         rt,
-        [](JSContext *ctx, JSValueConst, JSValueConst reason, bool is_handled, void *opaque) {
-            if (is_handled) return;
+        [](JSContext *ctx, JSValueConst promise, JSValueConst reason, bool is_handled, void *opaque) {
             auto *b = static_cast<Browser::Impl *>(opaque);
             Frame *f = frame_of_ctx(ctx);
             if (f == nullptr) return;
-            JS_Throw(ctx, JS_DupValue(ctx, reason));
-            b->report_exception(f, "Uncaught (in promise) ");
+            // Reported once the jobs have run (report_rejections): a handler often comes right after.
+            if (!is_handled) {
+                b->rejections.push_back({f, std::make_shared<Held>(ctx, promise), std::make_shared<Held>(ctx, reason)});
+                return;
+            }
+            auto &r = b->rejections;
+            r.erase(std::remove_if(r.begin(), r.end(), [&](const Rejection &x) { return JS_VALUE_GET_PTR(x.promise->v) == JS_VALUE_GET_PTR(promise); }), r.end());
         },
         this);
     JS_NewClassID(rt, &node_class);
@@ -1170,6 +1165,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->focused = nullptr;
     ++dom_version;
     forget_shadow_roots(f);
+    rejections.erase(std::remove_if(rejections.begin(), rejections.end(), [f](const Rejection &r) { return r.frame == f; }), rejections.end());
     for (auto &[el, child] : f->children) {
         (void)el;
         teardown(child);
@@ -1505,16 +1501,30 @@ bool Browser::Impl::eval(Frame *f, const std::string &code, const std::string &f
     return true;
 }
 
+void Browser::Impl::report_rejections() {
+    const std::vector<Rejection> now = std::move(rejections);
+    rejections.clear();
+    for (const Rejection &r : now) {
+        if (r.frame->ctx == nullptr) continue;
+        JS_Throw(r.frame->ctx, JS_DupValue(r.frame->ctx, r.reason->v));
+        report_exception(r.frame, "Uncaught (in promise) ", r.promise->v);
+    }
+}
+
 void Browser::Impl::run_jobs() {
     for (int i = 0; i < 100000 && !out_of_time(); ++i) {
         JSContext *c = nullptr;
         const int r = JS_ExecutePendingJob(rt, &c);
-        if (r == 0) break;
+        if (r == 0) {
+            if (rejections.empty()) break;
+            report_rejections();  // which can make more jobs
+            continue;
+        }
         if (r < 0 && c != nullptr) report_exception(frame_of_ctx(c));
     }
 }
 
-void Browser::Impl::report_exception(Frame *f, const char *prefix) {
+void Browser::Impl::report_exception(Frame *f, const char *prefix, JSValueConst promise) {
     JSValue e = JS_GetException(f->ctx);
     std::string text = prefix + js_string(f->ctx, e);
     if (JS_IsObject(e)) {
@@ -1526,7 +1536,15 @@ void Browser::Impl::report_exception(Frame *f, const char *prefix) {
     static int depth = 0;
     if (depth == 0 && !JS_IsUndefined(f->hooks)) {
         ++depth;
-        call_hook(f, "uncaught", e);
+        if (JS_IsUndefined(promise)) {
+            call_hook(f, "uncaught", e);
+        } else {
+            JSValue pair = JS_NewArray(f->ctx);
+            JS_SetPropertyUint32(f->ctx, pair, 0, JS_DupValue(f->ctx, promise));
+            JS_SetPropertyUint32(f->ctx, pair, 1, JS_DupValue(f->ctx, e));
+            call_hook(f, "rejected", pair);
+            JS_FreeValue(f->ctx, pair);
+        }
         --depth;
     }
     JS_FreeValue(f->ctx, e);

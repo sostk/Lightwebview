@@ -268,3 +268,7 @@ lexbor: Apache-2.0. litehtml: BSD-3-Clause. nanosvg: zlib (altered: see
 system's): curl licence. `webview/`, `viewer/` and `examples/` link the native
 app kit and are GPL-3.0-or-later, as is any app using `lwv::WebView`; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
 as built.
+
+## Rejected promises
+
+A rejected promise is reported after the waiting jobs have run, if nothing handles it by then.
