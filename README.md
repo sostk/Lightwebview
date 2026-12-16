@@ -43,6 +43,7 @@ Needs CMake, a C++20 compiler and libcurl; the viewer also needs SDL2.
 tools/fetch-deps.sh                           # pinned dependencies (deps.lock) and patches
 cmake -S . -B build && cmake --build build -j
 python3 tests/run_fixtures.py build/lwv       # headless tests
+python3 tests/run_host.py build/lwv-host
 
 build/lwv https://example.com/player --sniff 'm3u8|mp4'   # print the first stream URL
 build/lwv https://example.com/ --eval 'document.title' --json
@@ -115,7 +116,7 @@ HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/ligh
 | `webview/` | `lwv::WebView` for kit apps: drawing, input, focus, media playback |
 | `viewer/` | `lwv-view`, a full-screen WebView app |
 | `examples/embed/` | `lwv-embed`, a WebView inside a kit screen |
-| `tools/` | `lwv` (headless tool), `fetch-deps.sh` |
+| `tools/` | `lwv` (headless tool), `lwv-host` (a page driven over stdin and stdout, for a host in another process), `fetch-deps.sh` |
 | `patches/` | Changes to litehtml and nanosvg, applied by `fetch-deps.sh` |
 | `tests/` | Headless fixtures and viewer tests (scripted keys, screenshots) |
 | `docs/NOTES.md` | Detailed notes and TV measurements |
