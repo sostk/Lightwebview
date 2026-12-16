@@ -24,6 +24,7 @@
 #include "mse.hpp"
 #include "net.hpp"
 #include "wasm_js.hpp"
+#include "websocket.hpp"
 
 #include <vector>
 
@@ -83,6 +84,7 @@ struct Frame {
     lxb_html_document_t *doc = nullptr;
     JSContext *ctx = nullptr;
     std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
+    std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
     JSValue hooks = JS_UNDEFINED;       // what the prelude returns: fire, error, proto, ...
     bool parsing = false;               // the initial, in-order script run
     lxb_dom_node_t *current_script = nullptr;
@@ -211,6 +213,8 @@ struct Browser::Impl {
     std::condition_variable jobs_cv;
     std::deque<std::function<void()>> jobs;
     std::vector<std::thread> workers;
+    std::vector<std::shared_ptr<WebSocket>> ended_sockets;  // stopped; their threads end soon
+    int next_socket = 0;
     std::atomic<bool> quitting{false};
     int pending_requests = 0;
     void enqueue(std::function<void()> fn);  // any thread
@@ -281,6 +285,7 @@ struct Browser::Impl {
     void report_exception(Frame *f, const char *prefix = "", JSValueConst promise = JS_UNDEFINED);
     void report_rejections();
     std::vector<Rejection> rejections;
+    int open_socket(Frame *f, WebSocket::Request request, const std::shared_ptr<Held> &callback);
     void fire(Frame *frame, JSValue target, const char *type);
     void call_hook(Frame *frame, const char *name, JSValue arg);  // the prelude's hooks.<name>(arg)
     JSValue wrap(Frame *frame, lxb_dom_node_t *node);

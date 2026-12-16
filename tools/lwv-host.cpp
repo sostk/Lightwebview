@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
     }
     Answer last;
     opt.on_request = [&](const lwv::RequestInfo &r) {
+        if (r.kind == lwv::RequestKind::Socket) return true;  // Android's WebView does not ask about these
         const int id = next_id++;
         std::string h;
         for (const auto &[k, v] : r.headers) h += k + "\n" + v + "\n";

@@ -3254,6 +3254,71 @@
   }
   W('AbortSignal', AbortSignal); W('AbortController', AbortController);
 
+  // WebSocket
+  eventClass('CloseEvent', Event, { wasClean: false, code: 0, reason: '' });
+  const STATES = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+  class WebSocket extends EventTarget {
+    constructor(url, protocols = []) {
+      super();
+      let u;
+      try { u = new URL(toStr(url), location.href); } catch (e) { throw new DOMException(`The URL '${url}' is invalid.`, 'SyntaxError'); }
+      const scheme = { 'http:': 'ws:', 'https:': 'wss:', 'ws:': 'ws:', 'wss:': 'wss:' }[u.protocol];
+      if (!scheme) throw new DOMException(`The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol.slice(0, -1)}' is not allowed.`, 'SyntaxError');
+      const list = (typeof protocols === 'string' ? [protocols] : [...protocols]).map(toStr);
+      if (new Set(list).size !== list.length || list.some((p) => !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p))) throw new DOMException('The subprotocol is invalid.', 'SyntaxError');
+      const href = scheme + u.href.slice(u.protocol.length).replace(/#.*$/, '');
+      if (scheme === 'ws:' && location.protocol === 'https:' && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(u.hostname)) {
+        throw new DOMException(`An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.`, 'SecurityError');
+      }
+      for (const name of ['onopen', 'onmessage', 'onerror', 'onclose']) this[name] = null;
+      value(this, '_s', { url: href, state: 0, protocol: '', type: 'blob', lost: 0 });
+      const s = this._s, origin = u.origin.replace(/^http/, 'ws');
+      const end = (code, reason, clean) => {
+        s.state = 3;
+        if (!clean) dispatch(this, new Event('error'));
+        dispatch(this, new CloseEvent('close', { code, reason, wasClean: clean }));
+      };
+      s.id = native.socketOpen(href, list.join(', '), location.origin, (event, a, b, c) => {
+        if (event === 'open') {
+          if (s.state) return;
+          s.state = 1; s.protocol = a;
+          dispatch(this, new Event('open'));
+        } else if (event === 'message') {
+          if (s.state === 1) dispatch(this, new MessageEvent('message', { data: typeof a === 'string' || s.type === 'arraybuffer' ? a : new Blob([a]), origin }));
+        } else if (s.early) end(1006, '', false);
+        else end(a, b, c);
+      });
+      if (!s.id) native.post(() => end(1006, '', false));
+    }
+    get url() { return this._s.url; }
+    get readyState() { return this._s.state; }
+    get protocol() { return this._s.protocol; }
+    get extensions() { return ''; }
+    get bufferedAmount() { return this._s.lost + (this._s.state < 3 ? native.socketBuffered(this._s.id) : 0); }
+    get binaryType() { return this._s.type; }
+    set binaryType(v) { if (v === 'blob' || v === 'arraybuffer') this._s.type = v; }
+    send(data) {
+      const s = this._s;
+      if (!arguments.length) throw new TypeError('1 argument required, but only 0 present.');
+      if (!s.state) throw new DOMException('Still in CONNECTING state.', 'InvalidStateError');
+      const binary = data instanceof ArrayBuffer || ArrayBuffer.isView(data) || data instanceof Blob;
+      const out = binary ? bytesOf(data) : toStr(data);
+      if (s.state === 1) native.socketSend(s.id, out);
+      else s.lost += binary ? out.byteLength : native.utf8Encode(out).byteLength;
+    }
+    close(code, reason = '') {
+      const s = this._s;
+      if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException(`The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError');
+      if (native.utf8Encode(toStr(reason)).byteLength > 123) throw new DOMException('The message must not be greater than 123 bytes.', 'SyntaxError');
+      if (s.state > 1) return;
+      s.early = !s.state;  // before it opened: ends as a failed connection
+      s.state = 2;
+      native.socketClose(s.id, code === undefined ? (reason ? 1000 : 0) : code, toStr(reason));
+    }
+  }
+  for (const k in STATES) for (const o of [WebSocket, WebSocket.prototype]) Object.defineProperty(o, k, { value: STATES[k], enumerable: true });
+  W('WebSocket', WebSocket);
+
   // XMLHttpRequest
   class XMLHttpRequestEventTarget extends EventTarget {}
   class XMLHttpRequest extends XMLHttpRequestEventTarget {

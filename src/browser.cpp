@@ -237,7 +237,8 @@ enum Native {
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_STORAGE,
-    N_CLONE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT
+    N_CLONE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
@@ -597,6 +598,25 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string s = argc > 0 ? bytes_of(ctx, argv[0]) : std::string();
             return JS_NewStringLen(ctx, s.data(), s.size());
         }
+        case N_SOCKET_OPEN: {  // (url, protocols, origin, callback(event, ...)): its number, or 0 when refused
+            if (argc < 4 || !JS_IsFunction(ctx, argv[3])) return JS_ThrowTypeError(ctx, "socketOpen: no callback");
+            return JS_NewInt32(ctx, b->open_socket(f, {arg(0), arg(1), arg(2), b->opt.user_agent, &b->jar}, std::make_shared<Held>(ctx, argv[3])));
+        }
+        case N_SOCKET_SEND:
+        case N_SOCKET_CLOSE:
+        case N_SOCKET_BUFFERED: {
+            int32_t id = 0, code = 0;
+            if (argc > 0) JS_ToInt32(ctx, &id, argv[0]);
+            const auto it = f->sockets.find(id);
+            if (it == f->sockets.end()) return JS_NewInt32(ctx, 0);
+            if (magic == N_SOCKET_SEND) {
+                if (argc > 1) it->second->send(JS_IsString(argv[1]), bytes_of(ctx, argv[1]));
+            } else if (magic == N_SOCKET_CLOSE) {
+                if (argc > 1) JS_ToInt32(ctx, &code, argv[1]);
+                it->second->close(code, arg(2));
+            }
+            return JS_NewFloat64(ctx, static_cast<double>(it->second->buffered()));
+        }
         case N_RANDOM: {
             int32_t n = 0;
             if (argc > 0) JS_ToInt32(ctx, &n, argv[0]);
@@ -912,6 +932,10 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("utf8Encode", 1, native, N_UTF8_ENCODE),
     JS_CFUNC_MAGIC_DEF("utf8Decode", 1, native, N_UTF8_DECODE),
     JS_CFUNC_MAGIC_DEF("random", 1, native, N_RANDOM),
+    JS_CFUNC_MAGIC_DEF("socketOpen", 4, native, N_SOCKET_OPEN),
+    JS_CFUNC_MAGIC_DEF("socketSend", 2, native, N_SOCKET_SEND),
+    JS_CFUNC_MAGIC_DEF("socketClose", 3, native, N_SOCKET_CLOSE),
+    JS_CFUNC_MAGIC_DEF("socketBuffered", 1, native, N_SOCKET_BUFFERED),
     JS_CFUNC_MAGIC_DEF("now", 0, native, N_NOW),
     JS_CFUNC_MAGIC_DEF("log", 2, native, N_LOG),
     JS_CFUNC_MAGIC_DEF("getCookie", 0, native, N_GET_COOKIE),
@@ -1019,6 +1043,7 @@ const char *kind_name(RequestKind kind) {
         case RequestKind::Xhr: return "xhr";
         case RequestKind::Media: return "media";
         case RequestKind::Image: return "image";
+        case RequestKind::Socket: return "socket";
         default: return "other";
     }
 }
@@ -1069,6 +1094,11 @@ Browser::Impl::~Impl() {
     quitting = true;
     jobs_cv.notify_all();
     for (auto &w : workers) w.join();
+    for (auto &f : frames) {
+        for (auto &[id, s] : f->sockets) s->stop(), ended_sockets.push_back(s);
+        f->sockets.clear();
+    }
+    ended_sockets.clear();  // waits for their threads, which call enqueue
     // Requests never started (and answers never run) hold scripts' callbacks: free them while the runtime is
     // still there.
     jobs.clear();
@@ -1165,6 +1195,12 @@ void Browser::Impl::teardown(Frame *f) {
     f->focused = nullptr;
     ++dom_version;
     forget_shadow_roots(f);
+    for (auto &[id, s] : f->sockets) {
+        (void)id;
+        s->stop();
+        ended_sockets.push_back(s);
+    }
+    f->sockets.clear();
     rejections.erase(std::remove_if(rejections.begin(), rejections.end(), [f](const Rejection &r) { return r.frame == f; }), rejections.end());
     for (auto &[el, child] : f->children) {
         (void)el;
@@ -1800,6 +1836,49 @@ void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest requ
     jobs_cv.notify_one();
 }
 
+int Browser::Impl::open_socket(Frame *f, WebSocket::Request request, const std::shared_ptr<Held> &callback) {
+    if (!allow(f, RequestKind::Socket, "GET", request.url)) return 0;
+    ended_sockets.erase(std::remove_if(ended_sockets.begin(), ended_sockets.end(), [](const auto &s) { return s->ended(); }), ended_sockets.end());
+    int open = 0;
+    for (const auto &x : frames) open += static_cast<int>(x->sockets.size());
+    if (open >= 32) return 0;  // each is a thread
+    const int id = ++next_socket;
+    const uint64_t gen = f->generation;
+    auto call = [this, f, gen, id, callback](const char *event, const std::function<std::vector<JSValue>(JSContext *)> &args, bool last) {
+        // the callback is the page's: only the engine's thread may hold or free it
+        enqueue([this, f, gen, id, callback, event, args, last] {
+            if (f->ctx == nullptr || f->generation != gen) return;
+            std::shared_ptr<WebSocket> ended;
+            if (last) {
+                const auto it = f->sockets.find(id);
+                if (it != f->sockets.end()) ended = it->second, f->sockets.erase(it);
+            }
+            last_activity_ms = now_ms();
+            active = f;
+            std::vector<JSValue> a = args(f->ctx);
+            a.insert(a.begin(), JS_NewString(f->ctx, event));
+            JSValue r = JS_Call(f->ctx, callback->v, JS_UNDEFINED, static_cast<int>(a.size()), a.data());
+            if (JS_IsException(r)) report_exception(f);
+            JS_FreeValue(f->ctx, r);
+            for (JSValue v : a) JS_FreeValue(f->ctx, v);
+            run_jobs();
+        });
+    };
+    auto text = [](JSContext *ctx, const std::string &s) { return JS_NewStringLen(ctx, s.data(), s.size()); };
+    f->sockets[id] = std::make_shared<WebSocket>(std::move(request), WebSocket::Events{
+        [call, text](std::string protocol) { call("open", [text, protocol](JSContext *c) { return std::vector<JSValue>{text(c, protocol)}; }, false); },
+        [call, text](bool is_text, std::string data) {
+            auto d = std::make_shared<std::string>(std::move(data));
+            call("message", [text, is_text, d](JSContext *c) {
+                return std::vector<JSValue>{is_text ? text(c, *d) : JS_NewArrayBufferCopy(c, reinterpret_cast<const uint8_t *>(d->data()), d->size())};
+            }, false);
+        },
+        [call, text](int code, std::string reason, bool clean) {
+            call("close", [text, code, reason, clean](JSContext *c) { return std::vector<JSValue>{JS_NewInt32(c, code), text(c, reason), JS_NewBool(c, clean)}; }, true);
+        }});
+    return id;
+}
+
 void Browser::Impl::ensure_workers() {
     if (!workers.empty()) return;
     for (int i = 0; i < 4; ++i) {
@@ -2042,9 +2121,17 @@ Browser::Impl::Step Browser::Impl::step() {
 }
 
 void Browser::Impl::loop() {
-    // Headless: until nothing is left, or only intervals run and nothing else happened for a while.
+    // Headless: until nothing is left, or only intervals run (or sockets are open) and nothing else happened for a while.
     constexpr int64_t kIdleWithIntervalsMs = 1500;
     while (!out_of_time()) {
+        bool sockets = false, connecting = false;  // asked before step(), which runs the answer
+        for (const auto &f : frames) {
+            for (const auto &[id, s] : f->sockets) {
+                (void)id;
+                sockets = true;
+                connecting = connecting || s->connecting();
+            }
+        }
         const Step st = step();
         if (st == Step::Work) {
             last_activity_ms = now_ms();
@@ -2057,8 +2144,8 @@ void Browser::Impl::loop() {
             if (t.interval_ms < 0) only_intervals = false;
         }
         const int64_t due = next_due();
-        if (pending_requests == 0 && tasks.empty()) {
-            if (due < 0) break;  // nothing left to do
+        if (pending_requests == 0 && tasks.empty() && !connecting) {
+            if (due < 0 && !sockets) break;  // nothing left to do
             if (only_intervals && now_ms() - last_activity_ms > kIdleWithIntervalsMs) break;
         }
         wait_inbox(std::min<int64_t>({due < 0 ? 50 : due, deadline_ms - now_ms(), 50}));

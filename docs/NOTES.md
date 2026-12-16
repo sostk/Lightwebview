@@ -269,7 +269,13 @@ system's): curl licence. `webview/`, `viewer/` and `examples/` link the native
 app kit and are GPL-3.0-or-later, as is any app using `lwv::WebView`; FFmpeg (in the kit and in `liblwv-softdec.so`) is LGPL-2.1+
 as built.
 
-## crypto.subtle
+## WebSocket and crypto.subtle
+
+`src/websocket.cpp` speaks RFC 6455 itself over a connection libcurl makes (`Connection` in `src/net.cpp`:
+`CURLOPT_CONNECT_ONLY`, then `curl_easy_send`/`recv`), because the TVs' libcurls predate its own WebSocket API.
+Each socket has a thread; its events go through `enqueue` like a request's answer. Cookies, the resolver and
+`on_request` (kind `socket`) apply. A one-shot load waits for a socket that is connecting, and for one that is
+open as it does for a page with only intervals. `tests/websocket_server.py` is the other end in the tests.
 
 `src/crypto.cpp` has its own hashes and ciphers, so nothing depends on which OpenSSL a TV has. They are written
 for speed and not against timing attacks from the same device. `crypto.html`'s answers come from Node.

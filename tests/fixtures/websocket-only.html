@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<title>websocket-only</title>
+<script>
+// Nothing is under way but a socket that takes its time to open: the page has not finished.
+const s = new WebSocket(location.origin.replace('http', 'ws') + '/ws/slow');
+s.onopen = () => s.send('?');
+s.onmessage = () => fetch('/stream/websocket-only.m3u8');
+</script>

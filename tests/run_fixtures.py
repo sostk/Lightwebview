@@ -13,6 +13,8 @@ import sys
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # -I leaves it out
+import websocket_server  # noqa: E402
 
 # page: (URL paths that must be requested, paths that must not)
 CASES = {
@@ -38,6 +40,8 @@ CASES = {
     "streams.html": (["/stream/streams-pass.m3u8"], ["streams-fail"]),
     "decoder.html": (["/stream/decoder-pass.m3u8"], ["decoder-fail"]),
     "crypto.html": (["/stream/crypto-pass.m3u8"], ["crypto-fail"]),
+    "websocket-only.html": (["/stream/websocket-only.m3u8"], []),
+    "websocket.html": (["/stream/websocket-pass.m3u8"], ["websocket-fail"]),
     "shadow-frames.html": (["/fixtures/frame-in.html?plain", "/fixtures/frame-in.html?open", "/fixtures/frame-in.html?closed", "/fixtures/frame-in.html?late", "/stream/shadow-frames-pass.m3u8"], ["shadow-frames-fail"]),
     "wasm.html": (["/stream/wasm-pass.m3u8"], ["wasm-fail"]),
     "sites.html": (["/stream/sites-pass.m3u8"], ["sites-fail"]),
@@ -45,7 +49,7 @@ CASES = {
 # Extra lwv arguments per page.
 ARGS = {"images.html": ["--images"]}
 # Script errors a page causes on purpose (text each must contain).
-EXPECTED_ERRORS = {"workers.html": ["worker: Error: boom"], "gaps.html": ["Error: on purpose"]}
+EXPECTED_ERRORS = {"workers.html": ["worker: Error: boom"], "gaps.html": ["Error: on purpose"], "websocket.html": ["(in promise) on purpose"]}
 
 
 # What forms.html's forms must send (form.html): the fields of each encoding, unchecked box left out.
@@ -85,6 +89,8 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path.startswith("/ws/"):
+            websocket_server.serve(self)
         else:
             super().do_GET()
 

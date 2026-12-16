@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<title>websocket</title>
+<script>
+// WebSocket against tests/websocket_server.py: messages of every size and kind, pieces, pings, closing and
+// what goes wrong.
+const base = location.origin.replace('http', 'ws') + '/ws/';
+const fails = [];
+const check = (name, ok, got) => { if (!ok) fails.push(name + (got === undefined ? '' : ': ' + got)); };
+// opens, calls back, and resolves to what happened, once closed
+const talk = (what, { protocols, open, message, type } = {}) => new Promise((done) => {
+  const log = [], s = new WebSocket(base + what, protocols);
+  if (type) s.binaryType = type;
+  const late = setTimeout(() => { log.push('late'); done(log); }, 5000);
+  s.onopen = () => { log.push('open'); if (open) open(s); };
+  s.addEventListener('message', (e) => { log.push(e.data); if (message) message(s, e); });
+  s.onerror = () => log.push('error ' + s.readyState);
+  s.onclose = (e) => { clearTimeout(late); log.push(`close ${e.code} ${e.reason} ${e.wasClean} ${s.readyState}`); done(log); };
+});
+const same = async (name, job, want) => { const got = (await job).join('|'); check(name, got === want, got.slice(0, 200)); };
+const throws = (name, error, f) => { try { f(); fails.push(name); } catch (e) { check(name, e.name === error, e.name); } };
+(async () => {
+  document.cookie = 'fromscript=2; path=/';
+  await Promise.all([
+    same('echo', talk('echo', { open: (s) => s.send('héllo'), message: (s) => s.close(3001, 'dóne') }), 'open|héllo|close 3001 dóne true 3'),
+    same('no code', talk('echo', { open: (s) => s.close() }), 'open|close 1005  true 3'),
+    same('at once', talk('atonce', { message: (s) => s.close(1000) }), 'open|at once|close 1000  true 3'),
+    same('pieces', talk('pieces', { message: (s) => s.close(1000) }), 'open|spléit|close 1000  true 3'),
+    same('the server ends it', talk('bye'), 'open|close 4321 adiós true 3'),
+    same('the connection ends', talk('gone'), 'open|error 3|close 1006  false 3'),
+    same('refused', talk('refuse'), 'error 3|close 1006  false 3'),
+    same('wrong answer', talk('wrongkey'), 'error 3|close 1006  false 3'),
+    same('closed early', new Promise((done) => {
+      const s = new WebSocket(base + 'echo'), log = [];
+      s.onopen = () => log.push('open'); s.onclose = (e) => { log.push(e.code + ' ' + e.wasClean); done(log); };
+      s.close();
+      log.push(s.readyState);
+    }), '2|1006 false'),
+    ...['badutf8', 'masked', 'reserved', 'loose'].map((what) => same(what, talk(what), 'open|error 3|close 1006  false 3')),
+    same('about', talk('about', { message: (s) => s.close(1000) }), `open|${location.origin} fromscript=2 13|close 1000  true 3`),
+    (async () => {
+      let chosen;
+      await talk('protocol', { protocols: ['one', 'two'], open: (s) => { chosen = s.protocol; s.close(); } });
+      check('protocol', chosen === 'two', chosen);
+    })(),
+    (async () => {  // every length encoding, and more than a socket takes at once
+      for (const n of [0, 1, 125, 126, 65535, 65536, 3000000]) {
+        const bytes = new Uint8Array(n).map((_, i) => i * 7);
+        let waited;
+        const log = await talk('echo', { type: 'arraybuffer', open: (s) => { s.send(bytes); waited = s.bufferedAmount; s.send('x'.repeat(n)); }, message: (s, e) => typeof e.data === 'string' && s.close() });
+        const back = new Uint8Array(log[1]);
+        check(n + ' bytes', back.length === n && back.every((b, i) => b === bytes[i]) && log[2] === 'x'.repeat(n));
+        if (n > 1e6) check('bufferedAmount', waited > 0 && waited <= n, waited);
+      }
+      const log = await talk('echo', { open: (s) => s.send(new Blob(['as a blob'])), message: (s) => s.close() });
+      check('blob', log[1] instanceof Blob && await log[1].text() === 'as a blob');
+    })(),
+  ]);
+  await talk('cookie', { open: (s) => s.close() });
+  check('cookie', document.cookie.includes('fromsocket=1'), document.cookie);
+  throws('scheme', 'SyntaxError', () => new WebSocket('ftp://a.example/'));
+  throws('same protocol twice', 'SyntaxError', () => new WebSocket(base + 'echo', ['a', 'a']));
+  const s = new WebSocket('/ws/echo#part');
+  check('url', s.url === base + 'echo' && s.readyState === WebSocket.CONNECTING && s.CLOSED === 3, s.url);
+  throws('too early', 'InvalidStateError', () => s.send('x'));
+  throws('close code', 'InvalidAccessError', () => s.close(1001));
+  throws('long reason', 'SyntaxError', () => s.close(1000, 'é'.repeat(62)));
+  // a rejection that is handled is no error; one that is not comes as an event
+  const seen = [];
+  addEventListener('unhandledrejection', (e) => seen.push(e.reason));
+  (async () => { try { await Promise.reject('handled'); } catch (e) { /* fine */ } })();
+  Promise.reject('on purpose');
+  await new Promise((r) => setTimeout(r, 20));
+  check('unhandledrejection', seen.join() === 'on purpose', seen.join());
+  // sockets left open when the page ends
+  for (let i = 0; i < 3; i++) new WebSocket(base + 'echo');
+  if (fails.length) console.error(fails.join('; '));
+  fetch(fails.length ? '/stream/websocket-fail.m3u8' : '/stream/websocket-pass.m3u8');
+})().catch((e) => { console.error(String(e.stack || e)); fetch('/stream/websocket-fail.m3u8'); });
+</script>

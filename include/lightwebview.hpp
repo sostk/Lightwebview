@@ -14,7 +14,7 @@
 namespace lwv {
 
 // What caused a request, as a WebView's request interception would see it.
-enum class RequestKind { Document, Frame, Script, Fetch, Xhr, Media, Image, Other };
+enum class RequestKind { Document, Frame, Script, Fetch, Xhr, Media, Image, Other, Socket };
 const char *kind_name(RequestKind kind);
 
 struct RequestInfo {
