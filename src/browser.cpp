@@ -1674,16 +1674,21 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
             if (!has_srcdoc && !src.empty() && src != it->second->url) navigate(it->second, src);
             return;
         }
+        if (it != f->children.end()) return;  // about to load (below), with what its attributes say then
         if (!has_srcdoc && (src.empty() || src.rfind("http", 0) != 0)) return;  // about:blank made on access
         if (static_cast<int>(frames.size()) >= opt.max_frames + 1) {
             if (!src.empty()) allow(f, RequestKind::Frame, "GET", src);  // still seen, not loaded
             return;
         }
         Frame *child = new_frame(f, n);
-        const std::string doc = has_srcdoc ? attr(n, "srcdoc") : std::string();
-        post(f, [this, child, src, doc, has_srcdoc] {
-            if (child->doc != nullptr) return;
-            load_frame(child, has_srcdoc ? "about:srcdoc" : src, has_srcdoc ? &doc : nullptr, {});
+        post(f, [this, f, n, child] {
+            const auto at = f->children.find(n);
+            if (at == f->children.end() || at->second != child || child->doc != nullptr) return;
+            const bool markup = has_attr(n, "srcdoc");
+            const std::string doc = markup ? attr(n, "srcdoc") : std::string();
+            const std::string url = has_attr(n, "src") ? f->resolve(attr(n, "src")) : std::string();
+            if (!markup && url.rfind("http", 0) != 0) return;
+            load_frame(child, markup ? "about:srcdoc" : url, markup ? &doc : nullptr, {});
         });
         return;
     }
