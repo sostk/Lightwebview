@@ -72,6 +72,24 @@ class Http {
     static HttpResponse perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent);
 };
 
+// A connection (TLS for https:) that carries a protocol of the caller's, used by one thread.
+class Connection {
+ public:
+    Connection() = default;
+    ~Connection();
+    Connection(const Connection &) = delete;
+    Connection &operator=(const Connection &) = delete;
+    bool open(const std::string &url, const std::atomic<bool> *cancel);
+    // Bytes sent or received; 0: wait for the socket; -1: it has ended.
+    long send(const char *data, size_t size);
+    long receive(char *data, size_t size);
+    int socket() const { return socket_; }
+
+ private:
+    void *handle_ = nullptr, *resolved_ = nullptr;
+    int socket_ = -1;
+};
+
 // URL parts (scheme, host, path) from an absolute URL; empty strings when it is not one.
 struct UrlParts {
     std::string scheme, host, path;

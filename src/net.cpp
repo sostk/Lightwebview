@@ -65,6 +65,8 @@ struct CurlApi {
     const char *(*easy_strerror)(CURLcode);
     curl_slist *(*slist_append)(curl_slist *, const char *);
     void (*slist_free_all)(curl_slist *);
+    CURLcode (*easy_send)(CURL *, const void *, size_t, size_t *);  // these two: null when missing
+    CURLcode (*easy_recv)(CURL *, void *, size_t, size_t *);
     bool ok = false;
     std::string error;
 };
@@ -90,6 +92,8 @@ const CurlApi &curl_api() {
         a.easy_strerror = reinterpret_cast<decltype(a.easy_strerror)>(sym("curl_easy_strerror"));
         a.slist_append = reinterpret_cast<decltype(a.slist_append)>(sym("curl_slist_append"));
         a.slist_free_all = reinterpret_cast<decltype(a.slist_free_all)>(sym("curl_slist_free_all"));
+        a.easy_send = reinterpret_cast<decltype(a.easy_send)>(sym("curl_easy_send"));
+        a.easy_recv = reinterpret_cast<decltype(a.easy_recv)>(sym("curl_easy_recv"));
         if (!a.global_init || !a.easy_init || !a.easy_setopt || !a.easy_perform || !a.easy_getinfo ||
             !a.easy_cleanup || !a.easy_strerror || !a.slist_append || !a.slist_free_all) {
             a.error = "the TV's libcurl lacks a needed function";
@@ -465,6 +469,54 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
 }
 
 }  // namespace
+
+Connection::~Connection() {
+    const CurlApi &api = curl_api();
+    if (handle_ != nullptr) api.easy_cleanup(handle_);
+    if (resolved_ != nullptr) api.slist_free_all(static_cast<curl_slist *>(resolved_));
+}
+
+bool Connection::open(const std::string &url, const std::atomic<bool> *cancel) {
+    const CurlApi &api = curl_api();
+    if (!api.ok || api.easy_send == nullptr || api.easy_recv == nullptr) return false;
+    CURL *c = api.easy_init();
+    if (c == nullptr) return false;
+    handle_ = c;
+    api.easy_setopt(c, CURLOPT_URL, url.c_str());
+    api.easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    api.easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L);
+    api.easy_setopt(c, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));  // no HTTP/2 agreed in TLS
+    api.easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    if (cancel != nullptr) {
+        api.easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+        api.easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
+        api.easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool> *>(cancel));
+    }
+    curl_slist *resolved = nullptr;
+    const bool found = look_up(api, c, url, &resolved);
+    resolved_ = resolved;
+    if (!found || api.easy_perform(c) != CURLE_OK) return false;
+    curl_socket_t fd = -1;
+    if (api.easy_getinfo(c, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK) {  // before libcurl 7.45: CURLINFO_LASTSOCKET
+        long last = -1;
+        api.easy_getinfo(c, static_cast<CURLINFO>(CURLINFO_LONG + 29), &last);
+        fd = static_cast<curl_socket_t>(last);
+    }
+    socket_ = fd;
+    return fd >= 0;
+}
+
+long Connection::send(const char *data, size_t size) {
+    size_t n = 0;
+    const CURLcode rc = curl_api().easy_send(handle_, data, size, &n);
+    return rc == CURLE_OK ? static_cast<long>(n) : rc == CURLE_AGAIN ? 0 : -1;
+}
+
+long Connection::receive(char *data, size_t size) {
+    size_t n = 0;
+    const CURLcode rc = curl_api().easy_recv(handle_, data, size, &n);
+    return rc == CURLE_AGAIN ? 0 : rc == CURLE_OK && n > 0 ? static_cast<long>(n) : -1;
+}
 
 void Http::set_resolver(std::function<std::string(const std::string &)> fn) {
     resolver() = std::move(fn);
