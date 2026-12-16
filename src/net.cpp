@@ -385,6 +385,28 @@ std::function<std::string(const std::string &)> &resolver() {
     return r;
 }
 
+// Gives the handle the addresses the resolver finds for the URL's host (*resolved: freed after the transfer);
+// false when the name does not exist.
+bool look_up(const CurlApi &api, CURL *c, const std::string &url, curl_slist **resolved) {
+    if (!resolver()) return true;
+    const size_t at_host = url.find("://") + 3;
+    std::string host = url.substr(at_host, url.find_first_of("/?#", at_host) - at_host);
+    std::string port = url.compare(0, 6, "https:") == 0 ? "443" : "80";
+    if (const size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
+    if (const size_t colon = host.rfind(':'); colon != std::string::npos && host.find(']') == std::string::npos) {
+        port = host.substr(colon + 1);
+        host.resize(colon);
+    }
+    if (host.empty() || host[0] == '[' || host.find_first_not_of("0123456789.") == std::string::npos) return true;  // an address
+    const std::string found = resolver()(host);
+    if (found == "!") return false;
+    if (!found.empty()) {
+        *resolved = api.slist_append(*resolved, (host + ":" + port + ":" + found).c_str());
+        api.easy_setopt(c, CURLOPT_RESOLVE, *resolved);
+    }
+    return true;
+}
+
 // One request, redirects not followed: its status, headers (Set-Cookie kept in the jar for its URL) and
 // body. request.headers are sent as they are (the Cookie header included).
 HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
@@ -427,27 +449,11 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
         api.easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
     }
     curl_slist *resolved = nullptr;
-    if (resolver()) {
-        const size_t at_host = request.url.find("://") + 3;
-        std::string host = request.url.substr(at_host, request.url.find_first_of("/?#", at_host) - at_host);
-        std::string port = request.url.compare(0, 6, "https:") == 0 ? "443" : "80";
-        if (const size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
-        if (const size_t colon = host.rfind(':'); colon != std::string::npos && host.find(']') == std::string::npos) {
-            port = host.substr(colon + 1);
-            host.resize(colon);
-        }
-        const bool address = host.empty() || host[0] == '[' || host.find_first_not_of("0123456789.") == std::string::npos;
-        const std::string found = address ? std::string() : resolver()(host);
-        if (found == "!") {
-            api.easy_cleanup(c);
-            api.slist_free_all(headers);
-            r.error = "Could not resolve host";
-            return r;
-        }
-        if (!found.empty()) {
-            resolved = api.slist_append(resolved, (host + ":" + port + ":" + found).c_str());
-            api.easy_setopt(c, CURLOPT_RESOLVE, resolved);
-        }
+    if (!look_up(api, c, request.url, &resolved)) {
+        api.easy_cleanup(c);
+        api.slist_free_all(headers);
+        r.error = "Could not resolve host";
+        return r;
     }
     const CURLcode rc = api.easy_perform(c);
     if (rc != CURLE_OK) r.error = api.easy_strerror(rc);
