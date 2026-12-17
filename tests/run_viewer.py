@@ -92,7 +92,8 @@ CASES = [
       r"nav: pushed \?step=1 length 2", r"url \S+#part", r"nav: scrolled true", r"nav: hashchange to #part", r"nav: onmessage calls 1\n",
       r"nav: popstate \{\"n\":1\} at \?step=1", r"url \S+/nav\.html\n", r"nav: popstate null at",
       r"nav2\.html\?blocked cancelled", r"nav2\.html allowed", r"nav: still here at /nav\.html",
-      r"load started \S+/nav2\.html", r"load finished \S+/nav2\.html", r"title changed: Nav two"]),
+      r"load started \S+/nav2\.html", # (the title and the end of the load come in either order)
+      r"load finished \S+/nav2\.html[\s\S]*title changed: Nav two|title changed: Nav two[\s\S]*load finished \S+/nav2\.html"]),
     # Remote focus in the page: the arrows move between links and the field, OK on the field opens the
     # keyboard (typed text, Backspace, Enter submits), OK on a link follows it.
     ("focus.html", "wait@1200,Down,Right,Down,Return,wait@300,text@helo,Backspace,text@lo,wait@300,Return,wait@300,Down,Return,wait@400",
