@@ -49,6 +49,7 @@ tools/fetch-deps.sh                           # pinned dependencies (deps.lock) 
 cmake -S . -B build && cmake --build build -j
 python3 tests/run_fixtures.py build/lwv       # headless tests
 python3 tests/run_host.py build/lwv-host
+python3 tests/run_tls.py build/lwv
 
 build/lwv https://example.com/player --sniff 'm3u8|mp4'   # print the first stream URL
 build/lwv https://example.com/ --eval 'document.title' --json

@@ -55,6 +55,43 @@ void install() {
 }
 } // namespace openssl_locks
 
+// The certificate authorities, read once: libcurl reads and parses the system's whole list again for every new
+// connection (12 ms and 0.7 MB each on a PC, several times the time on a TV), and a page with adverts makes dozens.
+// The first connection's list, as libcurl set it up, is given to the later ones. Only with OpenSSL 1.0.2 or later;
+// elsewhere each connection reads its own, as before.
+namespace trust {
+constexpr int kSetVerifyStore = 106;  // SSL_CTRL_SET_VERIFY_CERT_STORE
+void *(*ctx_new)(const void *) = nullptr;
+const void *(*client_method)() = nullptr;
+void *(*get_store)(const void *) = nullptr;
+long (*ctx_ctrl)(void *, int, long, void *) = nullptr;
+bool usable = false;
+std::atomic<void *> list{nullptr};  // an X509_STORE, never freed
+
+void install(void *libcurl) {  // dlsym on libcurl's handle finds the OpenSSL that libcurl itself uses
+    ctx_new = reinterpret_cast<decltype(ctx_new)>(dlsym(libcurl, "SSL_CTX_new"));
+    client_method = reinterpret_cast<decltype(client_method)>(dlsym(libcurl, "TLS_client_method"));
+    if (client_method == nullptr) client_method = reinterpret_cast<decltype(client_method)>(dlsym(libcurl, "SSLv23_client_method"));
+    get_store = reinterpret_cast<decltype(get_store)>(dlsym(libcurl, "SSL_CTX_get_cert_store"));
+    ctx_ctrl = reinterpret_cast<decltype(ctx_ctrl)>(dlsym(libcurl, "SSL_CTX_ctrl"));
+    usable = ctx_new != nullptr && client_method != nullptr && get_store != nullptr && ctx_ctrl != nullptr;
+}
+
+// CURLOPT_SSL_CTX_FUNCTION: libcurl has set the connection's SSL_CTX up. Given the list, the connection was told not
+// to read one: without it, it trusts nobody.
+CURLcode on_context(CURL *, void *ctx, void *given) {
+    if (given != nullptr) return ctx_ctrl(ctx, kSetVerifyStore, 1, given) == 1 ? CURLE_OK : CURLE_SSL_CACERT_BADFILE;
+    static std::mutex mutex;  // several first connections can be under way
+    std::lock_guard<std::mutex> lock(mutex);
+    static void *keeper = nullptr;  // a context of ours that is never freed holds the list (the call takes a reference)
+    if (keeper != nullptr) return CURLE_OK;
+    keeper = ctx_new(client_method());
+    void *store = get_store(ctx);
+    if (keeper != nullptr && store != nullptr && ctx_ctrl(keeper, kSetVerifyStore, 1, store) == 1) list = store;
+    return CURLE_OK;
+}
+}  // namespace trust
+
 struct CurlApi {
     CURLcode (*global_init)(long);
     CURL *(*easy_init)();
@@ -103,11 +140,23 @@ const CurlApi &curl_api() {
         }
         a.global_init(CURL_GLOBAL_DEFAULT);
         openssl_locks::install();
+        trust::install(h);
         a.ok = true;
         return a;
     }();
     return api;
 }
+
+namespace trust {
+void apply(const CurlApi &api, CURL *c, void *trusted) {
+    if (!usable || api.easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, on_context) != CURLE_OK) return;
+    api.easy_setopt(c, CURLOPT_SSL_CTX_DATA, trusted);
+    if (trusted != nullptr) {
+        api.easy_setopt(c, CURLOPT_CAINFO, nullptr);
+        api.easy_setopt(c, CURLOPT_CAPATH, nullptr);
+    }
+}
+}  // namespace trust
 
 int on_progress(void *ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     const auto *cancel = static_cast<const std::atomic<bool> *>(ud);
@@ -417,25 +466,29 @@ bool look_up(const CurlApi &api, CURL *c, const std::string &url, curl_slist **r
 // (a new one costs several round trips, most of a small file's time). Any thread.
 class Handles {
  public:
-    CURL *take(const std::string &origin) {
+    // trusted: the list the handle's connections were made with (null: libcurl's own), part of what makes one
+    // fit for reuse.
+    CURL *take(const std::string &origin, void **trusted) {
         const CurlApi &api = curl_api();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto at = std::find_if(idle_.rbegin(), idle_.rend(), [&](const Idle &i) { return i.origin == origin; });
             if (at != idle_.rend()) {
                 CURL *c = at->handle;
+                *trusted = at->trusted;
                 idle_.erase(std::next(at).base());
                 api.easy_reset(c);  // its options, not its connections
                 return c;
             }
         }
+        *trusted = trust::list.load();
         return api.easy_init();
     }
-    void give(CURL *c, const std::string &origin) {
+    void give(CURL *c, const std::string &origin, void *trusted) {
         CURL *oldest = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            idle_.push_back({c, origin});
+            idle_.push_back({c, origin, trusted});
             if (idle_.size() > kMost) oldest = idle_.front().handle, idle_.erase(idle_.begin());
         }
         if (oldest != nullptr) curl_api().easy_cleanup(oldest);
@@ -446,6 +499,7 @@ class Handles {
     struct Idle {
         CURL *handle;
         std::string origin;
+        void *trusted;
     };
     std::mutex mutex_;
     std::vector<Idle> idle_;  // most recently used last
@@ -468,7 +522,8 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     const UrlParts parts = split_url(request.url);
     const std::string origin = parts.scheme + "://" + request.url.substr(std::min(request.url.size(), parts.scheme.size() + 3),
                                                                          request.url.find_first_of("/?#", parts.scheme.size() + 3) - parts.scheme.size() - 3);
-    CURL *c = handles().take(origin);
+    void *trusted = nullptr;
+    CURL *c = handles().take(origin, &trusted);
     if (c == nullptr) {
         r.error = "curl_easy_init failed";
         return r;
@@ -488,6 +543,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     api.easy_setopt(c, CURLOPT_WRITEDATA, &r.body);
     api.easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     api.easy_setopt(c, CURLOPT_HEADERDATA, &sink);
+    trust::apply(api, c, trusted);
     if (request.cancel != nullptr) {
         api.easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
         api.easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
@@ -512,7 +568,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     else api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
     if (rc == CURLE_OK) {
         api.easy_reset(c);  // it must not keep what points into this call
-        handles().give(c, origin);
+        handles().give(c, origin, trusted);
     } else {
         api.easy_cleanup(c);
     }

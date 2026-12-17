@@ -98,6 +98,7 @@ if (LWV_BUILD_TESTS AND LWV_BUILD_CLI)
     if (Python3_FOUND)
         add_test(NAME fixtures COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_fixtures.py $<TARGET_FILE:lwv>)
         add_test(NAME host COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_host.py $<TARGET_FILE:lwv-host>)
+        add_test(NAME tls COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_tls.py $<TARGET_FILE:lwv>)
         if (LWV_BUILD_VIEWER)
             add_test(NAME viewer COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_viewer.py $<TARGET_FILE:lwv-view>
                     --embed $<TARGET_FILE:lwv-embed>)
