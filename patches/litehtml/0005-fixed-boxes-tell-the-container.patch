@@ -1,0 +1,37 @@
+Fixed boxes: the container is told when one is drawn, and says where the viewport's corner is.
+
+diff --git a/include/litehtml/document_container.h b/include/litehtml/document_container.h
+index eb7a6a1..3020fdf 100644
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -88,6 +88,12 @@ namespace litehtml
+         virtual void push_opacity(litehtml::uint_ptr /*hdc*/, float /*opacity*/) {}
+         virtual void pop_opacity(litehtml::uint_ptr /*hdc*/) {}
+ 
++        // Fixed boxes. litehtml calls begin_fixed() before drawing a box that is fixed to the viewport
++        // (with its subtree) and end_fixed() after it. The result is where the viewport's corner is in
++        // the coordinates document::draw() was given. Calls nest.
++        virtual position begin_fixed(litehtml::uint_ptr /*hdc*/) { return {}; }
++        virtual void     end_fixed(litehtml::uint_ptr /*hdc*/) {}
++
+         // CSS masking (https://drafts.csswg.org/css-masking-1/). litehtml calls push_mask() before
+         // drawing everything an element paints (its own box and its whole subtree) when the
+         // computed mask has at least one non-none layer, and pop_mask() after it. The container
+diff --git a/src/render_item.cpp b/src/render_item.cpp
+index 58f8ae7..7d8a339 100644
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -1953,8 +1953,11 @@ void litehtml::render_item::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, co
+                         {
+                             if(el->is_viewport_fixed())
+                             {
+-                                // Fixed elements position is always relative to the (0,0)
+-                                draw_element_layer(el, hdc, 0_px, 0_px, clip, nullptr, nullptr, nullptr, nullptr);
++                                document_container* container = src_el()->get_document()->container();
++                                const position      origin    = container->begin_fixed(hdc);
++                                draw_element_layer(el, hdc, origin.x, origin.y, clip, nullptr, nullptr, nullptr,
++                                                   nullptr);
++                                container->end_fixed(hdc);
+                             } else
+                             {
+                                 draw_element_layer(el, hdc, pos.x, pos.y, clip, draw_clipping, child_cur, child_abs,
