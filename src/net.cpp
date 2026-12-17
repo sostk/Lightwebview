@@ -62,6 +62,7 @@ struct CurlApi {
     CURLcode (*easy_perform)(CURL *);
     CURLcode (*easy_getinfo)(CURL *, CURLINFO, ...);
     void (*easy_cleanup)(CURL *);
+    void (*easy_reset)(CURL *);
     const char *(*easy_strerror)(CURLcode);
     curl_slist *(*slist_append)(curl_slist *, const char *);
     void (*slist_free_all)(curl_slist *);
@@ -89,13 +90,14 @@ const CurlApi &curl_api() {
         a.easy_perform = reinterpret_cast<decltype(a.easy_perform)>(sym("curl_easy_perform"));
         a.easy_getinfo = reinterpret_cast<decltype(a.easy_getinfo)>(sym("curl_easy_getinfo"));
         a.easy_cleanup = reinterpret_cast<decltype(a.easy_cleanup)>(sym("curl_easy_cleanup"));
+        a.easy_reset = reinterpret_cast<decltype(a.easy_reset)>(sym("curl_easy_reset"));
         a.easy_strerror = reinterpret_cast<decltype(a.easy_strerror)>(sym("curl_easy_strerror"));
         a.slist_append = reinterpret_cast<decltype(a.slist_append)>(sym("curl_slist_append"));
         a.slist_free_all = reinterpret_cast<decltype(a.slist_free_all)>(sym("curl_slist_free_all"));
         a.easy_send = reinterpret_cast<decltype(a.easy_send)>(sym("curl_easy_send"));
         a.easy_recv = reinterpret_cast<decltype(a.easy_recv)>(sym("curl_easy_recv"));
         if (!a.global_init || !a.easy_init || !a.easy_setopt || !a.easy_perform || !a.easy_getinfo ||
-            !a.easy_cleanup || !a.easy_strerror || !a.slist_append || !a.slist_free_all) {
+            !a.easy_cleanup || !a.easy_reset || !a.easy_strerror || !a.slist_append || !a.slist_free_all) {
             a.error = "the TV's libcurl lacks a needed function";
             return a;
         }
@@ -411,6 +413,48 @@ bool look_up(const CurlApi &api, CURL *c, const std::string &url, curl_slist **r
     return true;
 }
 
+// Handles between transfers: each keeps the connections it made open, for the next request to that server
+// (a new one costs several round trips, most of a small file's time). Any thread.
+class Handles {
+ public:
+    CURL *take(const std::string &origin) {
+        const CurlApi &api = curl_api();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto at = std::find_if(idle_.rbegin(), idle_.rend(), [&](const Idle &i) { return i.origin == origin; });
+            if (at != idle_.rend()) {
+                CURL *c = at->handle;
+                idle_.erase(std::next(at).base());
+                api.easy_reset(c);  // its options, not its connections
+                return c;
+            }
+        }
+        return api.easy_init();
+    }
+    void give(CURL *c, const std::string &origin) {
+        CURL *oldest = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            idle_.push_back({c, origin});
+            if (idle_.size() > kMost) oldest = idle_.front().handle, idle_.erase(idle_.begin());
+        }
+        if (oldest != nullptr) curl_api().easy_cleanup(oldest);
+    }
+
+ private:
+    static constexpr size_t kMost = 12;
+    struct Idle {
+        CURL *handle;
+        std::string origin;
+    };
+    std::mutex mutex_;
+    std::vector<Idle> idle_;  // most recently used last
+};
+Handles &handles() {
+    static Handles *h = new Handles;  // never destroyed: a worker can still be ending a transfer at exit
+    return *h;
+}
+
 // One request, redirects not followed: its status, headers (Set-Cookie kept in the jar for its URL) and
 // body. request.headers are sent as they are (the Cookie header included).
 HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
@@ -421,7 +465,10 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
         r.error = api.error;
         return r;
     }
-    CURL *c = api.easy_init();
+    const UrlParts parts = split_url(request.url);
+    const std::string origin = parts.scheme + "://" + request.url.substr(std::min(request.url.size(), parts.scheme.size() + 3),
+                                                                         request.url.find_first_of("/?#", parts.scheme.size() + 3) - parts.scheme.size() - 3);
+    CURL *c = handles().take(origin);
     if (c == nullptr) {
         r.error = "curl_easy_init failed";
         return r;
@@ -431,6 +478,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     HeaderSink sink{&r, jar, request.url};
     api.easy_setopt(c, CURLOPT_URL, request.url.c_str());
     api.easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    api.easy_setopt(c, CURLOPT_MAXCONNECTS, 1L);
     api.easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     api.easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
     api.easy_setopt(c, CURLOPT_TIMEOUT_MS, request.timeout_ms);
@@ -462,7 +510,12 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     const CURLcode rc = api.easy_perform(c);
     if (rc != CURLE_OK) r.error = api.easy_strerror(rc);
     else api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
-    api.easy_cleanup(c);
+    if (rc == CURLE_OK) {
+        api.easy_reset(c);  // it must not keep what points into this call
+        handles().give(c, origin);
+    } else {
+        api.easy_cleanup(c);
+    }
     api.slist_free_all(headers);
     api.slist_free_all(resolved);
     return r;
