@@ -32,6 +32,8 @@ set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
 set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LWV_THIRD_PARTY}/quickjs" quickjs EXCLUDE_FROM_ALL)
+# The interpreter's loop is where pages spend their time (some toolchains' Release is -O2).
+target_compile_options(qjs PRIVATE $<$<CONFIG:Release>:-O3>)
 
 # lexbor: one static library with the HTML, DOM, CSS, selectors and URL modules.
 set(LEXBOR_BUILD_SHARED OFF CACHE BOOL "" FORCE)
