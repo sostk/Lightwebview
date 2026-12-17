@@ -416,7 +416,6 @@ class View : public litehtml::document_container {
         return p;
     }
 
-    // The node's border box in this document's coordinates.
     // Whether the element can be seen: not visibility: hidden, nor under opacity 0 (an overlay that
     // shows only when a menu opens is no place for the remote).
     bool shown(lxb_dom_node_t *node) const {
@@ -432,11 +431,10 @@ class View : public litehtml::document_container {
     bool frame_box(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
         double r[4];
         if (!rect_of(node, r, memo)) return false;
-        const auto &css = el_of_.find(node)->second->css();
-        const double l = css.get_borders().left.width.val() + css.get_padding().left.val();
-        const double t = css.get_borders().top.width.val() + css.get_padding().top.val();
-        const double rt = css.get_borders().right.width.val() + css.get_padding().right.val();
-        const double b = css.get_borders().bottom.width.val() + css.get_padding().bottom.val();
+        auto ri = el_of_.find(node)->second->get_render_item();
+        const auto &bd = ri->get_borders();
+        const auto &pd = ri->get_paddings();
+        const double l = bd.left + pd.left, t = bd.top + pd.top, rt = bd.right + pd.right, b = bd.bottom + pd.bottom;
         out[0] = r[0] + l;
         out[1] = r[1] + t;
         out[2] = std::max(0.0, r[2] - l - rt);
@@ -444,13 +442,16 @@ class View : public litehtml::document_container {
         return true;
     }
 
-    // The node's box in the document: where it is now, or with a memo where it is in the flow (anchor()
+    // The node's border box in the document: where it is now, or with a memo where it is in the flow (anchor()
     // then says what sticky box moves it).
     bool rect_of(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
         auto it = el_of_.find(node);
         if (it == el_of_.end()) return false;
         auto main_ri = it->second->get_render_item();
-        litehtml::position p = memo != nullptr && main_ri ? placement(main_ri, memo) : it->second->get_placement();
+        if (!main_ri) return false;  // display: none
+        litehtml::position p = placement(main_ri, memo);  // the content box
+        p += main_ri->get_paddings();
+        p += main_ri->get_borders();
         // An inline element's box is its line boxes (relative to its parent's position): their union.
         if (auto ri = it->second->get_render_item()) {
             bool any = false;
@@ -481,6 +482,32 @@ class View : public litehtml::document_container {
         out[2] = p.width;
         out[3] = p.height;
         return true;
+    }
+
+    // For rect_of's node: its borders and the size of what is in it.
+    void measure(lxb_dom_node_t *node, Browser::Impl::LayoutBox &out) const {
+        const auto &el = el_of_.find(node)->second;
+        auto ri = el->get_render_item();
+        const auto &bd = ri->get_borders();
+        const auto &pd = ri->get_paddings();
+        out.left = bd.left;
+        out.top = bd.top;
+        out.right = bd.right;
+        out.bottom = bd.bottom;
+        out.positioned = el->css().get_position() != litehtml::element_position_static;
+        out.fixed = ri->is_viewport_fixed();
+        out.scroll_w = std::max(0.0, out.w - out.left - out.right);
+        out.scroll_h = std::max(0.0, out.h - out.top - out.bottom);
+        for (const auto &c : ri->children()) {
+            if (c->is_viewport_fixed()) continue;
+            out.scroll_w = std::max<double>(out.scroll_w, pd.left + c->bounds().right());
+            const bool in_flow = !litehtml::is_one_of(c->css().get_position(), litehtml::element_position_absolute, litehtml::element_position_fixed);
+            out.scroll_h = std::max<double>(out.scroll_h, pd.top + c->bounds().bottom() + (in_flow ? static_cast<float>(pd.bottom) : 0.0f));
+        }
+        if (!ri->parent()) {  // the page itself
+            out.scroll_w = width();
+            out.scroll_h = height();
+        }
     }
 
     // What the node is in that does not scroll as the page does.
@@ -1209,14 +1236,7 @@ class View : public litehtml::document_container {
     }
 
     litehtml::position content_box(const litehtml::element::ptr &el) const {
-        litehtml::position p = el->get_placement();
-        // get_placement is the border box; the frame's document starts inside border and padding.
-        const auto &css = el->css();
-        const float l = css.get_borders().left.width.val() + css.get_padding().left.val();
-        const float t = css.get_borders().top.width.val() + css.get_padding().top.val();
-        p.x += l;
-        p.y += t;
-        return p;
+        return el->get_placement();
     }
 
     void build();
@@ -2381,14 +2401,21 @@ void Page::list_move(int rows) {
 
 Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::make_unique<Impl>(browser, fonts, images)) {
     Impl *p = impl_.get();
-    p->b.layout_rect = [p](Frame *f, lxb_dom_node_t *n, double out[4]) {
+    p->b.layout_box = [p](Frame *f, lxb_dom_node_t *n) {
+        Browser::Impl::LayoutBox out;
+        double r[4];
         auto it = p->views.find(f);
-        if (it == p->views.end() || !it->second->rect_of(n, out)) return false;
+        if (it == p->views.end() || !it->second->rect_of(n, r)) return out;
+        out.x = r[0];
+        out.y = r[1];
+        out.w = r[2];
+        out.h = r[3];
+        it->second->measure(n, out);
         if (f == p->b.main && !it->second->fixed(n)) {
-            out[0] -= p->sx.load();
-            out[1] -= p->sy.load();
+            out.x -= p->sx.load();
+            out.y -= p->sy.load();
         }
-        return true;
+        return out;
     };
     p->b.scroll_to = [this](Frame *f, double x, double y) {
         if (f == impl_->b.main) scroll_to(static_cast<float>(x), static_cast<float>(y));
@@ -2409,7 +2436,7 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
 
 Page::~Page() {
     impl_->b.open_select = nullptr;
-    impl_->b.layout_rect = nullptr;
+    impl_->b.layout_box = nullptr;
     impl_->b.scroll_to = nullptr;
     impl_->b.scroll_position = nullptr;
 }

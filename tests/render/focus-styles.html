@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Focus styles</title><style>
+body { margin: 20px; font: 24px sans-serif; }
+a, button { display: inline-block; width: 200px; height: 40px; }
+a:focus { width: 300px; background: #ffd; }
+button:focus-visible { height: 60px; background: #fda; }
+nav ul { display: none; height: 120px; margin: 0; }
+nav:focus-within ul { display: block; }
+nav a { width: 100px; }
+</style></head>
+<body><p><a id="a" href="#">link</a> <button id="b">button</button></p>
+<nav id="n"><a id="m" href="#">menu</a><ul><li><a id="i" href="#">item</a></li></ul></nav>
+<script>
+const $ = (i) => document.getElementById(i), box = (i) => { const r = $(i).getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); };
+const say = (t) => console.log('focus styles: ' + t + ': a ' + box('a') + ' b ' + box('b') + ' menu ' + ($('i').getBoundingClientRect().height > 0));
+const steps = [['none', () => {}], ['a', () => $('a').focus()], ['b', () => $('b').focus()], ['m', () => $('m').focus()], ['i', () => $('i').focus()], ['blur', () => $('i').blur()]];
+let k = 0;
+setTimeout(function next() { const [t, f] = steps[k++]; f(); setTimeout(() => { say(t); if (k < steps.length) next(); }, 250); }, 500);
+</script></body></html>

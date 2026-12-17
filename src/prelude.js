@@ -454,12 +454,48 @@
   }
   value(G, 'DOMRectReadOnly', DOMRectReadOnly); value(G, 'DOMRect', DOMRect);
   value(E, 'getBoundingClientRect', function () { return rect(this); });
-  value(E, 'getClientRects', function () { return [rect(this)]; });
-  for (const [p, k] of [['offsetWidth', 'width'], ['offsetHeight', 'height'], ['clientWidth', 'width'], ['clientHeight', 'height'], ['scrollWidth', 'width'], ['scrollHeight', 'height']]) {
-    define(E, p, function () { return rect(this)[k]; });
+  value(E, 'getClientRects', function () { const r = rect(this); return listOf(r.width || r.height ? [r] : []); });
+  // What layoutRect gives: x, y, w, h (border box, in the viewport), the borders (left, top, right, bottom), the
+  // size of what is inside, positioned, fixed. Null when nothing is laid out: rect()'s made-up box then.
+  const rounded = (f, g) => function () { const b = native.layoutRect(this); return Math.round(b ? f.call(this, b) : g ? g(rect(this)) : 0); };
+  const isRoot = (el) => el === el.ownerDocument.documentElement;
+  define(E, 'offsetWidth', rounded((b) => b[2], (r) => r.width));
+  define(E, 'offsetHeight', rounded((b) => b[3], (r) => r.height));
+  define(E, 'clientWidth', rounded(function (b) { return isRoot(this) ? vw : Math.max(0, b[2] - b[4] - b[6]); }, (r) => r.width));
+  define(E, 'clientHeight', rounded(function (b) { return isRoot(this) ? vh : Math.max(0, b[3] - b[5] - b[7]); }, (r) => r.height));
+  define(E, 'clientLeft', rounded((b) => b[4]));
+  define(E, 'clientTop', rounded((b) => b[5]));
+  define(E, 'scrollWidth', rounded(function (b) { return isRoot(this) ? Math.max(vw, b[2], b[8]) : b[8]; }, (r) => r.width));
+  define(E, 'scrollHeight', rounded(function (b) { return isRoot(this) ? Math.max(vh, b[3], b[9]) : b[9]; }, (r) => r.height));
+  for (const [p, i] of [['scrollLeft', 0], ['scrollTop', 1]]) {  // only the page itself scrolls
+    define(E, p, function () { return isRoot(this) ? native.scrollPosition()[i] : 0; }, function (v) {
+      if (!isRoot(this)) return;
+      const at = native.scrollPosition(); at[i] = +v || 0;
+      native.scrollTo(at[0], at[1]);
+    });
   }
-  for (const p of ['offsetTop', 'offsetLeft', 'clientTop', 'clientLeft', 'scrollTop', 'scrollLeft']) define(E, p, () => 0, () => {});
-  define(E, 'offsetParent', function () { return this.parentElement; });
+  const offsetParent = (el) => {
+    if (el === el.ownerDocument.body || isRoot(el)) return null;
+    const own = native.layoutRect(el);
+    if (!own) return el.parentElement;
+    if (own[11] || (!own[2] && !own[3] && !own[8] && !own[9])) return null;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p.localName === 'body') return p;
+      const b = native.layoutRect(p);
+      if (b[10] || (!own[10] && /^(td|th|table)$/.test(p.localName))) return p;
+    }
+    return null;
+  };
+  define(E, 'offsetParent', function () { return offsetParent(this); });
+  for (const [p, i] of [['offsetLeft', 0], ['offsetTop', 1]]) {
+    define(E, p, rounded(function (b) {
+      const up = offsetParent(this);
+      if (b[11]) return b[i];  // fixed: from the viewport
+      const in_ = up && native.layoutRect(up);
+      if (!in_ || (up.localName === 'body' && !in_[10])) return b[i] + native.scrollPosition()[i];  // from the document
+      return b[i] - in_[i] - in_[4 + i];
+    }));
+  }
   value(E, 'scrollIntoView', function () { const r = native.layoutRect(this); if (r && native.isTop) native.scrollTo(native.scrollPosition()[0], Math.max(0, r[1] + native.scrollPosition()[1])); });
   for (const m of ['scrollTo', 'scrollBy', 'scroll', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
   value(E, 'focus', function () { if (focusable(this)) focusTo(this); });

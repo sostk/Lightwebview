@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Boxes</title><style>
+body { margin: 0; font: 20px/30px sans-serif; }
+.p { width: 100px; height: 50px; padding: 10px; border: 5px solid #444; margin: 3px 7px; }
+#bb { box-sizing: border-box; }
+</style></head><body><div id="none" style="display:none">n</div><div id="p" class="p">x<div id="abs" style="position:absolute;left:400px;top:20px;width:50px;height:40px;padding:4px"></div></div><div id="bb" class="p"><p id="in" style="margin:0;padding:2px">y</p></div>
+<button id="b" style="width:200px;height:40px">b</button><input id="i" style="width:200px;height:40px"><br>
+<img id="im" style="width:30px;height:20px;padding:5px;border:1px solid" src="logo.png"><span id="s" style="padding:0 6px;border:2px solid">word</span>
+<table id="t" cellspacing="0"><tr><td id="td" style="padding:8px;width:50px;height:20px">z</td></tr></table>
+<script>
+addEventListener('load', () => setTimeout(() => {
+  for (const e of document.querySelectorAll('[id]')) {
+    const r = e.getBoundingClientRect(), n = (v) => Math.round(v);
+    if (!/^(s|t|td|in)$/.test(e.id)) console.log('boxes: ' + [e.id, n(r.left), n(r.top), n(r.width), n(r.height), 'offset', e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight, 'client', e.clientWidth, e.clientHeight, e.clientLeft, e.clientTop].join(' '));
+    else console.log('boxes: ' + [e.id, n(r.left), 'h', n(r.height), 'pad', n(r.width) > 16].join(' '));
+  }
+}, 400));
+setTimeout(() => {
+  const n = document.getElementById('none');
+  console.log('boxes: none ' + [n.offsetWidth, n.offsetParent, n.getClientRects().length, document.documentElement.clientWidth, document.documentElement.clientHeight, document.documentElement.scrollTop].join(' '));
+}, 800);
+</script></body></html>

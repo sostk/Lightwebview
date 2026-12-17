@@ -228,7 +228,13 @@ struct Browser::Impl {
     void children_changed(Frame *frame, lxb_dom_node_t *node);  // a child came or went
     void attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name);
     // Set by the layout (lwv::render::Page) when the page is drawn; without one, scripts see fixed boxes.
-    std::function<bool(Frame *, lxb_dom_node_t *, double out[4])> layout_rect;  // viewport x, y, w, h
+    struct LayoutBox {
+        double x = 0, y = 0, w = 0, h = 0;                      // the border box, in the viewport; 0: no box
+        double left = 0, top = 0, right = 0, bottom = 0;        // its borders' widths
+        double scroll_w = 0, scroll_h = 0;                      // of what is in it, at least the padding box
+        bool positioned = false, fixed = false;                 // position is not static; is fixed
+    };
+    std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
     std::function<void(Frame *, double, double)> scroll_to;
     // A <select>'s list opens (a click or the remote's OK on it): its options and group labels in order.
     // The prelude's hook choose(index) answers: the option chosen, or -1 when the list closes.

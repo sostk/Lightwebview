@@ -113,6 +113,11 @@ CASES = [
      "click@1050:520,wait@300,wait@10",
      [r"select: focus one", r"select: input one 2 bee", r"select: change one 2 bee", r"select: focus many", r"select: change many 0\n",
       r"select: change many 0,1", r"select: frame change 1 blue", r"select: closed one 2"]),
+    # What scripts measure, as Chrome does: border boxes, offsets, the insides, one that is not shown.
+    ("boxes.html", "wait@1900,wait@10",
+     [r"boxes: p 7 3 130 80 offset 7 3 130 80 client 120 70 5 5", r"boxes: abs 400 20 58 48 offset 400 20 58 48 client 58 48 0 0",
+      r"boxes: bb 7 86 100 50 offset 7 86 100 50 client 90 40 5 5", r"boxes: td 0 h 46 pad true",
+      r"boxes: none 0 (null)? 0 1280 720 0"]),
     # position: sticky: where the boxes are at each scroll position (a header, section titles pushed out by the
     # next section, one kept by its bottom edge, one in an element that cuts its content, which stays), and
     # clicks on a link in the moved header and in an iframe in it.

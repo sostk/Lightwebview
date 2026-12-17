@@ -932,10 +932,12 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
         }
         case N_LAYOUT_RECT: {
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
-            double r[4];
-            if (n == nullptr || !b->layout_rect || !b->layout_rect(f, n, r)) return JS_NULL;
+            if (n == nullptr || !b->layout_box) return JS_NULL;  // null: nothing is laid out here
+            const auto r = b->layout_box(f, n);
             JSValue a = JS_NewArray(ctx);
-            for (int i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, r[i]));
+            uint32_t i = 0;
+            for (double v : {r.x, r.y, r.w, r.h, r.left, r.top, r.right, r.bottom, r.scroll_w, r.scroll_h, r.positioned ? 1.0 : 0.0, r.fixed ? 1.0 : 0.0})
+                JS_SetPropertyUint32(ctx, a, i++, JS_NewFloat64(ctx, v));
             return a;
         }
         case N_SCROLL_TO: {
