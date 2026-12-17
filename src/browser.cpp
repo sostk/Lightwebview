@@ -1724,6 +1724,26 @@ void Browser::Impl::end_worker(Frame *parent, int id) {
     teardown(w);
 }
 
+// Compiled once, then read by each document, which takes a fraction of the time. Without its source: its
+// functions are the browser's own, whose text is "function name() { [native code] }" by the standard.
+static JSValue prelude(JSContext *ctx) {
+    static std::mutex mutex;
+    static std::vector<uint8_t> compiled;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (compiled.empty()) {
+        JSValue code = JS_Eval(ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(code)) return code;
+        size_t size = 0;
+        uint8_t *bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
+        JS_FreeValue(ctx, code);
+        if (bytes == nullptr) return JS_EXCEPTION;
+        compiled.assign(bytes, bytes + size);
+        js_free(ctx, bytes);
+    }
+    JSValue code = JS_ReadObject(ctx, compiled.data(), compiled.size(), JS_READ_OBJ_BYTECODE);
+    return JS_IsException(code) ? code : JS_EvalFunction(ctx, code);
+}
+
 void Browser::Impl::setup_context(Frame *f) {
     f->ctx = JS_NewContext(rt);
     JS_SetContextOpaque(f->ctx, f);
@@ -1739,7 +1759,7 @@ void Browser::Impl::setup_context(Frame *f) {
     crypto::install(f->ctx, nat);
     f->wasm = wasm_begin(f->ctx, nat, [this] { return !out_of_time(); });
     install_dom(this, f, nat);
-    JSValue fn = JS_Eval(f->ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL);
+    JSValue fn = prelude(f->ctx);
     if (JS_IsException(fn)) {
         report_exception(f);
         JS_FreeValue(f->ctx, nat);
