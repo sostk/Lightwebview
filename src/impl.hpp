@@ -299,6 +299,18 @@ struct Browser::Impl {
     // The iframes at or under a node that leaves the document (inside: only under it) unload.
     void leaving(Frame *frame, lxb_dom_node_t *node, bool inside = false);
     void unload(Frame *frame, lxb_dom_node_t *element);
+    // MessagePorts, by number: a pair each made by a MessageChannel. A port belongs to the document that
+    // holds its JavaScript object; while it is on its way to another (owner null) its messages wait.
+    struct Port {
+        int peer = 0;
+        Frame *owner = nullptr;
+        bool started = false;
+        std::deque<std::shared_ptr<std::vector<uint8_t>>> queue;
+    };
+    std::map<int, Port> ports;
+    int next_port = 1;
+    void pump_port(int id);
+    void deliver_port(int id);
     // Iframes with nothing to load that joined the document: their "load" fires once the change is made.
     std::vector<std::pair<Frame *, JSValue>> blank_loads;
     void fire_blank_loads();

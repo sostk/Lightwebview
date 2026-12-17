@@ -247,7 +247,7 @@ enum Native {
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
-    N_CLONE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
+    N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
     N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
 };
 
@@ -908,6 +908,91 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             Clone c = write_clone(ctx, argv[0]);
             return c ? read_clone(ctx, c) : JS_EXCEPTION;
         }
+        case N_CLASS_ID:  // (value): its class, told apart from others by the prelude's samples
+            return JS_NewInt32(ctx, argc > 0 && JS_IsObject(argv[0]) ? static_cast<int>(JS_GetClassID(argv[0])) : 0);
+        case N_WINDOW_POST: {  // (frame id, data, target origin): postMessage to that frame's window
+            int32_t id = -1;
+            if (argc < 3 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id < 0 || id >= static_cast<int32_t>(b->frames.size())) return JS_UNDEFINED;
+            Clone c = write_clone(ctx, argv[1]);
+            if (!c) return JS_EXCEPTION;
+            Frame *t = b->frames[static_cast<size_t>(id)].get();
+            const std::string wanted = arg(2), origin = frame_origin(f);
+            b->post(t, [b, t, f, c, wanted, origin] {
+                const std::string own = frame_origin(t);
+                if (wanted != "*" && (wanted != own || own == "null")) {
+                    if (b->opt.on_console) b->opt.on_console("error", "Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('" + wanted + "') does not match the recipient window's origin ('" + own + "').");
+                    return;
+                }
+                JSValue v = read_clone(t->ctx, c);
+                if (JS_IsException(v)) return b->report_exception(t);
+                JSValue a = JS_NewArray(t->ctx);
+                JS_SetPropertyUint32(t->ctx, a, 0, v);
+                JS_SetPropertyUint32(t->ctx, a, 1, JS_NewStringLen(t->ctx, origin.data(), origin.size()));
+                JS_SetPropertyUint32(t->ctx, a, 2, f->ctx != nullptr ? b->window_of(t, f) : JS_NULL);
+                b->call_hook(t, "windowMessage", a);
+                JS_FreeValue(t->ctx, a);
+            });
+            return JS_UNDEFINED;
+        }
+        case N_BROADCAST: {  // (channel name, data, sender): to the BroadcastChannels of the origin's documents
+            if (argc < 3) return JS_UNDEFINED;
+            Clone c = write_clone(ctx, argv[1]);
+            if (!c) return JS_EXCEPTION;
+            const std::string name = arg(0), origin = frame_origin(f);
+            int32_t sender = 0;
+            JS_ToInt32(ctx, &sender, argv[2]);
+            for (const auto &to : b->frames) {
+                Frame *t = to.get();
+                if (t->ctx == nullptr || !same_origin(f, t)) continue;
+                b->post(t, [b, t, c, name, origin, sender = t == f ? sender : 0] {
+                    JSValue v = read_clone(t->ctx, c);
+                    if (JS_IsException(v)) return b->report_exception(t);
+                    JSValue a = JS_NewArray(t->ctx);
+                    JS_SetPropertyUint32(t->ctx, a, 0, JS_NewStringLen(t->ctx, name.data(), name.size()));
+                    JS_SetPropertyUint32(t->ctx, a, 1, v);
+                    JS_SetPropertyUint32(t->ctx, a, 2, JS_NewStringLen(t->ctx, origin.data(), origin.size()));
+                    JS_SetPropertyUint32(t->ctx, a, 3, JS_NewInt32(t->ctx, sender));
+                    b->call_hook(t, "broadcast", a);
+                    JS_FreeValue(t->ctx, a);
+                });
+            }
+            return JS_UNDEFINED;
+        }
+        case N_PORT_NEW: {  // (): a pair; the first one's number, the other's is the next
+            const int one = b->next_port;
+            b->next_port += 2;
+            b->ports[one] = {one + 1, f, false, {}};
+            b->ports[one + 1] = {one, f, false, {}};
+            return JS_NewInt32(ctx, one);
+        }
+        case N_PORT_POST: case N_PORT_START: case N_PORT_CLOSE: case N_PORT_MOVE: case N_PORT_TAKE: {
+            int32_t id = 0;
+            if (argc < 1 || JS_ToInt32(ctx, &id, argv[0]) < 0) return JS_UNDEFINED;
+            const auto it = b->ports.find(id);
+            if (it == b->ports.end()) return JS_UNDEFINED;
+            Browser::Impl::Port &port = it->second;
+            if (magic == N_PORT_POST) {  // (port, data): to its peer
+                Clone c = argc > 1 ? write_clone(ctx, argv[1]) : nullptr;
+                if (!c) return JS_EXCEPTION;
+                const auto peer = b->ports.find(port.peer);
+                if (peer == b->ports.end()) return JS_UNDEFINED;
+                peer->second.queue.push_back(c);
+                if (peer->second.started && peer->second.owner != nullptr) b->post(peer->second.owner, [b, id = port.peer] { b->deliver_port(id); });
+            } else if (magic == N_PORT_START) {
+                if (!port.started) {
+                    port.started = true;
+                    b->pump_port(id);
+                }
+            } else if (magic == N_PORT_CLOSE) {
+                b->ports.erase(it);
+            } else if (magic == N_PORT_MOVE) {  // on its way to another document
+                port.owner = nullptr;
+                port.started = false;
+            } else {
+                port.owner = f;
+            }
+            return JS_UNDEFINED;
+        }
         case N_WORKER_START: {  // (url, code) -> id; the worker starts as a task
             auto w = std::make_unique<Frame>();
             Frame *wf = w.get();
@@ -1090,6 +1175,15 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("frameElement", 0, native, N_FRAME_ELEMENT),
     JS_CFUNC_MAGIC_DEF("clone", 1, native, N_CLONE),
     JS_CFUNC_MAGIC_DEF("workerStart", 2, native, N_WORKER_START),
+    JS_CFUNC_MAGIC_DEF("classId", 1, native, N_CLASS_ID),
+    JS_CFUNC_MAGIC_DEF("windowPost", 3, native, N_WINDOW_POST),
+    JS_CFUNC_MAGIC_DEF("broadcast", 3, native, N_BROADCAST),
+    JS_CFUNC_MAGIC_DEF("portNew", 0, native, N_PORT_NEW),
+    JS_CFUNC_MAGIC_DEF("portPost", 2, native, N_PORT_POST),
+    JS_CFUNC_MAGIC_DEF("portStart", 1, native, N_PORT_START),
+    JS_CFUNC_MAGIC_DEF("portClose", 1, native, N_PORT_CLOSE),
+    JS_CFUNC_MAGIC_DEF("portMove", 1, native, N_PORT_MOVE),
+    JS_CFUNC_MAGIC_DEF("portTake", 1, native, N_PORT_TAKE),
     JS_CFUNC_MAGIC_DEF("workerPost", 2, native, N_WORKER_POST),
     JS_CFUNC_MAGIC_DEF("workerEnd", 1, native, N_WORKER_END),
     JS_CFUNC_MAGIC_DEF("workerReply", 1, native, N_WORKER_REPLY),
@@ -1320,6 +1414,27 @@ Frame *Browser::Impl::new_frame(Frame *parent, lxb_dom_node_t *element) {
     return raw;
 }
 
+// A task per waiting message: each is an event of its own, in order.
+void Browser::Impl::pump_port(int id) {
+    const Port &p = ports[id];
+    for (size_t i = 0; i < p.queue.size() && p.owner != nullptr; ++i) post(p.owner, [this, id] { deliver_port(id); });
+}
+
+void Browser::Impl::deliver_port(int id) {
+    const auto it = ports.find(id);
+    if (it == ports.end() || it->second.owner == nullptr || it->second.owner->ctx == nullptr || !it->second.started || it->second.queue.empty()) return;
+    Frame *f = it->second.owner;
+    const Clone c = it->second.queue.front();
+    it->second.queue.pop_front();
+    JSValue v = read_clone(f->ctx, c);
+    if (JS_IsException(v)) return report_exception(f);
+    JSValue a = JS_NewArray(f->ctx);
+    JS_SetPropertyUint32(f->ctx, a, 0, JS_NewInt32(f->ctx, id));
+    JS_SetPropertyUint32(f->ctx, a, 1, v);
+    call_hook(f, "portMessage", a);
+    JS_FreeValue(f->ctx, a);
+}
+
 size_t Browser::Impl::live_frames() const {
     return static_cast<size_t>(std::count_if(frames.begin(), frames.end(), [this](const std::unique_ptr<Frame> &f) {
         return (f->doc != nullptr || f->pending) && (f.get() == main || f->parent != nullptr);  // else removed, about to go
@@ -1481,6 +1596,7 @@ void Browser::Impl::teardown(Frame *f) {
         ended_sockets.push_back(s);
     }
     f->sockets.clear();
+    std::erase_if(ports, [f](const auto &p) { return p.second.owner == f; });
     rejections.erase(std::remove_if(rejections.begin(), rejections.end(), [f](const Rejection &r) { return r.frame == f; }), rejections.end());
     for (auto &[el, child] : f->children) {
         (void)el;
@@ -1756,6 +1872,7 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyFunctionList(f->ctx, nat, kNative, sizeof(kNative) / sizeof(kNative[0]));
     JS_SetPropertyStr(f->ctx, nat, "userAgent", JS_NewString(f->ctx, opt.user_agent.c_str()));
     JS_SetPropertyStr(f->ctx, nat, "isTop", JS_NewBool(f->ctx, f->parent == nullptr));
+    JS_SetPropertyStr(f->ctx, nat, "frameId", JS_NewInt32(f->ctx, f->id));
     JS_SetPropertyStr(f->ctx, nat, "isWorker", JS_NewBool(f->ctx, f->worker));
     JS_SetPropertyStr(f->ctx, nat, "mediaHost", JS_NewBool(f->ctx, opt.media != nullptr));
     JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
@@ -2352,6 +2469,7 @@ void Browser::Impl::reset() {
         JS_FreeValueRT(rt, el);
     }
     blank_loads.clear();
+    ports.clear();
     for (auto &f : frames) {
         for (auto &[target, view] : f->views) {
             (void)target;

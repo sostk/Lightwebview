@@ -200,9 +200,26 @@
 
   // on<type> as a property, or as an attribute in the markup (onload="...")
   const compiled = new WeakMap();
+  const handlers = new WeakMap();  // those of interfaces made with handlerFields: object -> { onname: function }
+  const handlerFields = (C, names, then) => {
+    for (const k of names) {
+      const { get, set } = Object.getOwnPropertyDescriptor({
+        get [k]() { return handlers.get(this)?.[k] ?? null; },
+        set [k](v) {
+          let set = handlers.get(this);
+          if (!set) handlers.set(this, (set = {}));
+          set[k] = typeof v === 'function' || (v !== null && typeof v === 'object') ? v : null;
+          if (then) then(this, k);
+        },
+      }, k);
+      Object.defineProperty(C.prototype, k, { get, set, enumerable: true, configurable: true });
+    }
+  };
   function inlineHandler(target, name) {
     const prop = Object.prototype.hasOwnProperty.call(target, name) ? target[name] : undefined;
     if (typeof prop === 'function') return prop;
+    const set = handlers.get(target);
+    if (set && typeof set[name] === 'function') return set[name];
     let attr = false;  // objects made from Element.prototype that are not nodes have no attributes
     try { attr = target instanceof Element && target.hasAttribute(name); } catch (e) {}
     if (attr) {
@@ -1698,7 +1715,12 @@
     Object.defineProperty(l, '_tracks', { value: [] });
     return l;
   };
-  const W = (name, v) => value(G, name, v);
+  const W = (name, v) => {
+    value(G, name, v);
+    // An interface's objects say what they are: [object Blob].
+    const proto = typeof v === 'function' && /^[A-Z]/.test(name) && name === v.name ? v.prototype : null;
+    if (proto && !Object.prototype.hasOwnProperty.call(proto, Symbol.toStringTag)) Object.defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+  };
   W('window', G); W('self', G); W('frames', G); W('globalThis', G);
   define(G, 'event', () => currentEvent, (v) => value(G, 'event', v));
   define(G, 'parent', () => native.parentWindow());
@@ -1787,10 +1809,139 @@
   W('requestIdleCallback', (fn) => native.setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 1, false, []));
   W('cancelIdleCallback', (id) => native.clearTimer(id));
   if (typeof G.queueMicrotask !== 'function') W('queueMicrotask', (fn) => { Promise.resolve().then(fn); });
-  // written out and read back by the engine: typed arrays, Maps, Dates and shared references survive
-  W('structuredClone', (v) => {
-    try { return native.clone(v); } catch (e) { throw new DOMException(`structuredClone: ${e && e.message || e}`, 'DataCloneError'); }
-  });
+  // --- structured cloning: structuredClone, every postMessage, history.state, IndexedDB --------------
+  // pack() turns a value into what the engine can carry to another document or worker (plain arrays,
+  // primitives and buffers), unpack() makes it anew there. A slot is a primitive, or [index into nodes].
+  const cloneError = (what) => new DOMException(`${what} could not be cloned.`, 'DataCloneError');
+  const classes = new Map([[{}, 'O'], [[], 'A'], [new Date(), 'D'], [/x/, 'R'], [new Map(), 'M'], [new Set(), 'S'], [new Error(), 'E'], [new ArrayBuffer(0), 'B'],
+    [new DataView(new ArrayBuffer(0)), 'V'], [Object(0), 'P'], [Object(''), 'P'], [Object(false), 'P'], [Object(0n), 'P'],
+    ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array]
+      .map((T) => [new T(0), 'V'])].map(([v, kind]) => [native.classId(v), kind]));
+  if (typeof Float16Array === 'function') classes.set(native.classId(new Float16Array(0)), 'V');
+  if (typeof SharedArrayBuffer === 'function') classes.set(native.classId(new SharedArrayBuffer(0)), 'shared');
+  const errorNames = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+  const portIds = new WeakMap();  // MessagePort -> its number in the engine; 0 once it was handed over
+  const typedName = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+  function pack(value, transfer, sender) {
+    const list = transfer ? [...(Array.isArray(transfer) || typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer || [])] : [];
+    const ports = [], buffers = [];
+    for (const t of list) {
+      const id = t !== null && typeof t === 'object' ? portIds.get(t) : undefined;
+      if (id !== undefined) {
+        if (!id || t === sender || ports.includes(t)) throw cloneError('A MessagePort that is closed, repeated or the sender itself');
+        ports.push(t);
+      } else if (t !== null && typeof t === 'object' && classes.get(native.classId(t)) === 'B') {
+        if (t.detached || buffers.includes(t)) throw cloneError('A detached or repeated ArrayBuffer');
+        buffers.push(t);
+      } else {
+        throw new DOMException('Value not transferable.', 'DataCloneError');
+      }
+    }
+    const nodes = [], seen = new Map();
+    const put = (v) => {
+      if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+        if (typeof v === 'symbol') throw cloneError(String(v));
+        return v;
+      }
+      if (seen.has(v)) return [seen.get(v)];
+      if (typeof v === 'function') throw cloneError(String(v).slice(0, 80));
+      const at = nodes.length, n = [];
+      seen.set(v, at);
+      nodes.push(n);
+      const fields = () => { n.push([], []); for (const k of Object.keys(v)) { const x = put(v[k]); n[n.length - 2].push(k); n[n.length - 1].push(x); } };
+      if (portIds.has(v)) {
+        if (!ports.includes(v)) throw cloneError('A MessagePort that is not in the transfer list');
+        n.push('port', ports.indexOf(v));
+      } else if (v instanceof Blob) {
+        n.push('blob', v._bytes, v.type);
+        if (v instanceof File) n.push(v.name, v.lastModified);
+      } else if (v instanceof DOMException) {
+        n.push('domexception', v.message, v.name);
+      } else if (v instanceof DOMRectReadOnly) {
+        n.push('rect', v instanceof DOMRect, v.x, v.y, v.width, v.height);
+      } else if (v === G || v instanceof Node || v instanceof Event || v instanceof EventTarget || eventStates.has(v)) {
+        throw cloneError(`${Object.prototype.toString.call(v)}`);
+      } else switch (classes.get(native.classId(v))) {
+        case 'O': n.push('O'); fields(); break;
+        case 'A': {
+          n.push('A', v.length);
+          let plain = true;  // no holes, no names
+          const slots = [], keys = Object.keys(v);
+          if (keys.length !== v.length || (keys.length && keys[keys.length - 1] !== String(v.length - 1))) plain = false;
+          if (plain) { for (let i = 0; i < v.length; i++) slots.push(put(v[i])); n.push(null, slots); } else fields();
+          break;
+        }
+        case 'D': n.push('D', v.getTime()); break;
+        case 'R': n.push('R', v.source, v.flags); break;
+        case 'M': { const all = [...v]; n.push('M', all.map((e) => put(e[0])), all.map((e) => put(e[1]))); break; }
+        case 'S': { const all = [...v]; n.push('S', all.map(put)); break; }
+        case 'E': n.push('E', errorNames[v.name] ? String(v.name) : 'Error', Object.prototype.hasOwnProperty.call(v, 'message') ? String(v.message) : null,
+          typeof v.stack === 'string' ? v.stack : null, Object.prototype.hasOwnProperty.call(v, 'cause'), put(v.cause)); break;
+        case 'B': if (v.detached) throw cloneError('An ArrayBuffer that is detached'); n.push('B', v); break;
+        case 'shared': n.push('B', v); break;
+        case 'V': { const b = put(v.buffer); n.push('V', typedName.call(v) || 'DataView', b, v.byteOffset, v.length === undefined ? v.byteLength : v.length); break; }
+        case 'P': n.push('P', v.valueOf()); break;
+        default: throw cloneError(`${Object.prototype.toString.call(v)}`);
+      }
+      return [at];
+    };
+    const root = put(value);
+    return { packed: [root, nodes, ports.map((p) => portIds.get(p))], ports, buffers };
+  }
+  // The value is on its way: what was handed over is the sender's no more.
+  function handOver({ ports, buffers }) {
+    for (const p of ports) { native.portMove(portIds.get(p)); portObjects.delete(portIds.get(p)); portIds.set(p, 0); }
+    for (const b of buffers) b.transfer();
+  }
+  function unpack([root, nodes, portNumbers]) {
+    const ports = portNumbers.map((id) => { native.portTake(id); return makePort(id); });
+    const made = [];
+    const get = (slot) => (Array.isArray(slot) ? make(slot[0]) : slot);
+    const fields = (o, keys, slots) => { for (let i = 0; i < keys.length; i++) value_(o, keys[i], get(slots[i])); return o; };
+    const value_ = (o, k, v) => { if (k === '__proto__') Object.defineProperty(o, k, { value: v, enumerable: true, configurable: true, writable: true }); else o[k] = v; };
+    const make = (at) => {
+      if (at in made) return made[at];
+      const n = nodes[at];
+      const keep = (o) => (made[at] = o);
+      switch (n[0]) {
+        case 'port': return keep(ports[n[1]]);
+        case 'blob': return keep(n.length > 3 ? new File([n[1]], n[3], { type: n[2], lastModified: n[4] }) : new Blob([n[1]], { type: n[2] }));
+        case 'domexception': return keep(new DOMException(n[1], n[2]));
+        case 'rect': return keep(new (n[1] ? DOMRect : DOMRectReadOnly)(n[2], n[3], n[4], n[5]));
+        case 'O': return fields(keep({}), n[1], n[2]);
+        case 'A': {
+          const a = keep([]);
+          if (n[2]) { a.length = n[1]; return fields(a, n[2], n[3]); }
+          for (const slot of n[3]) a.push(get(slot));
+          return a;
+        }
+        case 'D': return keep(new Date(n[1]));
+        case 'R': return keep(new RegExp(n[1], n[2]));
+        case 'M': { const m = keep(new Map()); n[1].forEach((k, i) => m.set(get(k), get(n[2][i]))); return m; }
+        case 'S': { const s = keep(new Set()); for (const v of n[1]) s.add(get(v)); return s; }
+        case 'E': {
+          const e = keep(Object.create(errorNames[n[1]].prototype) && (n[2] === null ? new errorNames[n[1]]() : new errorNames[n[1]](n[2])));
+          if (n[3] !== null) value(e, 'stack', n[3]);
+          if (n[4]) value(e, 'cause', get(n[5]));
+          return e;
+        }
+        case 'B': return keep(n[1]);
+        case 'V': return keep(new G[n[1]](get(n[2]), n[3], n[4]));
+        case 'P': return keep(Object(n[1]));
+      }
+      return undefined;
+    };
+    return { data: get(root), ports };
+  }
+  // A copy of it all, with the buffers' bytes.
+  const clone = (v, transfer) => {
+    if (!transfer && (v === null || (typeof v !== 'object' && typeof v !== 'function' && typeof v !== 'symbol'))) return v;
+    const p = pack(v, transfer), copy = native.clone(p.packed);
+    handOver(p);
+    return unpack(copy).data;
+  };
+  W('structuredClone', (v, options) => clone(v, options && options.transfer));
+
   W('atob', (s) => native.atob(toStr(s)));
   W('btoa', (s) => native.btoa(toStr(s)));
   W('reportError', reportError);
@@ -1939,7 +2090,7 @@
     const el = id ? (document.getElementById(id) || document.querySelector(`a[name="${CSS.escape(id)}"]`)) : null;
     if (el) el.scrollIntoView(); else if (!id || id === 'top') native.scrollTo(0, 0);
   }
-  const structured = (s) => (s === undefined ? null : structuredClone(s));
+  const structured = (s) => (s === undefined ? null : clone(s));
   W('history', {
     get length() { return historyStates.length; },
     get state() { return historyStates[historyStates.length - 1]; },
@@ -2047,25 +2198,20 @@
     addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   W('chrome', { app: { isInstalled: false }, runtime: {}, csi: () => ({}), loadTimes: () => ({}) });
 
-  // postMessage: delivered as a task in this window, from the frame that was running.
-  W('postMessage', function (data, targetOrigin, transfer) {
-    const origin = native.origin(true), source = native.activeWindow();
-    let wanted = targetOrigin && typeof targetOrigin === 'object' ? targetOrigin.targetOrigin : targetOrigin;
-    wanted = wanted === undefined ? '/' : toStr(wanted);
-    if (wanted === '/') wanted = origin;
+  // postMessage: delivered as a task in the window it was called on, from this one (the function is the
+  // caller's, also through a view of another window).
+  const postTo = (id, data, targetOrigin, transfer) => {
+    const options = targetOrigin !== null && typeof targetOrigin === 'object' ? targetOrigin : { targetOrigin, transfer };
+    let wanted = options.targetOrigin === undefined ? '/' : toStr(options.targetOrigin);
+    if (wanted === '/') wanted = native.origin();
     else if (wanted !== '*') {
-      try { wanted = new URL(wanted).origin; } catch (e) { throw new DOMException(`Invalid target origin '${wanted}' in a call to 'postMessage'.`, 'SyntaxError'); }
+      try { wanted = new URL(wanted).origin; } catch (e) { throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${wanted}' in a call to 'postMessage'.`, 'SyntaxError'); }
     }
-    const clone = structuredClone(data);
-    native.post(() => {
-      const own = native.origin();
-      if (wanted !== '*' && (wanted !== own || own === 'null')) {
-        console.error(`Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('${wanted}') does not match the recipient window's origin ('${own}').`);
-        return;
-      }
-      dispatch(G, new MessageEvent('message', { data: clone, origin, source }));
-    });
-  });
+    const p = pack(data, options.transfer);
+    native.windowPost(id, p.packed, wanted);
+    handOver(p);
+  };
+  W('postMessage', function (data, targetOrigin, transfer) { postTo(native.frameId, data, targetOrigin, transfer); });
 
   // Another frame's window, as this frame's scripts hold it: whatever document the frame shows now. Of
   // another origin, only what browsers allow there: messages, its frames, and where it goes.
@@ -2084,13 +2230,15 @@
     // Functions and the location of a window of another origin: this frame's own objects, so that nothing
     // of that window is reached through them.
     const kept = (k, make) => { let v = state.own.get(k); if (!v) state.own.set(k, (v = make())); return v; };
+    const postMessage = () => kept('postMessage', () => ({ postMessage(message) { need1(arguments); postTo(id, ...arguments); } }).postMessage);
+    const need1 = (a) => { if (!a.length) throw tooFew("execute 'postMessage' on 'Window'", 1, 0); };
     const crossOrigin = (k) => {
       const w = now();
       if (k === 'window' || k === 'self' || k === 'frames') return view;
       if (k === 'closed') return !w;
       if (k === 'length') return w ? w.length : 0;
       if (k === 'parent' || k === 'top' || k === 'opener') return w ? native.windowView(w[k]) : null;
-      if (k === 'postMessage') return kept(k, () => function postMessage(...a) { const t = now(); if (t) t.postMessage(...a); });
+      if (k === 'postMessage') return postMessage();
       if (k === 'focus' || k === 'blur' || k === 'close') return kept(k, () => function () {});
       if (k === 'location') {
         return kept(k, () => new Proxy({}, {
@@ -2110,6 +2258,7 @@
         const w = now();
         if (state.gone) { if (k === 'closed') return true; if (k === 'parent' || k === 'top' || k === 'frameElement') return null; }
         if (!w) return undefined;
+        if (k === 'postMessage') return postMessage();
         const v = w[k];
         return v !== null && typeof v === 'object' ? native.windowView(v) : v;
       },
@@ -3404,10 +3553,12 @@
           .then(start, (e) => this._fail(`could not load ${href}: ${e && e.message || e}`));
       }
     }
-    postMessage(data) {
+    postMessage(data, transfer) {
       if (this._ended) return;
-      if (this._queue) this._queue.push(structuredClone(data));
-      else native.workerPost(this._id, data);
+      const p = pack(data, transfer);
+      if (this._queue) this._queue.push(native.clone(p.packed));
+      else native.workerPost(this._id, p.packed);
+      handOver(p);
     }
     terminate() {
       if (this._ended) return;
@@ -3559,7 +3710,9 @@
 
   class DOMException extends Error {
     constructor(message = '', name = 'Error') { super(message); this.name = name; }
-    get code() { return { AbortError: 20, NotFoundError: 8, SecurityError: 18, InvalidStateError: 11 }[this.name] || 0; }
+    get code() { return { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9,
+      InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18,
+      NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 }[this.name] || 0; }
   }
   W('DOMException', DOMException);
   class AbortSignal extends EventTarget {
@@ -4107,7 +4260,7 @@
       _put(v, key, add) {
         writable(this.transaction);
         const s = store(this.transaction, this.name), tx = this.transaction;
-        v = structuredClone(v);
+        v = clone(v);
         return answer(new IDBRequest(this, tx), () => {
           let k = s.keyPath != null ? pathValue(v, s.keyPath) : key;
           if (k === undefined && s.autoIncrement) { k = s.next; if (s.keyPath != null) setPath(v, s.keyPath, k); }
@@ -4127,9 +4280,9 @@
       }
       put(v, k) { return this._put(v, k, false); }
       add(v, k) { return this._put(v, k, true); }
-      get(q) { const s = store(this.transaction, this.name), r = rangeOf(q); return answer(new IDBRequest(this, this.transaction), () => { const f = s.records.find((x) => r.includes(x[0])); return f ? structuredClone(f[1]) : undefined; }, this.transaction); }
+      get(q) { const s = store(this.transaction, this.name), r = rangeOf(q); return answer(new IDBRequest(this, this.transaction), () => { const f = s.records.find((x) => r.includes(x[0])); return f ? clone(f[1]) : undefined; }, this.transaction); }
       getKey(q) { const s = store(this.transaction, this.name), r = rangeOf(q); return answer(new IDBRequest(this, this.transaction), () => s.records.find((x) => r.includes(x[0]))?.[0], this.transaction); }
-      getAll(q, n) { const s = store(this.transaction, this.name); return answer(new IDBRequest(this, this.transaction), () => inRange(s.records, rangeOf(q)).slice(0, n || undefined).map((x) => structuredClone(x[1])), this.transaction); }
+      getAll(q, n) { const s = store(this.transaction, this.name); return answer(new IDBRequest(this, this.transaction), () => inRange(s.records, rangeOf(q)).slice(0, n || undefined).map((x) => clone(x[1])), this.transaction); }
       getAllKeys(q, n) { const s = store(this.transaction, this.name); return answer(new IDBRequest(this, this.transaction), () => inRange(s.records, rangeOf(q)).slice(0, n || undefined).map((x) => x[0]), this.transaction); }
       count(q) { const s = store(this.transaction, this.name); return answer(new IDBRequest(this, this.transaction), () => inRange(s.records, rangeOf(q)).length, this.transaction); }
       delete(q) {
@@ -4159,9 +4312,9 @@
         return out.sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]));
       }
       _req(fn) { return answer(new IDBRequest(this, this.objectStore.transaction), fn, this.objectStore.transaction); }
-      get(q) { const r = rangeOf(q); return this._req(() => { const f = this._entries().find((e) => r.includes(e[0])); return f ? structuredClone(f[2]) : undefined; }); }
+      get(q) { const r = rangeOf(q); return this._req(() => { const f = this._entries().find((e) => r.includes(e[0])); return f ? clone(f[2]) : undefined; }); }
       getKey(q) { const r = rangeOf(q); return this._req(() => this._entries().find((e) => r.includes(e[0]))?.[1]); }
-      getAll(q, n) { const r = rangeOf(q); return this._req(() => this._entries().filter((e) => !r || r.includes(e[0])).slice(0, n || undefined).map((e) => structuredClone(e[2]))); }
+      getAll(q, n) { const r = rangeOf(q); return this._req(() => this._entries().filter((e) => !r || r.includes(e[0])).slice(0, n || undefined).map((e) => clone(e[2]))); }
       getAllKeys(q, n) { const r = rangeOf(q); return this._req(() => this._entries().filter((e) => !r || r.includes(e[0])).slice(0, n || undefined).map((e) => e[1])); }
       count(q) { const r = rangeOf(q); return this._req(() => this._entries().filter((e) => !r || r.includes(e[0])).length); }
       openCursor(q, dir) { return openCursor(this, null, rangeOf(q), dir, true, this); }
@@ -4185,7 +4338,7 @@
         if (i >= this._list.length) return null;
         const e = this._list[i];
         this.key = e[0]; this.primaryKey = e[1]; this._live = true;
-        if (this._values) this.value = structuredClone(e[2]);
+        if (this._values) this.value = clone(e[2]);
         return this;
       }
       update(v) { writable(this._tx); return (this._index ? this._index.objectStore : this._source).put(v, this._store.keyPath == null ? this.primaryKey : undefined); }
@@ -4282,15 +4435,45 @@
     serializeToString(n) { return n instanceof XmlNode ? xmlSerialize(n) : n.outerHTML || ''; }
   });
   W('CSS', { supports: () => true, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
-  W('BroadcastChannel', class extends EventTarget { constructor(n) { super(); this.name = n; } postMessage() {} close() {} });
-  W('MessageChannel', class MessageChannel {
-    constructor() {
-      const mk = () => Object.assign(new EventTarget(), { onmessage: null, start() {}, close() {} });
-      this.port1 = mk(); this.port2 = mk();
-      const link = (a, b) => { a.postMessage = (data) => native.post(() => dispatch(b, new MessageEvent('message', { data }))); };
-      link(this.port1, this.port2); link(this.port2, this.port1);
+  // MessageChannel: its ports are the engine's, so they can go to other documents and workers.
+  const portObjects = new Map();  // number -> MessagePort, of those that take messages
+  class MessagePort extends EventTarget {
+    constructor() { super(); illegal(); }
+    postMessage(message, transfer) {
+      const p = pack(message, transfer, this), id = portIds.get(this);
+      if (id) native.portPost(id, p.packed);
+      handOver(p);
     }
-  });
+    start() { const id = portIds.get(this); if (id) { portObjects.set(id, this); native.portStart(id); } }
+    close() { const id = portIds.get(this); if (id) { native.portClose(id); portObjects.delete(id); portIds.set(this, 0); } }
+  }
+  handlerFields(MessagePort, ['onmessage', 'onmessageerror'], (port, k) => { if (k === 'onmessage') port.start(); });
+  function makePort(id) {
+    const p = Object.create(MessagePort.prototype);
+    portIds.set(p, id);
+    return p;
+  }
+  class MessageChannel {
+    #ports;
+    constructor() { const id = native.portNew(); this.#ports = [makePort(id), makePort(id + 1)]; }
+    get port1() { return this.#ports[0]; }
+    get port2() { return this.#ports[1]; }
+  }
+  // BroadcastChannel: to those of the same name in the documents and workers of this origin.
+  const channels = new Map();  // number -> BroadcastChannel
+  let nextChannel = 1;
+  class BroadcastChannel extends EventTarget {
+    #id; #name;
+    constructor(name) { need(arguments, 1, 'BroadcastChannel'); super(); this.#name = toStr(name); this.#id = nextChannel++; channels.set(this.#id, this); }
+    get name() { return this.#name; }
+    postMessage(message) {
+      if (!channels.has(this.#id)) throw new DOMException("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
+      native.broadcast(this.#name, pack(message).packed, this.#id);
+    }
+    close() { channels.delete(this.#id); }
+  }
+  handlerFields(BroadcastChannel, ['onmessage', 'onmessageerror']);
+  W('MessagePort', MessagePort); W('MessageChannel', MessageChannel); W('BroadcastChannel', BroadcastChannel);
 
   // MediaSource played by the host (MediaHost::mse_*): the engine splits what is appended into segments
   // and keeps their times (buffered); the host demuxes and plays them.
@@ -5224,7 +5407,7 @@
     },
     // in a worker, before its script: the worker's global scope in place of the window's
     workerScope() {
-      W('postMessage', (data) => native.workerReply(data));
+      W('postMessage', function (data, transfer) { const p = pack(data, transfer); native.workerReply(p.packed); handOver(p); });
       W('importScripts', (...urls) => { for (const u of urls) native.importScript(toStr(u)); });
       W('close', () => native.workerEnd(-1));
       function WorkerGlobalScope() { illegal(); }
@@ -5242,10 +5425,15 @@
       }
       W('name', '');
     },
-    workerMessage(data) { dispatch(G, new MessageEvent('message', { data })); },
-    workerReply([id, data]) {
+    workerMessage(packed) { const { data, ports } = unpack(packed); dispatch(G, new MessageEvent('message', { data, ports })); },
+    windowMessage([packed, origin, source]) { const { data, ports } = unpack(packed); const e = new MessageEvent('message', { origin, source, ports }); of(e).data = data; dispatch(G, e); },
+    portMessage([id, packed]) { const p = portObjects.get(id); if (!p) return; const { data, ports } = unpack(packed); const e = new MessageEvent('message', { ports }); of(e).data = data; dispatch(p, e); },
+    broadcast([name, packed, origin, sender]) {
+      for (const [id, c] of [...channels]) if (id !== sender && c.name === name && channels.has(id)) dispatch(c, new MessageEvent('message', { data: unpack(packed).data, origin }));
+    },
+    workerReply([id, packed]) {
       const w = workerObjects.get(id);
-      if (w && !w._ended) dispatch(w, new MessageEvent('message', { data }));
+      if (w && !w._ended) { const { data, ports } = unpack(packed); dispatch(w, new MessageEvent('message', { data, ports })); }
     },
     workerFailed([id, message]) {
       const w = workerObjects.get(id);
