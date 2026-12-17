@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- What a pointer tells the page: its moves, what it goes over, and a click in its parts. -->
+<body style="margin:0">
+<div id="a" style="width:300px;height:100px;background:#ddd"><button id="b" style="width:100px;height:50px">b</button></div>
+<iframe id="f" width="300" height="100" style="border:0;display:block" srcdoc="<body style='margin:0'><p style='margin:0;height:80px'>in</p><script>for (const t of ['mouseover','mousedown','click']) addEventListener(t, (e) => parent.told('frame ' + t + ' ' + e.clientX + ',' + e.clientY + ' ' + e.screenX + ',' + e.screenY))</script>"></iframe>
+<script>
+let log = [];
+window.told = (t) => log.push(t);
+const show = (name) => { console.log(name + ': ' + log.join(' | ')); log = []; };
+for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'focusin']) {
+  addEventListener(t, (e) => log.push([e.constructor.name, e.type, e.target.id, e.button, e.buttons, e.detail, e.pointerType, e.isTrusted, window.event === e].join(' ')), true);
+}
+for (const el of [a, b]) for (const t of ['mouseenter', 'mouseleave']) el.addEventListener(t, (e) => log.push(t + ' ' + el.id));
+addEventListener('click', (e) => setTimeout(show, 0, 'click'));
+addEventListener('mousemove', (e) => { if (e.clientX > 200) show('moved ' + e.clientX + ',' + e.clientY); });
+f.addEventListener('load', () => { f.contentWindow.addEventListener('click', () => setTimeout(show, 0, 'in the frame')); console.log('ready'); });
+</script>
+</body>

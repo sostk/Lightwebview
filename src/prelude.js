@@ -661,7 +661,7 @@
     }
   };
   value(E, 'click', function () {
-    if (dispatch(this, new MouseEvent('click', { bubbles: true, cancelable: true, view: G }), false)) activate(this);
+    if (dispatch(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, pointerId: -1 }), false)) activate(this);
   });
 
   const H = HTMLElement.prototype;
@@ -4991,6 +4991,67 @@
       default: return Node.prototype;
     }
   };
+  // What a pointer does (Page::pointer_move, _down, _up), at (x, y) in this document's viewport and
+  // (sx, sy) in the window, on el.
+  let hovered = null, pressed = null, buttons = 0, lastX = 0, lastY = 0, pointerCancelled = false;
+  const ancestors = (n) => { const all = []; for (; n; n = n.parentNode || shadowInfo.get(n)?.host) if (n.nodeType === 1) all.push(n); return all; };
+  function pointer(what, el, x, y, sx, sy) {
+    const base = () => ({ bubbles: true, cancelable: true, composed: true, view: G, clientX: x, clientY: y, screenX: sx, screenY: sy,
+      buttons, detail: 0 });
+    const asPointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+    const send = (to, name, over) => {
+      const flags = /enter|leave/.test(name) ? { bubbles: false, cancelable: false, composed: false } : {};
+      const changes = /down|up/.test(name);
+      const go = dispatch(to, new PointerEvent('pointer' + name, { ...base(), ...asPointer, button: changes ? 0 : -1, pressure: buttons ? 0.5 : 0, ...flags, ...over }));
+      if (name === 'down') pointerCancelled = !go;  // then no mouse events until it is up
+      if (pointerCancelled && /down|up|move/.test(name)) return true;
+      return dispatch(to, new MouseEvent('mouse' + name, { ...base(), detail: changes ? 1 : 0, ...flags, ...over }));
+    };
+    if (what === 'leave') el = null;
+    if (el !== hovered) {
+      const from = hovered && hovered.isConnected ? hovered : null;
+      hovered = el;
+      const left = ancestors(from), entered = ancestors(el);
+      if (from) {
+        send(from, 'out', { relatedTarget: el });
+        for (const n of left) if (!entered.includes(n)) send(n, 'leave', { relatedTarget: el });
+      }
+      if (el) {
+        send(el, 'over', { relatedTarget: from });
+        for (const n of entered.reverse()) if (!left.includes(n)) send(n, 'enter', { relatedTarget: from });
+      }
+    }
+    if (!el) { pressed = null; buttons = 0; return; }
+    if (what === 'move') {
+      if (x === lastX && y === lastY) return;
+      const moved = { movementX: x - lastX, movementY: y - lastY };
+      lastX = x; lastY = y;
+      send(el, 'move', moved);
+      return;
+    }
+    if (what === 'down') {
+      buttons = 1;
+      pressed = { el, opens: null };
+      const go = send(el, 'down');
+      if (go) {
+        let f = el;  // focus moves to what was clicked, as in browsers
+        while (f && !focusable(f)) f = f.parentElement;
+        focusTo(f || null);
+        pressed.opens = el.closest ? el.closest('select') : null;
+      }
+      return;
+    }
+    const down = pressed;
+    buttons = 0;
+    pressed = null;
+    send(el, 'up');
+    pointerCancelled = false;
+    if (!down || !el.isConnected) return;
+    const above = ancestors(el), on = ancestors(down.el).find((n) => above.includes(n));  // pressed and released on it
+    if (!on) return;
+    if (dispatch(on, new PointerEvent('click', { ...base(), ...asPointer, isPrimary: false, button: 0, detail: 1 }))) activate(on);
+    if (down.opens && down.opens.isConnected) openSelect(down.opens);  // its list
+  }
   return {
     resize([w, h]) {
       if (w === vw && h === vh) return;
@@ -5004,21 +5065,11 @@
     proto: protoFor,
     media: (el, s) => mediaReport(el, s),
     image: (el) => updateImage(el),  // an <img> with a source was inserted (parsed, innerHTML)
-    // A pointer click at viewport (x, y) on el (Page::click).
+    pointer,
+    // The focused element activated by the remote's OK, as a click at its centre (Page::activate).
     click(el, x, y) {
-      const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, view: G };
-      dispatch(el, new MouseEvent('pointerdown', init));
-      const down = dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }));
-      if (down) {
-        let f = el;  // focus moves to what was clicked, as in browsers
-        while (f && !focusable(f)) f = f.parentElement;
-        focusTo(f || null);
-      }
-      dispatch(el, new MouseEvent('pointerup', init));
-      dispatch(el, new MouseEvent('mouseup', init));
-      if (dispatch(el, new MouseEvent('click', init))) activate(el);
-      const sel = down && el.closest ? el.closest('select') : null;  // its list opens on the press, as browsers do
-      if (sel && sel.isConnected) openSelect(sel);
+      pointer('down', el, x, y, x, y);
+      pointer('up', el, x, y, x, y);
     },
     choose: (index) => chooseFromList(index),
     fire(target, type) {

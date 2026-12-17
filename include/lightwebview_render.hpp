@@ -161,6 +161,11 @@ class Page {
     // Engine thread: a click at viewport CSS pixels, as a pointer would make it (mousedown, mouseup,
     // click, then the default action: links navigate, buttons submit, checkboxes toggle).
     void click(float x, float y);
+    // Engine thread: the same in its parts, for a host with a pointer: it moves (pointermove, mousemove,
+    // over and out), presses and releases (a click when both were on the same element).
+    void pointer_move(float x, float y);
+    void pointer_down(float x, float y);
+    void pointer_up(float x, float y);
     // Engine thread: the element under a point, for a hover cursor: "link", "text" or "".
     std::string hit_kind(float x, float y);
 

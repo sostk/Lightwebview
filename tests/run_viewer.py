@@ -73,6 +73,10 @@ CASES = [
     ("thumbs.html", "wait@2200,wait@10", [r"thumb loaded 64x64"]),
     # SVG: inline (CSS currentColor fill, own colours), a file, a data: URL; images keep their CSS size.
     ("svg.html", "wait@2200,wait@10", [r"svg sizes: icon 48x48, inline 96x48, file 40x20, data 30x30"]),
+    ("pointer.html", "wait@900,move@60:30,wait@60,click@60:30,wait@150,move@400:90,wait@150,click@90:210,wait@400,F13",
+     [r"ready", r"click: mouseenter a \| mouseenter b \| PointerEvent pointerdown b 0 1 0 mouse true true \| MouseEvent mousedown b 0 1 1  true true",
+      r"PointerEvent pointerup b 0 0 0 mouse true true \| MouseEvent mouseup b 0 0 1  true true \| PointerEvent click b 0 0 1 mouse true true",
+      r"moved \d+,60: mouseleave b", r"in the frame: mouseleave a \| frame mouseover 60,40 60,140 \| frame mousedown 60,40 60,140 \| frame click 60,40 60,140"]),
     ("svg-css.html", "wait@1500,wait@10", [r"svg-css ready"]),
     # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.
     ("cache.html", "wait@4500,wait@10",

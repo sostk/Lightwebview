@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <SDL.h>
 #include <sys/stat.h>
 
 #include "lightwebview_render.hpp"
@@ -363,6 +364,11 @@ struct WebView::Impl {
     uint64_t page_moves = 0;
     bool editing = false;  // the kit's text input is ours
     bool ok_held = false;  // OK pressed and not yet released
+    // The pointer, as the page was last told: where (page pixels), and whether its button is down.
+    float pointer_x = -1, pointer_y = -1;
+    bool pointer_pressed = false;
+    std::shared_ptr<std::atomic<bool>> move_waiting = std::make_shared<std::atomic<bool>>(false);
+    void follow_pointer(wnk::ui::Ui &ui, const wnk::Rect &frame, bool over);
     void sync_focus(const render::FocusList &dl) {
         if (dl.page_moves != page_moves) {
             page_moves = dl.page_moves;
@@ -696,9 +702,37 @@ void WebView::draw(wnk::ui::Ui &ui) {
     }
 }
 
+// Moves as they are, one at a time; and the button going down when it does: the kit tells of a click once
+// it is over (on_action), and pages follow a pointer that drags.
+void WebView::Impl::follow_pointer(wnk::ui::Ui &ui, const wnk::Rect &frame, bool over) {
+    render::Page *page = engine->page();
+    if (page == nullptr || !ui.pointer_active()) return;
+    const wnk::Point p = ui.pointer_position();
+    const float z = zoom(frame), x = (p.x - frame.x) / z, y = (p.y - frame.y) / z;
+    const bool inside = over && p.x >= frame.x && p.y >= frame.y && p.x < frame.x + frame.w && p.y < frame.y + frame.h;
+    const bool button = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
+    if (pointer_pressed && !button) {  // released where the kit sees no click: elsewhere
+        pointer_pressed = false;
+        engine->post([page, x, y] { page->pointer_up(x, y); });
+    }
+    if ((x != pointer_x || y != pointer_y) && (inside || pointer_pressed) && !move_waiting->exchange(true)) {
+        pointer_x = x;
+        pointer_y = y;
+        engine->post([page, x, y, waiting = move_waiting] {
+            waiting->store(false);
+            page->pointer_move(x, y);
+        });
+    }
+    if (button && !pointer_pressed && inside) {
+        pointer_pressed = true;
+        engine->post([page, x, y] { page->pointer_down(x, y); });
+    }
+}
+
 void WebView::update(wnk::ui::Ui &ui, float dt) {
     View::update(ui, dt);
     if (impl_->stopped) return;
+    impl_->follow_pointer(ui, screen_rect(), ui.focused() == this);
     auto &media = *impl_->media;
     media.tick();
     if (media.any_playing()) {
@@ -788,8 +822,10 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
                 const wnk::Point p = ui.pointer_position();
                 const float zoom = impl_->zoom(frame);
                 const float x = (p.x - frame.x) / zoom, y = (p.y - frame.y) / zoom;
-                impl_->engine->post([page, x, y, then] {
-                    page->click(x, y);
+                const bool down = std::exchange(impl_->pointer_pressed, false);  // told already
+                impl_->engine->post([page, x, y, then, down] {
+                    if (!down) page->pointer_down(x, y);
+                    page->pointer_up(x, y);
                     then();
                 });
             } else if (impl_->focus_id != 0) {

@@ -142,6 +142,9 @@ struct Page::Impl {
     Browser &browser;
     Browser::Impl &b;
     Page *page = nullptr;
+    void pointer(const char *what, float x, float y);
+    Frame *pointer_frame = nullptr;  // the one whose document the pointer was last in
+    bool list_took_press = false;
     Fonts &fonts;
     ImageDecoder &decoder;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -2656,29 +2659,61 @@ static lxb_dom_node_t *hit_test(Page::Impl &p, float x, float y, Frame **frame, 
     return node;
 }
 
-void Page::click(float x, float y) {
+// One part of what a pointer does, told to the document under it.
+void Page::Impl::pointer(const char *what, float x, float y) {
+    Frame *f = nullptr;
+    float fx = 0, fy = 0;
+    lxb_dom_node_t *node = hit_test(*this, x, y, &f, &fx, &fy);
+    if (node == nullptr || (f != nullptr && f->ctx == nullptr)) f = nullptr;
+    Frame *was = pointer_frame != nullptr && live(pointer_frame) ? pointer_frame : nullptr;
+    auto tell = [&](Frame *to, const char *part, lxb_dom_node_t *n) {
+        if (!live(to)) return;
+        JSValue el = n != nullptr ? b.wrap(to, n) : JS_NULL;
+        JSValue fn = JS_GetPropertyStr(to->ctx, to->hooks, "pointer");
+        JSValue args[6] = {JS_NewString(to->ctx, part), el, JS_NewFloat64(to->ctx, fx), JS_NewFloat64(to->ctx, fy),
+                           JS_NewFloat64(to->ctx, x), JS_NewFloat64(to->ctx, y)};
+        b.active = to;
+        JSValue r = JS_Call(to->ctx, fn, JS_UNDEFINED, 6, args);
+        if (JS_IsException(r)) b.report_exception(to);
+        JS_FreeValue(to->ctx, r);
+        JS_FreeValue(to->ctx, fn);
+        for (JSValue v : args) JS_FreeValue(to->ctx, v);
+        b.run_jobs();
+    };
+    if (was != nullptr && was != f) tell(was, "leave", nullptr);
+    pointer_frame = f;
+    if (f != nullptr) tell(f, what, node);
+}
+
+void Page::pointer_move(float x, float y) {
+    if (impl_->open_list) return;
+    impl_->pointer("move", x, y);
+}
+
+void Page::pointer_down(float x, float y) {
     update();  // hit-test the page as it is now
     Impl &p = *impl_;
+    p.list_took_press = p.open_list.has_value();
     if (p.open_list) {  // it takes the click: on a row chooses it, beside the list closes it
         const Box &l = p.open_list->box;
         if (x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h) p.close_list();
         else p.choose_row(p.open_list->top + static_cast<int>((y - l.y - kListPad) / kListRow));
         return;
     }
-    Frame *f = nullptr;
-    float fx = 0, fy = 0;
-    lxb_dom_node_t *node = hit_test(p, x, y, &f, &fx, &fy);
-    if (node == nullptr || f == nullptr || f->ctx == nullptr) return;
-    JSValue el = p.b.wrap(f, node);
-    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "click");
-    JSValue args[3] = {el, JS_NewFloat64(f->ctx, fx), JS_NewFloat64(f->ctx, fy)};
-    p.b.active = f;
-    JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 3, args);
-    if (JS_IsException(r)) p.b.report_exception(f);
-    JS_FreeValue(f->ctx, r);
-    JS_FreeValue(f->ctx, fn);
-    JS_FreeValue(f->ctx, el);
-    p.b.run_jobs();
+    p.pointer("move", x, y);
+    p.pointer("down", x, y);
+}
+
+void Page::pointer_up(float x, float y) {
+    Impl &p = *impl_;
+    if (std::exchange(p.list_took_press, false)) return;
+    update();
+    p.pointer("up", x, y);
+}
+
+void Page::click(float x, float y) {
+    pointer_down(x, y);
+    pointer_up(x, y);
 }
 
 std::string Page::hit_kind(float x, float y) {
