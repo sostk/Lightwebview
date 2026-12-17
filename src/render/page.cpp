@@ -1728,6 +1728,12 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             first = first.substr(first.find_first_not_of(" \t\n"));
             attrs["src"] = first.substr(0, first.find_first_of(" \t\n,"));
         }
+        if (tag == "option") {  // chosen by a script or in the list, whatever its attribute says
+            if (auto v = frame_->values.find(c); v != frame_->values.end()) {
+                if (v->second == "1") attrs["selected"] = "";
+                else attrs.erase("selected");
+            }
+        }
         auto e = doc_->create_element(tag.c_str(), attrs);
         if (!e) return nullptr;
         node_of_[e.get()] = c;
