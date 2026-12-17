@@ -1752,6 +1752,7 @@ void Browser::Impl::navigate(Frame *f, const std::string &url, std::shared_ptr<c
 // The main document with the app's markup is that markup again, not a fetch of its URL.
 void Browser::Impl::reload(Frame *f) {
     if (f == nullptr || f->url.empty()) return;
+    f->reloading = true;
     navigate(f, f->url, nullptr, f == main ? main_html : nullptr);
 }
 
@@ -1764,6 +1765,8 @@ HttpRequest Browser::Impl::document_request(Frame *f, const std::string &url, co
     HttpRequest req;
     req.url = url;
     req.headers = headers;
+    if (f->reloading) req.headers.emplace_back("Cache-Control", "max-age=0");
+    f->reloading = false;
     if (form != nullptr) {
         req.method = "POST";
         req.body = form->body;

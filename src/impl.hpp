@@ -104,6 +104,7 @@ struct Frame {
     std::unordered_map<lxb_dom_node_t *, std::shared_ptr<ScriptLoad>> script_loads;
     std::vector<lxb_dom_node_t *> async_scripts;    // run as they arrive
     std::deque<lxb_dom_node_t *> ordered_scripts;   // a script's, with async = false: run in the order they came
+    bool reloading = false;                         // its next document is asked for again, whatever the cache has
     std::set<lxb_dom_node_t *> not_async;           // of the markup, or async was set to false: no async of their own
     int load_waits = 0;                             // scripts its load event waits for
     std::function<void()> on_complete;              // set while it waits
