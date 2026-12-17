@@ -1808,6 +1808,12 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     if (g_lexbor_destroy == nullptr) g_lexbor_destroy = dd->destroy_interface;
     dd->destroy_interface = on_destroy;
     dd->user = f;
+    if (!parser) {
+        lxb_html_parser_t *p = lxb_html_parser_create();
+        if (lxb_html_parser_init(p) != LXB_STATUS_OK) throw std::bad_alloc();
+        parser = std::shared_ptr<void>(p, [](void *q) { lxb_html_parser_unref(static_cast<lxb_html_parser_t *>(q)); });
+    }
+    dd->parser = lxb_html_parser_ref(static_cast<lxb_html_parser_t *>(parser.get()));
     lxb_html_document_parse(f->doc, reinterpret_cast<const lxb_char_t *>(html.data()), html.size());
     // <base href>
     lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);

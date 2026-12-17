@@ -167,6 +167,7 @@ struct Browser::Impl {
 
     Options opt;
     JSRuntime *rt = nullptr;
+    std::shared_ptr<void> parser;  // lxb_html_parser_t: one for every frame's document, its buffers are 1 MB
     JSClassID node_class = 0;
     JSClassID window_class = 0;  // the object behind window[0] and window.<id>
     CookieJar jar;
