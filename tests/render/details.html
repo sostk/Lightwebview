@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Details</title><style>body { margin: 20px; font: 24px sans-serif; } p { height: 150px; margin: 10px; }</style></head>
+<body><details id="a"><summary>Closed</summary>text of its own<p>and more</p></details>
+<details id="b" open><summary>Open</summary>text<p>and more</p></details>
+<ol type="a"><li>a</li><li>b</li></ol><ol type="A"><li>A</li></ol><ol style="list-style: upper-roman" start="8"><li>viii</li><li>ix</li></ol>
+<script>
+const h = (i) => Math.round(document.getElementById(i).getBoundingClientRect().height);
+setTimeout(() => console.log('details: closed ' + h('a') + ' open ' + h('b')), 500);
+document.getElementById('a').addEventListener('click', () => setTimeout(() => console.log('details: toggled ' + h('a')), 100));
+</script></body></html>

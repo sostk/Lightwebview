@@ -51,12 +51,14 @@ constexpr float kSvgDensity = 2;      // SVG pixels per CSS pixel
 constexpr size_t kMaxSvgs = 4096;     // distinct inline <svg> markups a page keeps
 
 // Extra rules on top of litehtml's master style sheet: what browsers show for elements it does not know.
-const char *const kUserCss = R"css(
+// What litehtml's own default styles lack. They come before the page's, which may change them.
+const char *const kAgentCss = R"css(
 video, iframe, frame, embed, object { display: inline-block; }
 iframe { border: 2px inset #eee; }
 video { background: #000; }
 audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
 audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
+details, summary, main, search, hgroup { display: block; }
 )css";
 
 Color color_of(const litehtml::web_color &c, float opacity) {
@@ -1190,13 +1192,14 @@ void View::build() {
     el_of_[html] = top;
     add_children(html, top, false);
     // adoptedStyleSheets of the document and of shadow roots (":host" already rewritten by the prelude).
-    std::string css = kUserCss;
+    std::string css;
     for (const auto &[node, text] : frame_->adopted_css) {
         (void)node;
         css += "\n";
         css += text;
     }
-    doc_->finalize_from_external_root(top, litehtml::master_css, css);
+    static const std::string agent = std::string(litehtml::master_css) + kAgentCss;
+    doc_->finalize_from_external_root(top, agent, css);
     selector_attrs_.clear();
     std::vector<litehtml::has_compound> has;
     std::vector<litehtml::sibling_selector> sibs;
@@ -1713,7 +1716,13 @@ std::vector<lxb_dom_node_t *> View::flat_children(lxb_dom_node_t *parent) const 
 void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre) {
     const std::string ptag = tag_name(parent);
     const bool raw = ptag == "script" || ptag == "style" || ptag == "textarea" || ptag == "title";
+    const bool closed = ptag == "details" && !has_attr(parent, "open");  // shows its first <summary> only
+    bool summary = false;
     for (lxb_dom_node_t *c : flat_children(parent)) {
+        if (closed) {
+            if (summary || tag_name(c) != "summary") continue;
+            summary = true;
+        }
         if (c->type == LXB_DOM_NODE_TYPE_TEXT || c->type == LXB_DOM_NODE_TYPE_CDATA_SECTION) {
             std::string text = text_content(c);
             if (text.empty()) continue;

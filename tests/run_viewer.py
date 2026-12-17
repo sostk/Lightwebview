@@ -113,6 +113,9 @@ CASES = [
      "click@1050:520,wait@300,wait@10",
      [r"select: focus one", r"select: input one 2 bee", r"select: change one 2 bee", r"select: focus many", r"select: change many 0\n",
       r"select: change many 0,1", r"select: frame change 1 blue", r"select: closed one 2"]),
+    # A closed <details> shows its <summary> alone, also after a click on it.
+    ("details.html", "wait@900,move@100:60,click@100:60,wait@300,wait@10",
+     [r"details: closed (\d\d) open 2\d\d", r"details: toggled 2\d\d"]),
     # Cookies and storage kept between runs in one data directory (@tmp): set, then found and cleared
     # by the app, then gone; session ones are not kept; the quota holds.
     ("embed:storage.html?step=1|data=@tmp", "wait@1500,wait@10",
