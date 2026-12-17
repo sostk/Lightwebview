@@ -1,0 +1,70 @@
+The parser reads to the matching parenthesis at every "(" to see if "=>" follows, so a script wrapped in
+(function(){...})() was read twice, and again at each level inside it. The scan now ends at the first token an
+arrow function's parameters cannot have.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25156,7 +25156,43 @@
+ #define SKIP_HAS_ELLIPSIS   (1 << 1)
+ #define SKIP_HAS_ASSIGNMENT (1 << 2)
+ 
+-/* XXX: improve speed with early bailout */
++/* Whether the token can follow in what may be the parameters of an arrow
++   function, directly between its parentheses. '*expect' is what comes next. */
++enum {
++    ARROW_PARAM,        /* a parameter, or the end */
++    ARROW_PARAM_END,    /* ',', '=' or the end */
++    ARROW_PARAM_INIT,   /* anything: a default value */
++};
++
++static bool js_token_in_arrow_params(int tok, int *expect)
++{
++    switch (*expect) {
++    case ARROW_PARAM:
++        if (tok == TOK_ELLIPSIS || tok == ')')
++            return true;
++        *expect = ARROW_PARAM_END;
++        /* the last ones are names in sloppy mode */
++        return tok == TOK_IDENT || tok == '[' || tok == '{' ||
++            (tok >= TOK_IMPLEMENTS && tok <= TOK_AWAIT);
++    case ARROW_PARAM_END:
++        if (tok == ',')
++            *expect = ARROW_PARAM;
++        else if (tok == '=')
++            *expect = ARROW_PARAM_INIT;
++        else
++            return tok == ')';
++        return true;
++    default:
++        if (tok == ',')
++            *expect = ARROW_PARAM;
++        return true;
++    }
++}
++
++/* Without 'pbits' the caller only asks if TOK_ARROW follows: the scan ends at
++   the first token that the parameters of an arrow function cannot have (most
++   parentheses hold something else, up to a whole script in a function
++   expression). */
+ /* XXX: no longer works if regexps are present. Could use previous
+    regexp parsing heuristics to handle most cases */
+ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
+@@ -25165,7 +25201,7 @@
+     size_t level = 0;
+     JSParsePos pos;
+     int last_tok, tok = TOK_EOF;
+-    int c, tok_len, bits = 0;
++    int c, tok_len, bits = 0, expect = ARROW_PARAM;
+ 
+     /* protect from underflow */
+     state[level++] = 0;
+@@ -25173,6 +25209,9 @@
+     js_parse_get_pos(s, &pos);
+     last_tok = 0;
+     for (;;) {
++        if (!pbits && level == 2 &&
++            !js_token_in_arrow_params(s->token.val, &expect))
++            goto done;
+         switch(s->token.val) {
+         case '(':
+         case '[':
