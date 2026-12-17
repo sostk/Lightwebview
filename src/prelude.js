@@ -29,6 +29,10 @@
 
   // --- events ----------------------------------------------------------------------------------
   const listeners = new WeakMap();
+  // Events the engine itself sends are trusted; those a page's script makes and dispatches, click() among
+  // them, are not. The page can neither set nor redefine it.
+  const trustedEvents = new WeakSet();
+  const isTrusted = { get: Object.getOwnPropertyDescriptor({ get isTrusted() { return trustedEvents.has(this); } }, 'isTrusted').get, enumerable: true, configurable: false };
   class Event {
     constructor(type, init = {}) {
       this.type = String(type);
@@ -39,7 +43,7 @@
       this.target = null;
       this.currentTarget = null;
       this.eventPhase = 0;
-      this.isTrusted = false;
+      Object.defineProperty(this, 'isTrusted', isTrusted);
       this.timeStamp = native.now();
       this._stop = false;
       this._stopNow = false;
@@ -104,7 +108,7 @@
       const i = list.findIndex((l) => l.cb === cb && l.capture === capture);
       if (i >= 0) list.splice(i, 1);
     }
-    dispatchEvent(event) { return dispatch(this == null ? G : this, event); }
+    dispatchEvent(event) { return dispatch(this == null ? G : this, event, false); }
   }
 
   function invoke(target, event, capturePhase) {
@@ -151,8 +155,9 @@
     return null;
   }
 
-  function dispatch(target, event) {
+  function dispatch(target, event, trusted = true) {
     if (!(event instanceof Event)) throw new TypeError('dispatchEvent: not an Event');
+    if (trusted) trustedEvents.add(event); else trustedEvents.delete(event);
     event.target = target;
     const path = [];
     if (target instanceof Node) {
@@ -186,6 +191,7 @@
       const ev = new ErrorEvent('error', { message, error: e, filename: m ? m[1] : '', cancelable: true });
       ev.lineno = m ? +m[2] : 0; ev.colno = m ? +m[3] : 0;
       ev.target = G;
+      trustedEvents.add(ev);
       const list = listeners.get(G)?.get('error');
       if (list) for (const l of list.slice()) { try { typeof l.cb === 'function' ? l.cb.call(G, ev) : l.cb.handleEvent(ev); } catch (_) { /* ignore */ } }
       if (typeof G.onerror === 'function') G.onerror(message, ev.filename, ev.lineno, ev.colno, e);
@@ -592,7 +598,7 @@
     }
   };
   value(E, 'click', function () {
-    if (dispatch(this, new MouseEvent('click', { bubbles: true, cancelable: true, view: G }))) activate(this);
+    if (dispatch(this, new MouseEvent('click', { bubbles: true, cancelable: true, view: G }), false)) activate(this);
   });
 
   const H = HTMLElement.prototype;
@@ -1572,7 +1578,7 @@
     getTrackById(id) { return this._tracks.find((t) => t.id === id) || null; }
     [Symbol.iterator]() { return this._tracks[Symbol.iterator](); }
     _fire(type, track) {
-      const run = () => { const e = new Event(type); if (track) e.track = track; this.dispatchEvent(e); };
+      const run = () => { const e = new Event(type); if (track) e.track = track; dispatch(this, e); };
       setTimeout(run, 0);
     }
     _add(t) {
@@ -1620,8 +1626,8 @@
     fetch(el.src).then((r) => (r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))).then((text) => {
       for (const c of parseVtt(text)) t.addCue(c);
       t._ready = 2;
-      el.dispatchEvent(new Event('load'));
-    }, () => { t._ready = 3; el.dispatchEvent(new Event('error')); });
+      dispatch(el, new Event('load'));
+    }, () => { t._ready = 3; dispatch(el, new Event('error')); });
   };
   const makeTextTrackList = () => {
     const l = Object.create(TextTrackList.prototype);

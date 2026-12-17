@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Intl, window error events, MediaSource by a source element, XML, NodeList</title></head><body><video id=v></video><script>
+<html><head><meta charset="utf-8"><title>Intl, window error events, MediaSource by a source element, XML, NodeList, isTrusted</title></head><body><video id=v></video><script>
 // Intl (dash.js constructs a Collator at load), an uncaught error reaching window "error" listeners
 // and onerror, and a MediaSource attached as Shaka attaches it: <source src=blob:> and load().
 const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) failed.push(n.replace(/ /g,'-')); };
@@ -18,7 +18,12 @@ onerror=(m)=>{ seen.push('onerror:'+/on purpose/.test(m)); };
 setTimeout(()=>{ throw new Error('on purpose'); }, 0);
 const ms=new MediaSource(); let opened=false; ms.addEventListener('sourceopen',()=>{ opened=true; });
 const v=document.getElementById('v'), s=document.createElement('source'); s.src=URL.createObjectURL(ms); v.appendChild(s); v.load();
+// isTrusted: the engine's own events, not those a script makes; the page cannot change it.
+const trust=[]; addEventListener('message',(e)=>{ trust.push('message:'+e.isTrusted); if (e.isTrusted) dispatchEvent(e); }); postMessage('x','*');
+const b=document.createElement('button'); b.onclick=(e)=>{ e.isTrusted=true; trust.push('click():'+e.isTrusted); }; b.click();
+b.addEventListener('mine',(e)=>trust.push('mine:'+e.isTrusted)); b.dispatchEvent(new Event('mine'));
 setTimeout(()=>{
+  ok('trusted', trust, ['click():false','mine:false','message:true','message:false']);
   ok('error event', seen, ['listener:on purpose','onerror:true']); ok('sourceopen', opened, true); ok('attached', ms.readyState, 'open');
   fetch(failed.length ? '/stream/gaps-fail.m3u8?failed=' + failed.join(',') : '/stream/gaps-pass.m3u8').catch(function () {});
 }, 100);
