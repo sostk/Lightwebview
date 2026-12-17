@@ -1,0 +1,58 @@
+diff --git a/quickjs.c b/quickjs.c
+index 63eb1df..5f1f1ec 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -346,6 +346,7 @@ struct JSRuntime {
+     int atom_count_resize; /* resize hash table at this count */
+     uint32_t *atom_hash;
+     JSAtomStruct **atom_array;
++    JSValue char_strings[256]; /* text[i] and the like: made once each (JS_NULL until then) */
+     int atom_free_index; /* 0 = none */
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+@@ -2351,6 +2352,8 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
+     init_list_head(&rt->string_list);
+ #endif
+     init_list_head(&rt->job_list);
++    for(int i = 0; i < countof(rt->char_strings); i++)
++        rt->char_strings[i] = JS_NULL;
+ 
+     if (JS_InitAtoms(rt))
+         goto fail;
+@@ -2662,6 +2665,11 @@ void JS_FreeRuntime(JSRuntime *rt)
+     }
+     init_list_head(&rt->job_list);
+ 
++    for(i = 0; i < countof(rt->char_strings); i++) {
++        JS_FreeValueRT(rt, rt->char_strings[i]);
++        rt->char_strings[i] = JS_NULL;
++    }
++
+     JS_RunGC(rt);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+@@ -4308,7 +4316,14 @@ static JSValue js_new_string_char(JSContext *ctx, uint16_t c)
+ {
+     if (c < 0x100) {
+         char ch8 = c;
+-        return js_new_string8_len(ctx, &ch8, 1);
++        JSValue *v = &ctx->rt->char_strings[c];
++        if (JS_IsNull(*v)) {
++            JSValue str = js_new_string8_len(ctx, &ch8, 1);
++            if (JS_IsException(str))
++                return str;
++            *v = str;
++        }
++        return js_dup(*v);
+     } else {
+         uint16_t ch16 = c;
+         return js_new_string16_len(ctx, &ch16, 1);
+@@ -4328,6 +4343,8 @@ static JSValue js_sub_string(JSContext *ctx, JSString *p, int start, int end)
+     if (len <= 0) {
+         return js_empty_string(ctx->rt);
+     }
++    if (len == 1)
++        return js_new_string_char(ctx, string_get(p, start));
+     if (len > (JS_STRING_SLICE_LEN_MAX >> p->is_wide_char)) {
+         if (p->kind == JS_STRING_KIND_SLICE) {
+             slice = (void *)&p[1];

@@ -43,6 +43,7 @@ const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) 
   // a function's text is its own part of the script's
   class Told { /*é*/ one(a) { return () => a; } }
   ok('function text', [String(new Told().one), String(new Told().one(1)), String(new Function('a', 'return a')).includes('return a'), String(Told).startsWith('class Told { /*é*/')], ['one(a) { return () => a; }', '() => a', true, true]);
+  ok('one character', ['xyx'[0] === 'xyx'[2], 'é'[0], [...'aé'].join('-'), 'x'[0] + 'y', { x: 1 }['xy'[0]]], [true, 'é', 'a-é', 'xy', 1]);
   // selectors lexbor cannot match
   document.getElementById('i').focus();
   const a = document.getElementById('a');
