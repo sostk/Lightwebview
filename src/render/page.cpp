@@ -140,6 +140,7 @@ struct Page::Impl {
 
     Browser &browser;
     Browser::Impl &b;
+    Page *page = nullptr;
     Fonts &fonts;
     ImageDecoder &decoder;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -264,6 +265,13 @@ struct Page::Impl {
     size_t page_ops = 0;  // of the last display list: those before the open list's
     int list_fonts[2] = {0, 0};  // regular, bold
     FontInfo list_font_info[2];
+    // Before a script reads a box: the layout brought up to date with what it changed. A page that changes and
+    // measures in turns would spend all its time here: past a share of the time it gets the last layout.
+    void lay_out_for_script(Frame *f);
+    double script_layout_ms = 400;  // that may still be spent
+    std::chrono::steady_clock::time_point script_layout_at{};
+    bool made_for_script = false;   // a display list update() has not told of yet
+    bool in_script = false;
     bool viewport_box(Frame *f, lxb_dom_node_t *node, Box *out);
     void draw_list(DisplayList &dl);
     void close_list();
@@ -2269,6 +2277,10 @@ bool Page::Impl::viewport_box(Frame *f, lxb_dom_node_t *node, Box *out) {
 void Page::Impl::draw_list(DisplayList &dl) {
     list_dirty = false;
     if (!open_list) return;
+    if (in_script) {  // closing it would call the page's script: at the next update
+        list_dirty = true;
+        return;
+    }
     List &l = *open_list;
     Box sel;
     if (!live(l.frame) || l.frame->generation != l.gen || !viewport_box(l.frame, l.node, &sel)) {  // gone from the page
@@ -2401,7 +2413,9 @@ void Page::list_move(int rows) {
 
 Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::make_unique<Impl>(browser, fonts, images)) {
     Impl *p = impl_.get();
+    p->page = this;
     p->b.layout_box = [p](Frame *f, lxb_dom_node_t *n) {
+        p->lay_out_for_script(f);
         Browser::Impl::LayoutBox out;
         double r[4];
         auto it = p->views.find(f);
@@ -2441,8 +2455,28 @@ Page::~Page() {
     impl_->b.scroll_position = nullptr;
 }
 
+void Page::Impl::lay_out_for_script(Frame *f) {
+    if (in_script || f == nullptr || f->doc == nullptr || b.main == nullptr || b.main->doc == nullptr) return;
+    auto v = views.find(f);
+    const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && !relayout && v != views.end();
+    if (current) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    script_layout_ms = std::min(400.0, script_layout_ms + std::chrono::duration<double, std::milli>(t0 - script_layout_at).count() / 4);
+    script_layout_at = t0;
+    if (script_layout_ms <= 0) return;
+    in_script = true;
+    if (page->update()) made_for_script = true;
+    in_script = false;
+    script_layout_ms -= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 bool Page::update() {
     Impl &p = *impl_;
+    if (p.made_for_script && !p.in_script) {
+        p.made_for_script = false;
+        update();
+        return true;
+    }
     if (p.seen_epoch != p.b.epoch) {
         p.seen_epoch = p.b.epoch;
         p.views.clear();

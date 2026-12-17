@@ -15,7 +15,14 @@ addEventListener('load', () => setTimeout(() => {
     else console.log('boxes: ' + [e.id, n(r.left), 'h', n(r.height), 'pad', n(r.width) > 16].join(' '));
   }
 }, 400));
+// changed and measured at once
 setTimeout(() => {
+  const d = document.createElement('div'); d.style.cssText = 'width: 120px; height: 33px; padding-top: 7px'; document.body.prepend(d);
+  const first = d.offsetHeight; d.style.height = '100px';
+  const rel = document.createElement('div'); rel.style.cssText = 'position: relative; border: 3px solid; padding: 9px; height: 50px; width: 300px; overflow: hidden';
+  rel.innerHTML = '<div id="deep" style="height: 222px; margin: 4px 0 0 6px">d</div>'; document.body.prepend(rel);
+  const deep = rel.firstChild;
+  console.log('boxes: now ' + [first, d.offsetHeight, d.offsetTop, deep.offsetParent === rel, deep.offsetLeft, deep.offsetTop, rel.scrollHeight, rel.clientHeight, d.offsetParent === document.body].join(' '));
   const n = document.getElementById('none');
   console.log('boxes: none ' + [n.offsetWidth, n.offsetParent, n.getClientRects().length, document.documentElement.clientWidth, document.documentElement.clientHeight, document.documentElement.scrollTop].join(' '));
 }, 800);
