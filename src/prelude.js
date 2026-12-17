@@ -725,6 +725,31 @@
     }
     native.setValue(sel, '');  // the closed control shows the choice: drawn again
   }
+  // The open list is the renderer's; it answers through the hook choose().
+  let openedSelect = null;
+  function openSelect(sel) {
+    if (sel.hasAttribute('disabled')) return;
+    const all = optionsOf(sel), on = chosen(sel), rows = [];
+    const add = (o, grouped) => rows.push([o.label, all.indexOf(o), optionDisabled(o), on.includes(o), grouped]);
+    for (const c of sel.children) {
+      if (c.localName === 'option') add(c, false);
+      else if (c.localName === 'optgroup') {
+        rows.push([c.label, -1, true, false, false]);
+        for (const o of c.children) if (o.localName === 'option') add(o, true);
+      }
+    }
+    if (on.length || all.length) openedSelect = native.openSelect(sel, sel.multiple, rows) ? sel : null;
+  }
+  function chooseFromList(index) {
+    const sel = openedSelect;
+    if (index < 0 || !sel) { openedSelect = null; return; }
+    const o = optionsOf(sel)[index];
+    if (!sel.multiple) openedSelect = null;
+    if (!o || (!sel.multiple && chosen(sel)[0] === o)) return;
+    choose(sel, sel.multiple ? optionsOf(sel).filter((x) => (x === o ? !marked(x) : marked(x))) : [o]);
+    dispatch(sel, new Event('input', { bubbles: true, composed: true }));
+    dispatch(sel, new Event('change', { bubbles: true }));
+  }
   const ofSelect = (o) => o.closest('select');
   // select.options: the options now in it, which can be set by index and cut short by length.
   const optionList = (sel) => new Proxy([], {
@@ -779,6 +804,7 @@
       const o = optionsOf(this)[i];
       if (o) o.remove();
     });
+    value(p, 'showPicker', function () { openSelect(this); });
     value(p, 'item', function (i) { return optionsOf(this)[i] || null; });
     value(p, 'namedItem', function (n) { return this.options.namedItem(n); });
     value(p, Symbol.iterator, function () { return optionsOf(this)[Symbol.iterator](); });
@@ -4780,7 +4806,8 @@
     click(el, x, y) {
       const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, view: G };
       dispatch(el, new MouseEvent('pointerdown', init));
-      if (dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }))) {
+      const down = dispatch(el, new MouseEvent('mousedown', { ...init, buttons: 1 }));
+      if (down) {
         let f = el;  // focus moves to what was clicked, as in browsers
         while (f && !focusable(f)) f = f.parentElement;
         focusTo(f || null);
@@ -4788,7 +4815,10 @@
       dispatch(el, new MouseEvent('pointerup', init));
       dispatch(el, new MouseEvent('mouseup', init));
       if (dispatch(el, new MouseEvent('click', init))) activate(el);
+      const sel = down && el.closest ? el.closest('select') : null;  // its list opens on the press, as browsers do
+      if (sel && sel.isConnected) openSelect(sel);
     },
+    choose: (index) => chooseFromList(index),
     fire(target, type) {
       dispatch(target, new Event(type, { bubbles: false, cancelable: false }));
     },

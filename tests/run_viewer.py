@@ -106,6 +106,13 @@ CASES = [
     ("fixed.html", "wait@1200,move@150:45,click@150:45,wait@300,move@600:450,click@600:450,wait@300,Down,wait@300,Return,wait@400",
      [r"fixed: height 3000 header 0 60 bar 660 at 0", r"fixed: header 0 60 bar 660 flow -500 at 500", r"fixed: focus home at 500",
       r"fixed: click home", r"fixed: frame bar 0 click", r"fixed: click home"]),
+    # <select>: OK opens the list, the arrows move in it past what is disabled, OK chooses (input, change),
+    # Back closes it without a choice; a list of several stays open; a click on a row; one in an iframe.
+    ("select.html", "wait@900,Down,wait@100,Return,wait@200,Down,wait@100,Return,wait@200,Return,wait@200,Up,Escape,wait@200,"
+     "Down,wait@100,Return,wait@200,Return,Down,Return,Escape,wait@200,move@1050:120,click@1050:120,wait@300,click@1050:250,wait@300,"
+     "click@1050:520,wait@300,wait@10",
+     [r"select: focus one", r"select: input one 2 bee", r"select: change one 2 bee", r"select: focus many", r"select: change many 0\n",
+      r"select: change many 0,1", r"select: frame change 1 blue", r"select: closed one 2"]),
     # Cookies and storage kept between runs in one data directory (@tmp): set, then found and cleared
     # by the app, then gone; session ones are not kept; the quota holds.
     ("embed:storage.html?step=1|data=@tmp", "wait@1500,wait@10",

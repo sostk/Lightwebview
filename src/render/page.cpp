@@ -179,6 +179,29 @@ struct Page::Impl {
         static const char kPath[] = "M9.2 16.6 4.9 12.3 3.5 13.7l5.7 5.7L21 7.6l-1.4-1.4z";
         return control_icon(kPath, c);
     }
+
+    // The open list of a <select>
+    struct List {
+        Frame *frame;
+        uint64_t gen;
+        lxb_dom_node_t *node;  // to look its box up by, not to follow: the page may have freed it
+        bool multiple;
+        std::vector<Browser::Impl::ListRow> rows;
+        int at = -1;   // the highlighted row
+        int top = 0;   // the first row shown
+        int shown = 0;
+        Box box{};     // in the viewport, as last drawn
+    };
+    std::optional<List> open_list;
+    std::atomic<bool> list_is_open{false};
+    bool list_dirty = false;
+    size_t page_ops = 0;  // of the last display list: those before the open list's
+    int list_fonts[2] = {0, 0};  // regular, bold
+    FontInfo list_font_info[2];
+    bool viewport_box(Frame *f, lxb_dom_node_t *node, Box *out);
+    void draw_list(DisplayList &dl);
+    void close_list();
+    void choose_row(int row);
 };
 
 class View : public litehtml::document_container {
@@ -477,15 +500,6 @@ class View : public litehtml::document_container {
         op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
         if (op.image) push(op, clip);
     }
-    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
-                              const litehtml::clipping *clip) override {
-        Op op;
-        op.kind = Op::Kind::Image;
-        op.image = page_.tick(color_of(color, 1));
-        op.box = box_of(pos);
-        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
-        if (op.image) push(op, clip);
-    }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker &m, const litehtml::clipping *clip) override {
         if (m.image_id) {
             draw_image_id(*m.image_id, box_of(m.pos), clip);
@@ -779,6 +793,15 @@ class View : public litehtml::document_container {
     void push_opacity(litehtml::uint_ptr, float o) override { opacity_.push_back(opacity() * o); }
     void pop_opacity(litehtml::uint_ptr) override {
         if (opacity_.size() > 1) opacity_.pop_back();
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
+                              const litehtml::clipping *clip) override {
+        Op op;
+        op.kind = Op::Kind::Image;
+        op.image = page_.tick(color_of(color, 1));
+        op.box = box_of(pos);
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        if (op.image) push(op, clip);
     }
     void set_caption(const char *caption) override { title_ = caption != nullptr ? caption : ""; }
     void set_base_url(const char *) override {}
@@ -2065,6 +2088,166 @@ void Page::edit_key(const std::string &key) {
     impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()), f);
 }
 
+// --- a <select>'s open list --------------------------------------------------------------------------
+// Drawn here rather than as elements, which the page's scripts would see. Its rows are sized for a TV.
+
+static constexpr float kListRow = 42, kListPad = 6, kListText = 20;
+
+// A node's box in the main document's viewport, through the frames it is in.
+bool Page::Impl::viewport_box(Frame *f, lxb_dom_node_t *node, Box *out) {
+    double r[4];
+    auto it = views.find(f);
+    if (it == views.end() || !it->second->rect_of(node, r)) return false;
+    bool scrolls = f == b.main && !it->second->fixed(node);
+    for (int depth = 0; f != b.main && depth < 8; ++depth) {
+        Frame *up = f->parent;
+        auto uv = up != nullptr ? views.find(up) : views.end();
+        double box[4];
+        if (uv == views.end() || !uv->second->frame_box(f->element, box)) return false;
+        r[0] += box[0];
+        r[1] += box[1];
+        if (up == b.main) scrolls = !uv->second->fixed(f->element);
+        f = up;
+    }
+    *out = Box{static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]), static_cast<float>(r[3])};
+    if (scrolls) {
+        out->x -= sx.load();
+        out->y -= sy.load();
+    }
+    return true;
+}
+
+void Page::Impl::draw_list(DisplayList &dl) {
+    list_dirty = false;
+    if (!open_list) return;
+    List &l = *open_list;
+    Box sel;
+    if (!live(l.frame) || l.frame->generation != l.gen || !viewport_box(l.frame, l.node, &sel)) {  // gone from the page
+        close_list();
+        list_dirty = false;
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (list_fonts[i] == 0) list_fonts[i] = fonts.open("sans-serif", kListText, i == 0 ? 400 : 700, false, &list_font_info[i]);
+    }
+    const float vw = static_cast<float>(b.opt.viewport_width), vh = static_cast<float>(b.opt.viewport_height);
+    const int count = static_cast<int>(l.rows.size());
+    // Below the control, or above it where there is more room; as wide as its longest row.
+    const float below = vh - (sel.y + sel.h) - 10, above = sel.y - 10;
+    const auto fits = [&](float room) { return std::max(0, static_cast<int>((room - 2 * kListPad) / kListRow)); };
+    const int most = std::min(count, 9);
+    const bool up = fits(below) < most && above > below;
+    l.shown = std::clamp(fits(up ? above : below), std::min(count, 3), std::max(1, most));
+    if (l.at >= 0) {
+        // the highlight in view, and a group's label with its first option
+        const int from = l.at > 0 && l.rows[l.at - 1].index < 0 ? l.at - 1 : l.at;
+        l.top = std::clamp(l.top, l.at - l.shown + 1, from);
+    }
+    l.top = std::clamp(l.top, 0, std::max(0, count - l.shown));
+    float w = sel.w;
+    for (const auto &r : l.rows) w = std::max(w, fonts.width(list_fonts[r.index < 0 ? 1 : 0], r.label) + 72 + (r.grouped ? 16 : 0));
+    w = std::min(w, vw - 20);
+    const float h = l.shown * kListRow + 2 * kListPad;
+    l.box = Box{std::clamp(sel.x, 10.0f, vw - w - 10), std::clamp(up ? sel.y - h - 4 : sel.y + sel.h + 4, 4.0f, std::max(4.0f, vh - h - 4)), w, h};
+
+    auto push = [&](Op op) {
+        op.fixed = true;
+        op.clipped = op.kind == Op::Kind::Text;
+        op.clip = Box{l.box.x + 2, l.box.y + 2, l.box.w - 20, l.box.h - 4};
+        dl.ops.push_back(std::move(op));
+    };
+    auto fill = [&](const Box &at, Color c, float radius) {
+        Op op;
+        op.box = at;
+        op.color = c;
+        op.radius = radius;
+        push(std::move(op));
+    };
+    fill(Box{l.box.x - 4, l.box.y - 1, l.box.w + 8, l.box.h + 8}, Color{0, 0, 0, 50}, 14);  // a shadow
+    fill(l.box, Color{255, 255, 255, 255}, 10);
+    Op edge;
+    edge.kind = Op::Kind::Border;
+    edge.box = l.box;
+    edge.color = Color{150, 155, 165, 255};
+    edge.radius = 10;
+    edge.width = 1;
+    push(std::move(edge));
+    for (int i = l.top; i < std::min(count, l.top + l.shown); ++i) {
+        const auto &r = l.rows[i];
+        const Box row{l.box.x + kListPad, l.box.y + kListPad + (i - l.top) * kListRow, l.box.w - 2 * kListPad, kListRow};
+        const bool at = i == l.at, label = r.index < 0;
+        if (at) fill(row, Color{26, 95, 208, 255}, 6);
+        if (r.selected) {
+            Op tick;
+            tick.kind = Op::Kind::Image;
+            tick.image = this->tick(at ? Color{255, 255, 255, 255} : Color{26, 95, 208, 255});
+            tick.box = Box{row.x + 8, row.y + (kListRow - 20) / 2, 20, 20};
+            tick.color = Color{255, 255, 255, 255};
+            push(std::move(tick));
+        }
+        const FontInfo &fi = list_font_info[label];
+        Op text;
+        text.kind = Op::Kind::Text;
+        text.font = list_fonts[label];
+        text.text = r.label;
+        text.color = at ? Color{255, 255, 255, 255} : label ? Color{90, 95, 105, 255} : r.disabled ? Color{160, 163, 170, 255} : Color{25, 27, 32, 255};
+        const float x = row.x + (label ? 12 : r.grouped ? 52 : 36);
+        text.box = Box{x, row.y + (kListRow - fi.height) / 2 + fi.ascent, fonts.width(text.font, r.label), fi.height};
+        push(std::move(text));
+    }
+    if (count > l.shown) {  // how far down the list this is
+        const float track = l.box.h - 20, thumb = std::max(24.0f, track * l.shown / count);
+        fill(Box{l.box.x + l.box.w - 9, l.box.y + 10 + (track - thumb) * l.top / (count - l.shown), 4, thumb}, Color{150, 155, 165, 255}, 2);
+    }
+}
+
+void Page::Impl::close_list() {
+    if (!open_list) return;
+    Frame *f = open_list->frame;
+    const bool there = live(f) && f->generation == open_list->gen;
+    open_list.reset();
+    list_is_open = false;
+    list_dirty = true;
+    if (there) call("choose", JS_NewInt32(f->ctx, -1), f);
+}
+
+void Page::Impl::choose_row(int row) {
+    if (!open_list || row < 0 || row >= static_cast<int>(open_list->rows.size())) return;
+    List &l = *open_list;
+    auto &r = l.rows[row];
+    if (r.index < 0 || r.disabled) return;
+    Frame *f = l.frame;
+    const uint64_t gen = l.gen;
+    const int index = r.index;
+    list_dirty = true;
+    if (l.multiple) {
+        l.at = row;
+        r.selected = !r.selected;
+    } else {
+        open_list.reset();
+        list_is_open = false;
+    }
+    if (live(f) && f->generation == gen) call("choose", JS_NewInt32(f->ctx, index), f);
+}
+
+bool Page::list_open() const { return impl_->list_is_open; }
+void Page::list_close() { impl_->close_list(); }
+void Page::list_choose() {
+    if (impl_->open_list) impl_->choose_row(impl_->open_list->at);
+}
+
+void Page::list_move(int rows) {
+    if (!impl_->open_list) return;
+    Impl::List &l = *impl_->open_list;
+    const int dir = rows < 0 ? -1 : 1;
+    for (int i = l.at + dir, left = std::abs(rows); left > 0 && i >= 0 && i < static_cast<int>(l.rows.size()); i += dir) {
+        if (l.rows[i].index < 0 || l.rows[i].disabled) continue;
+        l.at = i;
+        --left;
+    }
+    impl_->list_dirty = true;
+}
+
 // --- Page --------------------------------------------------------------------------------------------
 
 Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::make_unique<Impl>(browser, fonts, images)) {
@@ -2084,9 +2267,19 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
     p->b.scroll_position = [p](Frame *f) {
         return f == p->b.main ? std::pair<double, double>{p->sx.load(), p->sy.load()} : std::pair<double, double>{0, 0};
     };
+    p->b.open_select = [p](Frame *f, lxb_dom_node_t *n, bool multiple, std::vector<Browser::Impl::ListRow> rows) {
+        Impl::List l{f, f->generation, n, multiple, std::move(rows)};
+        for (size_t i = 0; i < l.rows.size(); ++i) {
+            if (l.rows[i].index >= 0 && !l.rows[i].disabled && (l.at < 0 || (l.rows[i].selected && !l.rows[l.at].selected))) l.at = static_cast<int>(i);
+        }
+        p->open_list = std::move(l);
+        p->list_is_open = true;
+        p->list_dirty = true;
+    };
 }
 
 Page::~Page() {
+    impl_->b.open_select = nullptr;
     impl_->b.layout_rect = nullptr;
     impl_->b.scroll_to = nullptr;
     impl_->b.scroll_position = nullptr;
@@ -2113,11 +2306,20 @@ bool Page::update() {
         }
         p.focus_made = {};
         p.focus_seen = p.focus_asked = nullptr;
+        p.open_list.reset();
+        p.list_is_open = false;
         p.sx = 0;
         p.sy = 0;
         p.seen_dom = ~0ull;
     }
-    if (p.seen_dom == p.b.dom_version && !p.relayout) return false;
+    if (p.seen_dom == p.b.dom_version && !p.relayout) {
+        if (!p.list_dirty) return false;
+        DisplayList dl = *display_list();  // the page as it was, with the list as it is now
+        dl.ops.resize(std::min(dl.ops.size(), p.page_ops));
+        p.draw_list(dl);
+        p.publish(std::move(dl));
+        return true;
+    }
     p.seen_dom = p.b.dom_version;
     // Views of frames that are gone.
     for (auto it = p.views.begin(); it != p.views.end();) {
@@ -2148,6 +2350,8 @@ bool Page::update() {
     p.doc_width = dl.width;
     p.doc_height = dl.height;
     scroll_to(scroll_x(), scroll_y());  // clamp to the new size
+    p.page_ops = dl.ops.size();
+    p.draw_list(dl);
     p.publish(std::move(dl));
     ++p.stats.updates;
     return true;
@@ -2205,6 +2409,12 @@ static lxb_dom_node_t *hit_test(Page::Impl &p, float x, float y, Frame **frame, 
 void Page::click(float x, float y) {
     update();  // hit-test the page as it is now
     Impl &p = *impl_;
+    if (p.open_list) {  // it takes the click: on a row chooses it, beside the list closes it
+        const Box &l = p.open_list->box;
+        if (x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h) p.close_list();
+        else p.choose_row(p.open_list->top + static_cast<int>((y - l.y - kListPad) / kListRow));
+        return;
+    }
     Frame *f = nullptr;
     float fx = 0, fy = 0;
     lxb_dom_node_t *node = hit_test(p, x, y, &f, &fx, &fy);

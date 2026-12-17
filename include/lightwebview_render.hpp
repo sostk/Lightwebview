@@ -161,6 +161,13 @@ class Page {
     void type_text(const std::string &utf8);
     void edit_key(const std::string &key);
 
+    // The open list of a <select>, drawn over the page (the list's ops are `fixed`). It opens on a click or
+    // activate(); while it is open, clicks go to it. list_open(): any thread; the rest: engine thread.
+    bool list_open() const;
+    void list_move(int rows);  // the highlight, past what is disabled
+    void list_choose();        // the highlighted option; the list closes unless several may be chosen
+    void list_close();
+
     struct Impl;
 
  private:

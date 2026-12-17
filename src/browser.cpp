@@ -236,7 +236,7 @@ enum Native {
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
-    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_STORAGE,
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
     N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
 };
@@ -684,6 +684,43 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             b->node_changed(f, n);
             return JS_UNDEFINED;
         }
+        case N_OPEN_SELECT: {
+            // openSelect(select, multiple, rows): rows are [label, index, disabled, selected, grouped].
+            // False: nothing shows lists here (headless).
+            lxb_dom_node_t *n = argc > 2 ? node_of(b, argv[0]) : nullptr;
+            if (n == nullptr || !b->open_select) return JS_FALSE;
+            std::vector<Browser::Impl::ListRow> rows;
+            int64_t count = 0;
+            JS_GetLength(ctx, argv[2], &count);
+            for (int64_t i = 0; i < count; ++i) {
+                JSValue r = JS_GetPropertyInt64(ctx, argv[2], i);
+                auto flag = [&](uint32_t k) {
+                    JSValue v = JS_GetPropertyUint32(ctx, r, k);
+                    const bool on = JS_ToBool(ctx, v) > 0;
+                    JS_FreeValue(ctx, v);
+                    return on;
+                };
+                Browser::Impl::ListRow row;
+                JSValue v = JS_GetPropertyUint32(ctx, r, 0);
+                if (const char *s = JS_ToCString(ctx, v)) {
+                    row.label = s;
+                    JS_FreeCString(ctx, s);
+                }
+                JS_FreeValue(ctx, v);
+                v = JS_GetPropertyUint32(ctx, r, 1);
+                int32_t index = -1;
+                JS_ToInt32(ctx, &index, v);
+                JS_FreeValue(ctx, v);
+                row.index = index;
+                row.disabled = flag(2);
+                row.selected = flag(3);
+                row.grouped = flag(4);
+                JS_FreeValue(ctx, r);
+                rows.push_back(std::move(row));
+            }
+            b->open_select(f, n, JS_ToBool(ctx, argv[1]) > 0, std::move(rows));
+            return JS_TRUE;
+        }
         case N_SET_FOCUS: {
             // The focused element (null: none); both are drawn again (caret, focus ring).
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
@@ -949,6 +986,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("hostMessage", 1, native, N_HOST_MESSAGE),
     JS_CFUNC_MAGIC_DEF("setValue", 2, native, N_SET_VALUE),
     JS_CFUNC_MAGIC_DEF("setFocus", 1, native, N_SET_FOCUS),
+    JS_CFUNC_MAGIC_DEF("openSelect", 3, native, N_OPEN_SELECT),
     JS_CFUNC_MAGIC_DEF("storage", 4, native, N_STORAGE),
     JS_CFUNC_MAGIC_DEF("frameWindow", 1, native, N_FRAME_WINDOW),
     JS_CFUNC_MAGIC_DEF("parentWindow", 0, native, N_PARENT),

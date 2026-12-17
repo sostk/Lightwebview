@@ -230,6 +230,14 @@ struct Browser::Impl {
     // Set by the layout (lwv::render::Page) when the page is drawn; without one, scripts see fixed boxes.
     std::function<bool(Frame *, lxb_dom_node_t *, double out[4])> layout_rect;  // viewport x, y, w, h
     std::function<void(Frame *, double, double)> scroll_to;
+    // A <select>'s list opens (a click or the remote's OK on it): its options and group labels in order.
+    // The prelude's hook choose(index) answers: the option chosen, or -1 when the list closes.
+    struct ListRow {
+        std::string label;
+        int index = -1;  // of the option; -1: the label of a group
+        bool disabled = false, selected = false, grouped = false;
+    };
+    std::function<void(Frame *, lxb_dom_node_t *, bool multiple, std::vector<ListRow>)> open_select;
     std::function<std::pair<double, double>(Frame *)> scroll_position;
     void reset();  // drops every frame, task and timer (before a new page)
 

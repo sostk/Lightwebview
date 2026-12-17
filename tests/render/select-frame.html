@@ -1,0 +1,5 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>body { margin: 20px; } select { font-size: 18px; width: 300px; height: 36px; }</style></head>
+<body><select id="c"><option>red</option><option>blue</option><option>green</option></select>
+<script>const c = document.getElementById('c'); c.onchange = () => parent.postMessage('frame change ' + c.selectedIndex + ' ' + c.value, '*');</script>
+</body></html>

@@ -673,7 +673,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
         if (op.clipped) r.pop_clip();
     }
     // The remote's focus ring, while this view has the kit's focus and the remote (not a pointer) is used.
-    if (ui.focused() == this && !ui.pointer_active()) {
+    if (ui.focused() == this && !ui.pointer_active() && !page->list_open()) {
         auto fl = page->focus_list();
         impl_->sync_focus(*fl);
         if (const auto *f = impl_->focused_in(*fl)) {
@@ -725,6 +725,28 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
             wnk::input::ActionEvent press = e;
             press.phase = P::Press;
             return on_action(ui, press);
+        }
+    }
+    if (page->list_open() && (e.action != A::Confirm || !ui.pointer_active())) {  // a <select>'s list has the remote
+        int rows = 0;
+        switch (e.action) {
+            case A::Up: rows = -1; break;
+            case A::Down: rows = 1; break;
+            case A::ChannelUp: rows = -8; break;
+            case A::ChannelDown: rows = 8; break;
+            case A::Confirm:
+                if (e.phase == P::Press) impl_->engine->post([page] { page->list_choose(); });
+                return true;
+            case A::Back:
+                if (e.phase == P::Press) impl_->engine->post([page] { page->list_close(); });
+                return true;
+            case A::Left:
+            case A::Right: return true;
+            default: break;
+        }
+        if (rows != 0) {
+            if (e.phase != P::Release) impl_->engine->post([page, rows] { page->list_move(rows); });
+            return true;
         }
     }
     const float step = static_cast<float>(impl_->engine->options().viewport_height);
@@ -914,6 +936,11 @@ void WebView::on_focus_changed(wnk::ui::Ui &ui, bool focused) {
 
 bool WebView::on_wheel(wnk::ui::Ui &, float notches) {
     if (impl_->stopped) return false;
+    if (render::Page *page = impl_->engine->page(); page != nullptr && page->list_open()) {
+        const int rows = notches > 0 ? -1 : 1;
+        impl_->engine->post([page, rows] { page->list_move(rows); });
+        return true;
+    }
     scroll_by(0, -notches * 120);
     return true;
 }
