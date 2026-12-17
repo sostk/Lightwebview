@@ -1,0 +1,33 @@
+A <select> with appearance: none has no arrow; -webkit-appearance is that property's old name.
+
+diff --git a/src/el_select.cpp b/src/el_select.cpp
+index dfc427f..ed50bfe 100644
+--- a/src/el_select.cpp
++++ b/src/el_select.cpp
+@@ -672,6 +672,11 @@ namespace litehtml
+             container->draw_text(hdc, text.c_str(), font, css().get_color(), text_pos, &select_clipping);
+         }
+ 
++        if(css().get_appearance() == appearance_none)
++        {
++            return; // the page draws its own arrow, if any
++        }
++
+         // The marker is drawn by the container, so it does not depend on the control font having
+         // the arrow glyph.
+         const auto marker_w = std::max(6_px, arrow_w / 2_px);
+diff --git a/src/style.cpp b/src/style.cpp
+index d1f9616..ae3b9e3 100644
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -333,8 +333,8 @@ namespace litehtml
+             // Note: decl.value may be empty.
+             std::string name = decl.name.substr(0, 2) == "--" ? decl.name : lowcase(decl.name);
+             // -webkit-mask and -webkit-mask-*: the mask properties under their old names, which browsers
+-            // still take and many pages use alone (icons drawn with -webkit-mask-image).
+-            if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask")
++            // still take and many pages use alone (icons drawn with -webkit-mask-image). Also -webkit-appearance.
++            if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask" || name == "-webkit-appearance")
+             {
+                 name.erase(0, 8);
+             }
