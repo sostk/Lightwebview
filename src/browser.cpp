@@ -111,10 +111,20 @@ std::string url_origin(const std::string &u) {
     return o;
 }
 
-// A frame's origin: about:blank and srcdoc documents have their parent's.
+// A frame's origin: about:blank and srcdoc documents have their parent's, a blob: document its maker's.
+// "null" for one equal to no other.
+const Frame *origin_frame(const Frame *f) {
+    while (f != nullptr && !f->own_origin && f->url.rfind("about:", 0) == 0 && f->parent != nullptr) f = f->parent;
+    return f;
+}
 std::string frame_origin(const Frame *f) {
-    while (f != nullptr && f->url.rfind("about:", 0) == 0 && f->parent != nullptr) f = f->parent;
-    return f != nullptr ? url_origin(f->url) : "null";
+    f = origin_frame(f);
+    if (f == nullptr || f->own_origin) return "null";
+    return url_origin(f->url.rfind("blob:", 0) == 0 ? f->url.substr(5) : f->url);
+}
+bool same_origin(const Frame *a, const Frame *b) {
+    a = origin_frame(a), b = origin_frame(b);
+    return a == b || (a != nullptr && b != nullptr && !a->own_origin && !b->own_origin && frame_origin(a) == frame_origin(b));
 }
 
 bool make_dir(const std::string &path) {
@@ -232,8 +242,8 @@ namespace {
 
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
-    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_PARENT, N_TOP, N_POST,
-    N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_URL, N_ACTIVE_WINDOW,
+    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_PARENT, N_TOP, N_POST,
+    N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
@@ -320,10 +330,64 @@ JSValue response_object(JSContext *ctx, const HttpResponse &r) {
     return o;
 }
 
+// What a page reaches through its window without having defined it: window[0] (its iframes, in order),
+// the iframe of a name, the element of an id. Last in the window's prototype chain, so anything else wins.
+int window_property(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst obj, JSAtom prop) {
+    JSClassID id = 0;
+    Frame *f = static_cast<Frame *>(JS_GetAnyOpaque(obj, &id));
+    if (f == nullptr || f->doc == nullptr || f->ctx == nullptr || JS_IsUndefined(f->hooks)) return 0;
+    JSValue key = JS_AtomToValue(ctx, prop);
+    const bool number = JS_IsNumber(key);
+    if (!number && !JS_IsString(key)) {
+        JS_FreeValue(ctx, key);
+        return 0;
+    }
+    const std::string name = js_string(ctx, key);
+    JS_FreeValue(ctx, key);
+    if (name.empty()) return 0;
+    const bool index = name.find_first_not_of("0123456789") == std::string::npos && name.size() < 6;
+    size_t left = index ? static_cast<size_t>(std::atoi(name.c_str())) : 0;
+    lxb_dom_node_t *frame = nullptr, *element = nullptr;
+    const size_t len = name.size();
+    auto is = [&](lxb_dom_node_t *n, const char *attribute) {
+        size_t vl = 0;
+        const lxb_char_t *v = lxb_dom_element_get_attribute(lxb_dom_interface_element(n), reinterpret_cast<const lxb_char_t *>(attribute), std::strlen(attribute), &vl);
+        return v != nullptr && vl == len && std::memcmp(v, name.data(), len) == 0;
+    };
+    lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);
+    for (lxb_dom_node_t *n = root; n != nullptr && frame == nullptr;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            const bool iframe = n->local_name == LXB_TAG_IFRAME || n->local_name == LXB_TAG_FRAME;
+            if (index) {
+                if (iframe && left-- == 0) frame = n;
+            } else if (iframe && is(n, "name")) {
+                frame = n;
+            } else if (element == nullptr) {
+                const bool named = n->local_name == LXB_TAG_FORM || n->local_name == LXB_TAG_IMG || n->local_name == LXB_TAG_EMBED || n->local_name == LXB_TAG_OBJECT;
+                if (is(n, "id") || (named && is(n, "name"))) element = n;
+            }
+        }
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+        } else {
+            while (n != nullptr && n != root && n->next == nullptr) n = n->parent;
+            n = n == nullptr || n == root ? nullptr : n->next;
+        }
+    }
+    if (frame == nullptr && element == nullptr) return 0;
+    if (desc != nullptr) {
+        desc->flags = JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE;
+        desc->getter = desc->setter = JS_UNDEFINED;
+        desc->value = frame != nullptr ? f->browser->window_of(f, f->browser->child_frame(f, frame)) : f->browser->wrap(f, element);
+    }
+    return 1;
+}
+
 JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int magic) {
     Frame *f = frame_of_ctx(ctx);
     Browser::Impl *b = f->browser;
     auto arg = [&](int i) { return i < argc ? js_string(ctx, argv[i]) : std::string(); };
+    if (f->ctx == nullptr) return JS_UNDEFINED;  // kept by another document, after its own is gone
     switch (magic) {
         case N_REQUEST:
         case N_REQUEST_SYNC: {
@@ -784,25 +848,47 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             return JS_UNDEFINED;
         case N_FRAME_WINDOW: {
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
-            if (n == nullptr) return JS_NULL;
-            auto it = f->children.find(n);
-            if (it == f->children.end()) {
-                // about:blank until something loads in it, as in browsers.
-                if (!is_connected(n) || static_cast<int>(b->frames.size()) >= b->opt.max_frames + 1) return JS_NULL;
-                Frame *child = b->new_frame(f, n);
-                const std::string blank;
-                b->load_frame(child, "about:blank", &blank, {});
-                it = f->children.find(n);
-                if (it == f->children.end()) return JS_NULL;
-            }
-            if (it->second->ctx == nullptr) return JS_NULL;
-            return JS_GetGlobalObject(it->second->ctx);
+            Frame *of = frame_of_node(n);
+            return of != nullptr ? b->window_of(f, b->child_frame(of, n)) : JS_NULL;
         }
-        case N_PARENT: return JS_GetGlobalObject(f->parent != nullptr && f->parent->ctx != nullptr ? f->parent->ctx : ctx);
+        case N_WINDOW_AT:             // (frame id): the window it has now, or null
+        case N_WINDOW_SAME_ORIGIN: {  // (frame id): whether this frame may use it
+            int32_t id = -1;
+            if (argc < 1 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id < 0 || id >= static_cast<int32_t>(b->frames.size())) return JS_NULL;
+            Frame *t = b->frames[static_cast<size_t>(id)].get();
+            if (magic == N_WINDOW_SAME_ORIGIN) return JS_NewBool(ctx, same_origin(f, t));
+            return t->ctx != nullptr ? JS_GetGlobalObject(t->ctx) : JS_NULL;
+        }
+        case N_WINDOW_VIEW: {  // (value): a window as this frame sees it; anything else as it is
+            if (argc < 1) return JS_UNDEFINED;
+            Frame *t = b->seen_window(argv[0]);
+            return t != nullptr ? b->window_of(f, t) : JS_DupValue(ctx, argv[0]);
+        }
+        case N_REAL_WINDOW: {  // (value): the window itself for a view of one; anything else as it is
+            if (argc < 1) return JS_UNDEFINED;
+            Frame *t = b->seen_window(argv[0]);
+            return t != nullptr && t->ctx != nullptr ? JS_GetGlobalObject(t->ctx) : JS_DupValue(ctx, argv[0]);
+        }
+        case N_WINDOW_PROPERTIES: {  // (prototype): window[0], window.<id or name>
+            JSValue o = JS_NewObjectProtoClass(ctx, argc > 0 ? argv[0] : JS_NULL, b->window_class);
+            if (!JS_IsException(o)) {
+                JS_SetOpaque(o, f);
+                JS_FreeValue(ctx, f->window_properties);
+                f->window_properties = JS_DupValue(ctx, o);
+            }
+            return o;
+        }
+        case N_ORIGIN: {  // () this document's; (true) that of the one whose code runs
+            const std::string o = frame_origin(argc > 0 && b->active != nullptr ? b->active : f);
+            return JS_NewStringLen(ctx, o.data(), o.size());
+        }
+        case N_PARENT:
+            if (f->parent == nullptr && f != b->main) return JS_NULL;  // removed
+            return b->window_of(f, f->parent != nullptr && f->parent->ctx != nullptr ? f->parent : f);
         case N_TOP: {
             Frame *t = f;
             while (t->parent != nullptr && t->parent->ctx != nullptr) t = t->parent;
-            return JS_GetGlobalObject(t->ctx);
+            return t == f && f != b->main ? JS_NULL : b->window_of(f, t);
         }
         case N_POST: {
             if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_UNDEFINED;
@@ -827,6 +913,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             wf->worker = true;
             wf->worker_id = ++f->next_worker;
             f->workers[wf->worker_id] = wf;
+            wf->id = static_cast<int>(b->frames.size());
             b->frames.push_back(std::move(w));
             const std::string url = arg(0), code = arg(1);
             b->post(f, [b, wf, url, code] { b->start_worker(wf, url, code); });
@@ -896,10 +983,6 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (!url.empty()) b->record_media(f, nullptr, url, kind_from(arg(1)));
             return JS_UNDEFINED;
         }
-        case N_ACTIVE_URL: {
-            const std::string u = b->active != nullptr ? b->active->url : f->url;
-            return JS_NewStringLen(ctx, u.data(), u.size());
-        }
         case N_MEDIA_COMMAND: {  // (element, command, a, b)
             if (!b->opt.media || argc < 2) return JS_FALSE;
             lxb_dom_node_t *n = node_of(b, argv[0]);
@@ -955,7 +1038,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             return a;
         }
         case N_ACTIVE_WINDOW:
-            return b->active != nullptr && b->active->ctx != nullptr ? JS_GetGlobalObject(b->active->ctx) : JS_NULL;
+            return b->active != nullptr && b->active->ctx != nullptr ? b->window_of(f, b->active) : JS_NULL;
         default: return JS_UNDEFINED;
     }
 }
@@ -991,6 +1074,12 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("openSelect", 3, native, N_OPEN_SELECT),
     JS_CFUNC_MAGIC_DEF("storage", 4, native, N_STORAGE),
     JS_CFUNC_MAGIC_DEF("frameWindow", 1, native, N_FRAME_WINDOW),
+    JS_CFUNC_MAGIC_DEF("windowAt", 1, native, N_WINDOW_AT),
+    JS_CFUNC_MAGIC_DEF("windowSameOrigin", 1, native, N_WINDOW_SAME_ORIGIN),
+    JS_CFUNC_MAGIC_DEF("windowView", 1, native, N_WINDOW_VIEW),
+    JS_CFUNC_MAGIC_DEF("realWindow", 1, native, N_REAL_WINDOW),
+    JS_CFUNC_MAGIC_DEF("windowProperties", 1, native, N_WINDOW_PROPERTIES),
+    JS_CFUNC_MAGIC_DEF("origin", 1, native, N_ORIGIN),
     JS_CFUNC_MAGIC_DEF("parentWindow", 0, native, N_PARENT),
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
     JS_CFUNC_MAGIC_DEF("post", 1, native, N_POST),
@@ -1003,7 +1092,6 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("importScript", 1, native, N_IMPORT_SCRIPT),
     JS_CFUNC_MAGIC_DEF("currentScript", 0, native, N_CURRENT_SCRIPT),
     JS_CFUNC_MAGIC_DEF("media", 2, native, N_MEDIA),
-    JS_CFUNC_MAGIC_DEF("activeUrl", 0, native, N_ACTIVE_URL),
     JS_CFUNC_MAGIC_DEF("activeWindow", 0, native, N_ACTIVE_WINDOW),
     JS_CFUNC_MAGIC_DEF("mediaCommand", 4, native, N_MEDIA_COMMAND),
     JS_CFUNC_MAGIC_DEF("loadImage", 2, native, N_LOAD_IMAGE),
@@ -1123,6 +1211,13 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     JSClassDef def{};
     def.class_name = "Node";
     JS_NewClass(rt, node_class, &def);
+    JS_NewClassID(rt, &window_class);
+    static JSClassExoticMethods named{};
+    named.get_own_property = window_property;
+    JSClassDef wdef{};
+    wdef.class_name = "WindowProperties";
+    wdef.exotic = &named;
+    JS_NewClass(rt, window_class, &wdef);
     if (opt.resolve_host) Http::set_resolver(opt.resolve_host);
     if (!opt.block_regex.empty()) {
         block = std::make_unique<std::regex>(opt.block_regex, std::regex::ECMAScript | std::regex::icase);
@@ -1215,12 +1310,153 @@ Frame *Browser::Impl::new_frame(Frame *parent, lxb_dom_node_t *element) {
     f->parent = parent;
     f->element = element;
     Frame *raw = f.get();
+    raw->id = static_cast<int>(frames.size());
     frames.push_back(std::move(f));
     if (parent != nullptr) parent->children[element] = raw;
     return raw;
 }
 
+size_t Browser::Impl::live_frames() const {
+    return static_cast<size_t>(std::count_if(frames.begin(), frames.end(), [this](const std::unique_ptr<Frame> &f) {
+        return (f->doc != nullptr || f->pending) && (f.get() == main || f->parent != nullptr);  // else removed, about to go
+    }));
+}
+
+Frame *Browser::Impl::seen_window(JSValueConst v) {
+    if (!JS_IsObject(v)) return nullptr;
+    void *p = JS_VALUE_GET_PTR(v);
+    for (const auto &f : frames) {
+        if (f->ctx == nullptr) continue;
+        JSValue g = JS_GetGlobalObject(f->ctx);
+        const bool itself = JS_VALUE_GET_PTR(g) == p;
+        JS_FreeValue(f->ctx, g);
+        if (itself) return f.get();
+        for (const auto &[target, view] : f->views)
+            if (JS_VALUE_GET_PTR(view) == p) return target;
+    }
+    return nullptr;
+}
+
+JSValue Browser::Impl::window_of(Frame *viewer, Frame *target) {
+    if (target == nullptr || viewer->ctx == nullptr) return JS_NULL;
+    if (viewer == target) return JS_GetGlobalObject(viewer->ctx);
+    if (auto it = viewer->views.find(target); it != viewer->views.end()) return JS_DupValue(viewer->ctx, it->second);
+    if (JS_IsUndefined(viewer->hooks)) return JS_NULL;
+    JSValue fn = JS_GetPropertyStr(viewer->ctx, viewer->hooks, "windowProxy");
+    JSValue id = JS_NewInt32(viewer->ctx, target->id);
+    JSValue view = JS_Call(viewer->ctx, fn, JS_UNDEFINED, 1, &id);
+    JS_FreeValue(viewer->ctx, fn);
+    if (JS_IsException(view)) return view;
+    viewer->views[target] = JS_DupValue(viewer->ctx, view);
+    return view;
+}
+
+// The views themselves stay with the scripts that hold them, and show the last document (closed).
+void Browser::Impl::forget_views(Frame *gone) {
+    for (const auto &f : frames) {
+        const auto it = f->views.find(gone);
+        if (it == f->views.end()) continue;
+        JSValue view = it->second;
+        f->views.erase(it);
+        JSValue a = JS_NewArray(f->ctx);
+        JS_SetPropertyUint32(f->ctx, a, 0, JS_NewInt32(f->ctx, gone->id));
+        JS_SetPropertyUint32(f->ctx, a, 1, gone->ctx != nullptr ? JS_GetGlobalObject(gone->ctx) : JS_NULL);
+        call_hook(f.get(), "windowGone", a);
+        JS_FreeValue(f->ctx, a);
+        JS_FreeValue(f->ctx, view);
+    }
+}
+
+Frame *Browser::Impl::child_frame(Frame *f, lxb_dom_node_t *n) {
+    const std::string tag = tag_name(n);
+    if ((tag != "iframe" && tag != "frame") || f->doc == nullptr || !is_connected(n)) return nullptr;
+    auto it = f->children.find(n);
+    Frame *child = it != f->children.end() ? it->second : nullptr;
+    if (child == nullptr) {
+        if (live_frames() >= static_cast<size_t>(opt.max_frames) + 1) return nullptr;
+        child = new_frame(f, n);
+    }
+    // about:blank until something loads in it, as in browsers.
+    if (child->ctx == nullptr) {
+        const std::string blank;
+        load_frame(child, "about:blank", &blank, {});
+    }
+    return child->ctx != nullptr ? child : nullptr;
+}
+
+void Browser::Impl::load_element(Frame *f, lxb_dom_node_t *n, Frame *child) {
+    const auto at = f->children.find(n);
+    if (at == f->children.end() || at->second != child || !child->pending) return;
+    child->pending = false;
+    std::string url = has_attr(n, "src") ? f->resolve(attr(n, "src")) : std::string();
+    std::string markup;
+    bool local = has_attr(n, "srcdoc");
+    if (local) {
+        markup = attr(n, "srcdoc");
+        url = "about:srcdoc";
+    } else if (url.rfind("data:", 0) == 0 || url.rfind("blob:", 0) == 0) {
+        // The page's own: the prelude has the blobs, and makes a document of what is not HTML.
+        local = true;
+        JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "frameMarkup");
+        JSValue u = JS_NewStringLen(f->ctx, url.data(), url.size());
+        JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 1, &u);
+        if (JS_IsString(r)) markup = js_string(f->ctx, r);
+        else if (JS_IsException(r)) report_exception(f);
+        JS_FreeValue(f->ctx, r);
+        JS_FreeValue(f->ctx, u);
+        JS_FreeValue(f->ctx, fn);
+    } else if (url.rfind("http", 0) != 0) {
+        return;
+    }
+    teardown(child);
+    load_frame(child, url, local ? &markup : nullptr, {});
+}
+
+void Browser::Impl::unload(Frame *f, lxb_dom_node_t *element) {
+    const auto it = f->children.find(element);
+    if (it == f->children.end()) return;
+    Frame *child = it->second;
+    f->children.erase(it);
+    forget_views(child);
+    child->parent = nullptr;
+    child->element = nullptr;
+    child->pending = false;
+    // Before anything else runs, but not now: the script that removed it can be its own.
+    tasks.push_front(Task{nullptr, 0, [this, child] { teardown(child); }});
+}
+
+void Browser::Impl::leaving(Frame *f, lxb_dom_node_t *node, bool inside) {
+    if (f->children.empty()) return;
+    std::vector<lxb_dom_node_t *> gone;
+    for (const auto &[el, child] : f->children) {
+        (void)child;
+        for (lxb_dom_node_t *p = el; p != nullptr; p = p->parent != nullptr ? p->parent : shadow_host(p)) {
+            if (p != node) continue;
+            if (!inside || p != el) gone.push_back(el);
+            break;
+        }
+    }
+    for (lxb_dom_node_t *el : gone) unload(f, el);
+}
+
+void Browser::Impl::fire_blank_loads() {
+    while (!blank_loads.empty()) {
+        const auto [f, el] = blank_loads.back();
+        blank_loads.pop_back();
+        // The element may have left, or been given something to load, by now.
+        lxb_dom_node_t *n = node_of(this, el);
+        const auto it = n != nullptr ? f->children.find(n) : f->children.end();
+        if (n != nullptr && is_connected(n) && (it == f->children.end() || !it->second->pending)) fire(f, el, "load");
+        JS_FreeValueRT(rt, el);
+    }
+}
+
 void Browser::Impl::teardown(Frame *f) {
+    for (auto &[target, view] : f->views) {
+        (void)target;
+        JS_FreeValue(f->ctx, view);
+    }
+    f->views.clear();
     if (f->doc == nullptr && f->ctx == nullptr) return;
     if (active == f) active = nullptr;
     ++f->generation;
@@ -1244,6 +1480,8 @@ void Browser::Impl::teardown(Frame *f) {
     rejections.erase(std::remove_if(rejections.begin(), rejections.end(), [f](const Rejection &r) { return r.frame == f; }), rejections.end());
     for (auto &[el, child] : f->children) {
         (void)el;
+        forget_views(child);
+        child->pending = false;
         teardown(child);
         child->parent = nullptr;
     }
@@ -1269,6 +1507,11 @@ void Browser::Impl::teardown(Frame *f) {
         }
     }
     if (f->ctx != nullptr) {
+        if (!JS_IsUndefined(f->window_properties)) {
+            JS_SetOpaque(f->window_properties, nullptr);
+            JS_FreeValue(f->ctx, f->window_properties);
+            f->window_properties = JS_UNDEFINED;
+        }
         for (auto &[n, w] : f->wrappers) {
             (void)n;
             JS_SetOpaque(w, nullptr);
@@ -1338,13 +1581,20 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
                                const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form) {
     std::string html;
     f->url = url;
+    f->no_scripts = f->parent != nullptr && f->parent->no_scripts;
+    f->sandbox_origin = f->parent != nullptr && f->parent->sandbox_origin;
+    if (f->element != nullptr && has_attr(f->element, "sandbox")) {
+        std::string allowed = " " + attr(f->element, "sandbox") + " ";
+        for (char &c : allowed) c = std::isspace(static_cast<unsigned char>(c)) ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (allowed.find(" allow-scripts ") == std::string::npos) f->no_scripts = true;
+        if (allowed.find(" allow-same-origin ") == std::string::npos) f->sandbox_origin = true;
+    }
+    f->own_origin = f->sandbox_origin || url.rfind("data:", 0) == 0;
     if (f == main) main_html = srcdoc != nullptr ? std::make_shared<const std::string>(*srcdoc) : nullptr;
     const bool top = f == main && interactive;
     if (top && opt.on_load_started) opt.on_load_started(url);
     if (srcdoc != nullptr) {
         html = *srcdoc;
-        // an iframe's srcdoc; the main document's markup (Browser::open_html) keeps the URL it was given
-        if (url != "about:blank" && f->parent != nullptr) f->url = "about:srcdoc";
     } else {
         HttpRequest req;
         req.url = url;
@@ -1369,6 +1619,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     }
     // about:srcdoc and about:blank documents take their base from the parent, as in browsers.
     f->base_url = (f->url.rfind("about:", 0) == 0 && f->parent != nullptr) ? f->parent->base_url : f->url;
+    if (f->url.rfind("blob:", 0) == 0) f->base_url = f->url.substr(5);
 
     f->doc = lxb_html_document_create();
     lxb_dom_document_t *dd = lxb_dom_interface_document(f->doc);
@@ -1401,6 +1652,8 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     f->parsing = false;
     if (f->ctx == nullptr) return;
     connected(f, root, false);  // iframes and media in the markup; every script has run by now
+    fire_blank_loads();
+    if (f->ctx == nullptr) return;
     auto ready = [this](Frame *fr, const char *state) {
         if (fr->ctx == nullptr) return;
         JSValue fn = JS_GetPropertyStr(fr->ctx, fr->hooks, "ready");
@@ -1413,6 +1666,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
         run_jobs();
     };
     ready(f, "interactive");
+    if (url == "about:blank" && f->element != nullptr) return ready(f, "complete");  // there at once; its element's "load" has fired
     post(f, [this, f, ready] {
         ready(f, "complete");
         if (f == main && interactive) run_user_script(f, user_end, "lwv:user-end");
@@ -1552,6 +1806,8 @@ void Browser::Impl::call_hook(Frame *f, const char *name, JSValue arg) {
 
 void Browser::Impl::fire(Frame *f, JSValue target, const char *type) {
     if (f->ctx == nullptr || JS_IsUndefined(f->hooks)) return;
+    Frame *running = active;
+    active = f;
     JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "fire");
     JSValue args[2] = {JS_DupValue(f->ctx, target), JS_NewString(f->ctx, type)};
     JSValue r = JS_Call(f->ctx, fn, JS_UNDEFINED, 2, args);
@@ -1561,6 +1817,7 @@ void Browser::Impl::fire(Frame *f, JSValue target, const char *type) {
     JS_FreeValue(f->ctx, args[1]);
     JS_FreeValue(f->ctx, fn);
     run_jobs();
+    active = running;
 }
 
 bool Browser::Impl::eval(Frame *f, const std::string &code, const std::string &filename, JSValue *out) {
@@ -1651,7 +1908,7 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
 void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script, bool dynamic) {
     f->started_scripts.insert(script);
     bool module = false;
-    if (!runnable_type(script, &module)) return;
+    if (f->no_scripts || !runnable_type(script, &module)) return;
     std::string code, name;
     const bool external = has_attr(script, "src");
     if (external) {
@@ -1772,29 +2029,29 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
     }
     if (tag == "iframe" || tag == "frame") {
         if (name != "src" && name != "srcdoc") return;
-        const bool has_srcdoc = has_attr(n, "srcdoc");
+        const bool markup = has_attr(n, "srcdoc");
         const std::string src = has_attr(n, "src") ? f->resolve(attr(n, "src")) : std::string();
         auto it = f->children.find(n);
-        if (it != f->children.end() && it->second->doc != nullptr) {
-            if (!has_srcdoc && !src.empty() && src != it->second->url) navigate(it->second, src);
+        if (it != f->children.end()) {
+            Frame *child = it->second;
+            if (child->pending) return;  // with what its attributes say then
+            if (markup ? name != "srcdoc" : (src.empty() || src == child->url || src.rfind("javascript:", 0) == 0)) return;
+            child->pending = true;
+            post(f, [this, f, n, child] { load_element(f, n, child); });
             return;
         }
-        if (it != f->children.end()) return;  // about to load (below), with what its attributes say then
-        if (!has_srcdoc && (src.empty() || src.rfind("http", 0) != 0)) return;  // about:blank made on access
-        if (static_cast<int>(frames.size()) >= opt.max_frames + 1) {
-            if (!src.empty()) allow(f, RequestKind::Frame, "GET", src);  // still seen, not loaded
+        if (!markup && (src.empty() || src.rfind("about:", 0) == 0 || src.rfind("javascript:", 0) == 0)) {
+            // Nothing to load: an empty document, there at once (child_frame makes it when a script asks).
+            if (f->ctx != nullptr && blank_loads.size() < 1000) blank_loads.emplace_back(f, wrap(f, n));
+            return;
+        }
+        if (live_frames() >= static_cast<size_t>(opt.max_frames) + 1) {
+            if (src.rfind("http", 0) == 0) allow(f, RequestKind::Frame, "GET", src);  // still seen, not loaded
             return;
         }
         Frame *child = new_frame(f, n);
-        post(f, [this, f, n, child] {
-            const auto at = f->children.find(n);
-            if (at == f->children.end() || at->second != child || child->doc != nullptr) return;
-            const bool markup = has_attr(n, "srcdoc");
-            const std::string doc = markup ? attr(n, "srcdoc") : std::string();
-            const std::string url = has_attr(n, "src") ? f->resolve(attr(n, "src")) : std::string();
-            if (!markup && url.rfind("http", 0) != 0) return;
-            load_frame(child, markup ? "about:srcdoc" : url, markup ? &doc : nullptr, {});
-        });
+        child->pending = true;
+        post(f, [this, f, n, child] { load_element(f, n, child); });
         return;
     }
     if (opt.media && name == "src" && (tag == "video" || tag == "audio")) {
@@ -2064,6 +2321,18 @@ void Browser::Impl::media_report(int id, const MediaState &st) {
 void Browser::Impl::reset() {
     ++epoch;
     tasks.clear();
+    for (auto &[f, el] : blank_loads) {
+        (void)f;
+        JS_FreeValueRT(rt, el);
+    }
+    blank_loads.clear();
+    for (auto &f : frames) {
+        for (auto &[target, view] : f->views) {
+            (void)target;
+            JS_FreeValue(f->ctx, view);
+        }
+        f->views.clear();
+    }
     for (auto &f : frames) teardown(f.get());
     frames.clear();
     for (auto &[id, t] : timers) {

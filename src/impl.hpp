@@ -92,6 +92,15 @@ struct Frame {
     std::set<lxb_dom_node_t *> started_scripts;
     std::set<std::pair<lxb_dom_node_t *, std::string>> media_seen;
     std::map<lxb_dom_node_t *, Frame *> children;  // iframe element -> its frame
+    bool pending = false;       // its element's content is about to load; until then it is an empty about:blank
+    bool no_scripts = false;    // sandboxed without allow-scripts
+    bool own_origin = false;    // an origin equal to no other: a data: document, sandboxed without allow-same-origin
+    bool sandbox_origin = false;  // the latter, which the frames below it inherit
+    int id = 0;                 // its place in Impl::frames
+    // What this frame's scripts hold as another frame's window (parent, contentWindow, event.source): an
+    // object that stands for whatever document that frame shows (the prelude's windowProxy).
+    std::map<Frame *, JSValue> views;
+    JSValue window_properties = JS_UNDEFINED;
     // Web Workers: a worker is a frame of its own (a context, an empty document, no element) that its
     // creator holds by id; on the engine's thread, its messages are tasks, as everything else is.
     bool worker = false;
@@ -141,6 +150,7 @@ struct Browser::Impl {
     Options opt;
     JSRuntime *rt = nullptr;
     JSClassID node_class = 0;
+    JSClassID window_class = 0;  // the object behind window[0] and window.<id>
     CookieJar jar;
     std::vector<std::unique_ptr<Frame>> frames;
     Frame *main = nullptr;
@@ -279,6 +289,18 @@ struct Browser::Impl {
     };
     void load_frame(Frame *frame, const std::string &url, const std::string *srcdoc,
                     const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form = nullptr);
+    JSValue window_of(Frame *viewer, Frame *target);  // target's window as viewer's scripts see it
+    Frame *seen_window(JSValueConst value);  // the frame whose window, or a view of it, value is; or null
+    void forget_views(Frame *gone);          // a frame that will not load again
+    Frame *child_frame(Frame *frame, lxb_dom_node_t *element);  // an iframe's frame, made empty if need be; or null
+    size_t live_frames() const;
+    void load_element(Frame *frame, lxb_dom_node_t *element, Frame *child);
+    // The iframes at or under a node that leaves the document (inside: only under it) unload.
+    void leaving(Frame *frame, lxb_dom_node_t *node, bool inside = false);
+    void unload(Frame *frame, lxb_dom_node_t *element);
+    // Iframes with nothing to load that joined the document: their "load" fires once the change is made.
+    std::vector<std::pair<Frame *, JSValue>> blank_loads;
+    void fire_blank_loads();
     void teardown(Frame *frame);  // frees the document and context; the Frame object stays
     void reload(Frame *frame);  // location.reload(): the same document again, no history entry
     void navigate(Frame *frame, const std::string &url, std::shared_ptr<const FormPost> post = nullptr,
@@ -314,6 +336,7 @@ struct Browser::Impl {
 // dom.cpp
 void install_dom(Browser::Impl *b, Frame *frame, JSValue native);
 lxb_dom_node_t *node_of(Browser::Impl *b, JSValueConst value);
+Frame *frame_of_node(lxb_dom_node_t *node);  // the frame whose document's memory it lives in, or null
 // In a document, counting a shadow tree as part of its host's tree.
 bool is_connected(lxb_dom_node_t *node);
 // The host of a shadow root, or null.

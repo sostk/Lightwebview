@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<title>frames</title>
+<body>
+<div id="byId"></div><form name="byName"></form>
+<script>
+// Frames as browsers have them: an iframe's window is there at once and follows what it loads, a removed
+// one unloads, and a frame of another origin can be sent messages and nothing else.
+const bad = [], ok = (what, yes) => { if (!yes) { bad.push(what); console.error('FAIL ' + what); } };
+const guard = (what, f) => { try { ok(what, f()); } catch (e) { ok(what + ': ' + e, false); } };
+const refused = (f) => { try { f(); return false; } catch (e) { return e.name === 'SecurityError'; } };
+const add = (set = {}, into = document.body) => { const i = document.createElement('iframe'); Object.assign(i, set); into.appendChild(i); return i; };
+const got = [];
+addEventListener('message', (e) => got.push([e.data, e.origin, e.source]));
+const i = document.createElement('iframe');
+let loads = 0;
+i.onload = () => loads++;
+guard('no window outside the document', () => i.contentWindow === null && i.contentDocument === null);
+document.body.appendChild(i);
+const w = i.contentWindow;
+guard('an empty frame loads at once', () => loads === 1 && i.contentDocument.readyState === 'complete' && w.location.href === 'about:blank');
+guard('globals of its own', () => w.eval('1+1') === 2 && w.Array !== Array && w.eval('[]') instanceof w.Array && loads === 1);
+guard('one window', () => w === i.contentWindow && w.parent === window && w.top === window && w.frameElement === i && w.window === w && w.self === w);
+guard('window[0], length, id, name', () => window[0] === w && frames[0] === w && window.length === 1 && byId === document.getElementById('byId') && byName === document.forms[0]);
+guard('undefined names', () => { try { notThere; return false; } catch (e) { return e instanceof ReferenceError && !('notThere' in window) && window.notThere === undefined; } });
+guard('a name a script takes', () => { byId = 5; return byId === 5 && window.byId === 5; });
+guard('Window', () => window instanceof Window && Object.prototype.toString.call(window) === '[object Window]' && Object.prototype.toString.call(w) === '[object Window]');
+guard('a node from another document', () => {
+  const p = i.contentDocument.createElement('p');
+  i.contentDocument.body.appendChild(p);
+  p.innerHTML = '<b>x</b>';
+  const b = p.firstChild;
+  document.body.appendChild(p);
+  const there = p.parentNode === document.body && p.firstChild === b && b.ownerDocument === document && i.contentDocument.body.childNodes.length === 0;
+  p.remove();
+  return there;
+});
+const random = w.Math.random, name = w.eval('(function(){return this.name})');
+i.remove();
+guard('removed', () => i.contentWindow === null && w.closed && w.parent === null && window.length === 0 && typeof random() === 'number' && typeof w.eval === 'function');
+for (let n = 0; n < 40; n++) { const f = add(); f.contentWindow.setTimeout('parent.postMessage("a removed frame ran", "*")', 0); f.remove(); }
+guard('many, one after the other', () => { const f = add(), yes = f.contentWindow.eval('2') === 2; f.remove(); return yes; });
+
+const html = '<script>parent.postMessage("SAY", "*"); onmessage = (e) => e.source.postMessage(["echo", e.data, e.origin], e.origin === "null" ? "*" : e.origin)<\/script>';
+const markup = add({ srcdoc: html.replace('SAY', 'srcdoc') }), early = markup.contentWindow;
+guard('before its markup', () => typeof early.eval === 'function');
+const data = add({ src: 'data:text/html,' + encodeURIComponent(html.replace('SAY', 'data')) });
+const blob = add({ src: URL.createObjectURL(new Blob([html.replace('SAY', 'blob')], { type: 'text/html' })) });
+const boxed = document.createElement('iframe');
+boxed.sandbox = 'allow-scripts';
+boxed.srcdoc = html.replace('SAY', 'sandboxed');
+document.body.appendChild(boxed);
+const quiet = document.createElement('iframe');
+quiet.sandbox = 'allow-same-origin';
+quiet.srcdoc = html.replace('SAY', 'must not run');
+document.body.appendChild(quiet);
+const other = add({ src: location.href.replace('127.0.0.1', 'localhost').replace(/frames\.html.*/, 'frame-in.html?other') });
+setTimeout(() => {
+  for (const f of [markup, data, blob, boxed, other]) f.contentWindow.postMessage('hello ' + [...document.querySelectorAll('iframe')].indexOf(f), '*');
+  other.contentWindow.postMessage('for someone else', 'https://example.com');
+}, 800);
+setTimeout(() => {
+  const from = (what) => got.find((m) => m[0] === what) || [];
+  guard('srcdoc', () => from('srcdoc')[1] === location.origin && from('srcdoc')[2] === early && early === markup.contentWindow && early.location.href === 'about:srcdoc');
+  guard('data:', () => from('data')[1] === 'null' && from('data')[2] === data.contentWindow && data.contentDocument === null && refused(() => data.contentWindow.document));
+  guard('blob:', () => from('blob')[1] === location.origin && blob.contentDocument.URL.startsWith('blob:'));
+  guard('sandboxed', () => from('sandboxed')[1] === 'null' && refused(() => boxed.contentWindow.eval));
+  guard('no scripts', () => !from('must not run').length && quiet.contentDocument.scripts.length === 1);
+  guard('a removed frame is silent', () => !from('a removed frame ran').length);
+  guard('answers', () => JSON.stringify(got.filter((m) => Array.isArray(m[0])).map((m) => m[0][1]).sort()) === '["hello 0","hello 1","hello 2","hello 3"]');
+  const o = other.contentWindow;
+  guard('another origin', () => from('?other')[2] === o && refused(() => o.document) && refused(() => o.x = 1) && refused(() => 'x' in o) && refused(() => o.location.href) && refused(() => o.localStorage)
+    && o.length === 0 && o.closed === false && o.parent === window && o.then === undefined && o.window === o && other.contentDocument === null && typeof o.postMessage === 'function');
+  other.contentWindow.location = 'frame-in.html?moved';
+  setTimeout(() => {
+    guard('navigated', () => from('?moved')[2] === o && o.document.URL.endsWith('?moved'));
+    fetch(bad.length ? '/stream/frames-fail.m3u8' : '/stream/frames-pass.m3u8');
+  }, 500);
+}, 1500);
+</script>
+</body>

@@ -85,14 +85,16 @@
   }
   class KeyboardEvent extends UIEvent { constructor(t, i = {}) { super(t, i); this.key = i.key || ''; this.code = i.code || ''; this.keyCode = i.keyCode || 0; } }
 
+  const windowViews = !native.isWorker;  // another frame's window is called through a view of it (windowProxy)
   class EventTarget {
     addEventListener(type, cb, opts) {
       if (this == null) return G.addEventListener(type, cb, opts);  // a bare call means the window
       if (!cb) return;
+      const self = windowViews ? native.realWindow(this) : this;
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
       const once = !!(opts && typeof opts === 'object' && opts.once);
-      let map = listeners.get(this);
-      if (!map) listeners.set(this, (map = new Map()));
+      let map = listeners.get(self);
+      if (!map) listeners.set(self, (map = new Map()));
       let list = map.get(type);
       if (!list) map.set(type, (list = []));
       if (!list.some((l) => l.cb === cb && l.capture === capture)) list.push({ cb, capture, once });
@@ -103,12 +105,12 @@
     removeEventListener(type, cb, opts) {
       if (this == null) return G.removeEventListener(type, cb, opts);
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
-      const list = listeners.get(this)?.get(type);
+      const list = listeners.get(windowViews ? native.realWindow(this) : this)?.get(type);
       if (!list) return;
       const i = list.findIndex((l) => l.cb === cb && l.capture === capture);
       if (i >= 0) list.splice(i, 1);
     }
-    dispatchEvent(event) { return dispatch(this == null ? G : this, event, false); }
+    dispatchEvent(event) { return dispatch(this == null ? G : windowViews ? native.realWindow(this) : this, event, false); }
   }
 
   function invoke(target, event, capturePhase) {
@@ -1514,7 +1516,8 @@
   // --- window ----------------------------------------------------------------------------------
   let readyState = 'loading';
   let document = null;
-  Object.setPrototypeOf(G, EventTarget.prototype);
+  const WindowPrototype = Object.create(native.isWorker ? EventTarget.prototype : native.windowProperties(EventTarget.prototype));
+  Object.setPrototypeOf(G, WindowPrototype);
 
   // --- text tracks (players check `video.textTracks instanceof TextTrackList`) --------------------
   // Tracks and cues are kept and their events fired; captions are not drawn yet.
@@ -1639,7 +1642,8 @@
   define(G, 'parent', () => native.parentWindow());
   define(G, 'top', () => native.topWindow());
   define(G, 'frameElement', () => native.frameElement());
-  define(G, 'length', () => (document ? document.querySelectorAll('iframe').length : 0));
+  define(G, 'origin', () => native.origin(), (v) => value(G, 'origin', v));
+  define(G, 'length', () => (document ? document.querySelectorAll('iframe,frame').length : 0));
   W('opener', null); W('name', ''); W('closed', false); W('status', '');
   W('TextTrackList', TextTrackList); W('TextTrack', TextTrack); W('TextTrackCue', TextTrackCue); W('VTTCue', VTTCue);
   W('TextTrackCueList', TextTrackCueList);
@@ -1684,7 +1688,10 @@
   eventClass('SecurityPolicyViolationEvent', Event, { documentURI: '', referrer: '', blockedURI: '', violatedDirective: '',
     effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
   W('Window', function Window() { illegal(); });
-  G.Window.prototype = Object.getPrototypeOf(G);
+  G.Window.prototype = WindowPrototype;
+  value(WindowPrototype, 'constructor', G.Window);
+  Object.defineProperty(WindowPrototype, Symbol.toStringTag, { value: 'Window', configurable: true });
+  delete G[Symbol.toStringTag];  // QuickJS's own
 
   // console
   const fmt = (args) => args.map((a) => {
@@ -1971,13 +1978,98 @@
   W('chrome', { app: { isInstalled: false }, runtime: {}, csi: () => ({}), loadTimes: () => ({}) });
 
   // postMessage: delivered as a task in this window, from the frame that was running.
-  W('postMessage', function (data, targetOrigin) {
-    const origin = (() => { try { return new URL(native.activeUrl()).origin; } catch (e) { return 'null'; } })();
-    const source = native.activeWindow();
-    let clone;
-    try { clone = structuredClone(data); } catch (e) { clone = data; }
-    native.post(() => dispatch(G, new MessageEvent('message', { data: clone, origin, source })));
+  W('postMessage', function (data, targetOrigin, transfer) {
+    const origin = native.origin(true), source = native.activeWindow();
+    let wanted = targetOrigin && typeof targetOrigin === 'object' ? targetOrigin.targetOrigin : targetOrigin;
+    wanted = wanted === undefined ? '/' : toStr(wanted);
+    if (wanted === '/') wanted = origin;
+    else if (wanted !== '*') {
+      try { wanted = new URL(wanted).origin; } catch (e) { throw new DOMException(`Invalid target origin '${wanted}' in a call to 'postMessage'.`, 'SyntaxError'); }
+    }
+    const clone = structuredClone(data);
+    native.post(() => {
+      const own = native.origin();
+      if (wanted !== '*' && (wanted !== own || own === 'null')) {
+        console.error(`Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('${wanted}') does not match the recipient window's origin ('${own}').`);
+        return;
+      }
+      dispatch(G, new MessageEvent('message', { data: clone, origin, source }));
+    });
   });
+
+  // Another frame's window, as this frame's scripts hold it: whatever document the frame shows now. Of
+  // another origin, only what browsers allow there: messages, its frames, and where it goes.
+  const windowStates = new Map();
+  const crossOriginNames = ['postMessage', 'closed', 'frames', 'length', 'location', 'parent', 'self', 'top', 'window', 'opener', 'focus', 'blur', 'close'];
+  const windowProxy = (id) => {
+    const state = { last: null, gone: false, own: new Map() };
+    windowStates.set(id, state);
+    const now = () => (state.gone ? state.last : native.windowAt(id));
+    const open = () => state.gone || native.windowSameOrigin(id);
+    const refuse = (what) => {
+      throw new DOMException(`${what} 'Window': Blocked a frame with origin "${native.origin()}" from accessing a cross-origin frame.`, 'SecurityError');
+    };
+    const named = (k) => `Failed to read a named property '${String(k)}' from`;
+    const go = (v) => { const w = now(); if (w) w.location.href = new URL(toStr(v), document.baseURI).href; };
+    // Functions and the location of a window of another origin: this frame's own objects, so that nothing
+    // of that window is reached through them.
+    const kept = (k, make) => { let v = state.own.get(k); if (!v) state.own.set(k, (v = make())); return v; };
+    const crossOrigin = (k) => {
+      const w = now();
+      if (k === 'window' || k === 'self' || k === 'frames') return view;
+      if (k === 'closed') return !w;
+      if (k === 'length') return w ? w.length : 0;
+      if (k === 'parent' || k === 'top' || k === 'opener') return w ? native.windowView(w[k]) : null;
+      if (k === 'postMessage') return kept(k, () => function postMessage(...a) { const t = now(); if (t) t.postMessage(...a); });
+      if (k === 'focus' || k === 'blur' || k === 'close') return kept(k, () => function () {});
+      if (k === 'location') {
+        return kept(k, () => new Proxy({}, {
+          get: (t, p) => { if (p === 'replace') return go; if (p === 'then' || typeof p === 'symbol') return undefined; return refuse(`Failed to read a named property '${String(p)}' from 'Location' on`); },
+          set: (t, p, v) => { if (p !== 'href') refuse(`Failed to set a named property '${String(p)}' on`); go(v); return true; },
+          has: () => refuse('Failed to read'), ownKeys: () => ['href', 'replace'],
+          getOwnPropertyDescriptor: () => refuse('Failed to read'), defineProperty: () => refuse('Failed to set'), deleteProperty: () => refuse('Failed to delete'),
+        }));
+      }
+      if (typeof k === 'string' && /^\d+$/.test(k) && w && k < w.length) return native.windowView(w[k]);
+      if (k === 'then' || k === Symbol.toStringTag || k === Symbol.hasInstance || k === Symbol.isConcatSpreadable) return undefined;
+      return refuse(named(k));
+    };
+    const view = new Proxy({}, {
+      get(t, k) {
+        if (!open()) return crossOrigin(k);
+        const w = now();
+        if (state.gone) { if (k === 'closed') return true; if (k === 'parent' || k === 'top' || k === 'frameElement') return null; }
+        if (!w) return undefined;
+        const v = w[k];
+        return v !== null && typeof v === 'object' ? native.windowView(v) : v;
+      },
+      set(t, k, v) {
+        if (k === 'location') { go(v); return true; }
+        if (!open()) refuse(`Failed to set a named property '${String(k)}' on`);
+        const w = now();
+        if (w) w[k] = v;
+        return true;
+      },
+      has(t, k) {
+        if (!open()) { if (crossOriginNames.includes(k)) return true; crossOrigin(k); return false; }
+        const w = now();
+        return !!w && k in w;
+      },
+      deleteProperty(t, k) { if (!open()) refuse(`Failed to delete a named property '${String(k)}' from`); const w = now(); return !w || Reflect.deleteProperty(w, k); },
+      ownKeys() { if (!open()) return [...crossOriginNames, 'then']; const w = now(); return w ? Reflect.ownKeys(w) : []; },
+      getOwnPropertyDescriptor(t, k) {
+        if (!open()) return { value: crossOrigin(k), configurable: true, enumerable: false, writable: false };
+        const w = now(), d = w ? Reflect.getOwnPropertyDescriptor(w, k) : undefined;
+        if (d) { d.configurable = true; if (d.value !== null && typeof d.value === 'object') d.value = native.windowView(d.value); }
+        return d;
+      },
+      defineProperty(t, k, d) { if (!open()) refuse(`Failed to set a named property '${String(k)}' on`); const w = now(); return !!w && Reflect.defineProperty(w, k, d); },
+      getPrototypeOf() { const w = open() ? now() : null; return w ? Reflect.getPrototypeOf(w) : null; },
+      setPrototypeOf(t, p) { return p === this.getPrototypeOf(); },
+      preventExtensions() { return false; },
+    });
+    return view;
+  };
 
   // storage
   // Kept by the engine per origin (localStorage also between runs), shared by the origin's documents.
@@ -4937,6 +5029,21 @@
       if (w) w._fail(message);
     },
     rejected([promise, reason]) { dispatch(G, new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true })); },
+    windowProxy,
+    windowGone([id, last]) {
+      const state = windowStates.get(id);
+      if (state) { state.gone = true; state.last = last; windowStates.delete(id); }
+    },
+    // What an iframe of a data: or blob: address shows; null when there is no such blob.
+    frameMarkup(url) {
+      const r = localResponse(url.replace(/#.*/s, ''));
+      if (!r || !r.body) return null;
+      const type = (r.headers[0][1] || 'text/plain').toLowerCase();
+      if (/^image\//.test(type)) return `<!DOCTYPE html><body style="margin:0"><img src="${url.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></body>`;
+      const text = new TextDecoder().decode(r.body);
+      if (/html|xml/.test(type)) return text;
+      return `<!DOCTYPE html><body><pre style="white-space:pre-wrap;word-wrap:break-word">${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre></body>`;
+    },
     uncaught(e) { windowError(e); },  // a script's uncaught exception (already logged)
     hostMessage(text) {
       const host = G.lwvHost;

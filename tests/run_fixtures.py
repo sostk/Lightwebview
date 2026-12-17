@@ -44,6 +44,7 @@ CASES = {
     "websocket-only.html": (["/stream/websocket-only.m3u8"], []),
     "websocket.html": (["/stream/websocket-pass.m3u8"], ["websocket-fail"]),
     "shadow-frames.html": (["/fixtures/frame-in.html?plain", "/fixtures/frame-in.html?open", "/fixtures/frame-in.html?closed", "/fixtures/frame-in.html?late", "/stream/shadow-frames-pass.m3u8"], ["shadow-frames-fail"]),
+    "frames.html": (["/stream/frames-pass.m3u8"], ["frames-fail"]),
     "wasm.html": (["/stream/wasm-pass.m3u8"], ["wasm-fail"]),
     "sites.html": (["/stream/sites-pass.m3u8"], ["sites-fail"]),
 }
