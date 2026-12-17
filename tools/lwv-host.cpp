@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
         const std::string k = argv[i];
         if (k == "--ua") opt.user_agent = argv[i + 1];
         else if (k == "--data") opt.data_dir = argv[i + 1];
+        else if (k == "--cache") opt.cache_dir = argv[i + 1];
     }
     Answer last;
     opt.on_request = [&](const lwv::RequestInfo &r) {

@@ -127,6 +127,10 @@ or stop the page when a URL it wants appears.
   YouTube's watch page plays (VP9 and Opus, its own player and quality
   changes). Not done: `timestampOffset`, append windows, `sequence` mode,
   AV1, HDR, EME.
+- HTTP cache: with `Options::cache_dir` (`--cache DIR` for `lwv` and `lwv-host`) answers to GET are kept in files
+  as their `Cache-Control`, `Expires`, `ETag`, `Last-Modified` and `Vary` allow, for later pages and runs, in any
+  number of processes at once. Nothing is kept on a guess (no freshness from `Last-Modified`), nor any answer that
+  sets a cookie. Unlike desktop browsers' it is not split by the top document's site.
 
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
 text selection, seeking from the media controls, italic and
