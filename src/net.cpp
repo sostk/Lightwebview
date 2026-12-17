@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "net.hpp"
 
+#include "cache.hpp"
+
 #include <curl/curl.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -577,6 +579,52 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     return r;
 }
 
+// transfer() with the cache before it: a kept answer still fresh is given without asking the server, an older one
+// with an ETag or a date when the server says it is the same.
+HttpResponse cached_transfer(HttpRequest request, CookieJar *jar, const std::string &user_agent, HttpCache *cache) {
+    if (cache == nullptr || !HttpCache::usable(request)) return transfer(request, jar, user_agent);
+    CacheMode mode = request.cache;
+    for (const auto &[k, v] : request.headers) {
+        const std::string name = lower(k);
+        if (mode == CacheMode::Default && (name == "cache-control" || name == "pragma")) {
+            const std::string value = lower(v);
+            if (value.find("no-cache") != std::string::npos || value.find("no-store") != std::string::npos) mode = CacheMode::Reload;
+            else if (value.find("max-age=0") != std::string::npos) mode = CacheMode::NoCache;
+        }
+    }
+    HttpRequest asked = request;  // as the answer is kept for
+    asked.headers.emplace_back("User-Agent", user_agent);  // servers vary by it
+    HttpCache::Entry kept;
+    const bool found = mode != CacheMode::Reload && cache->find(asked, &kept);
+    const bool any_age = mode == CacheMode::ForceCache || mode == CacheMode::OnlyIfCached;
+    if (found && (any_age || (kept.fresh && mode != CacheMode::NoCache))) return std::move(kept.response);
+    if (mode == CacheMode::OnlyIfCached) {
+        HttpResponse r;
+        r.url = request.url;
+        r.error = "not in the cache";
+        return r;
+    }
+    if (found) {
+        const std::string tag = kept.response.header("etag"), date = kept.response.header("last-modified");
+        if (!tag.empty()) request.headers.emplace_back("If-None-Match", tag);
+        if (!date.empty()) request.headers.emplace_back("If-Modified-Since", date);
+    }
+    HttpResponse r = transfer(request, jar, user_agent);
+    if (found && r.status == 304) {
+        for (auto &[k, v] : r.headers) {
+            if (k == "content-length" || k == "content-encoding" || k == "transfer-encoding") continue;
+            auto &old = kept.response.headers;
+            old.erase(std::remove_if(old.begin(), old.end(), [&, name = k](const auto &h) { return h.first == name; }), old.end());
+        }
+        for (auto &[k, v] : r.headers) {
+            if (k != "content-length" && k != "content-encoding" && k != "transfer-encoding") kept.response.headers.emplace_back(k, v);
+        }
+        r = std::move(kept.response);
+    }
+    cache->store(asked, r);
+    return r;
+}
+
 }  // namespace
 
 Connection::~Connection() {
@@ -634,7 +682,7 @@ void Http::set_resolver(std::function<std::string(const std::string &)> fn) {
 // Redirects are followed here, one request per hop rather than by libcurl, so each hop gets the jar's
 // cookies for its own URL and a cookie set by a redirect is sent on (a login that sets its session
 // cookie on a 302 needs it). A 303, or a 301/302 after a POST, continues with GET, as browsers do.
-HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent) {
+HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent, HttpCache *cache) {
     HttpResponse r;
     HttpRequest req = request;
     // a Cookie header the caller set itself: sent as it is, to the first URL only
@@ -662,11 +710,11 @@ HttpResponse Http::perform(const HttpRequest &request, CookieJar *jar, const std
             const std::string cookie = jar->header_for(one.url);
             if (!cookie.empty()) one.headers.emplace_back("Cookie", cookie);
         }
-        r = transfer(one, jar, user_agent);
+        r = cached_transfer(std::move(one), jar, user_agent, cache);
         const std::string location = r.header("location");
         if (r.status < 300 || r.status > 399 || r.status == 304 || location.empty()) return r;
         if (request.cancel != nullptr && request.cancel->load()) return r;
-        req.url = resolve_location(location, one.url);
+        req.url = resolve_location(location, req.url);
         if (r.status == 303 || ((r.status == 301 || r.status == 302) && req.method == "POST")) {
             req.method = "GET";
             req.body.clear();

@@ -12,12 +12,16 @@
 
 namespace lwv {
 
+// What a request may take from the cache and leave there: fetch()'s cache option.
+enum class CacheMode { Default, NoStore, Reload, NoCache, ForceCache, OnlyIfCached };
+
 struct HttpRequest {
     std::string method = "GET";
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
     long timeout_ms = 20000;
+    CacheMode cache = CacheMode::Default;
     const std::atomic<bool> *cancel = nullptr;  // set to true: the transfer ends as soon as it can
 };
 
@@ -61,6 +65,8 @@ class CookieJar {
     std::vector<Cookie> cookies_;
 };
 
+class HttpCache;
+
 class Http {
  public:
     // Loads libcurl.so.4; false (with why) when it cannot be loaded.
@@ -68,8 +74,9 @@ class Http {
     // Looks host names up in place of the system (any thread; before the first request): comma-separated
     // addresses, "" for the system's own lookup, "!" when the name does not exist.
     static void set_resolver(std::function<std::string(const std::string &host)> resolver);
-    // Blocking request; cookies from jar are sent and stored when jar is not null.
-    static HttpResponse perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent);
+    // Blocking request; cookies from jar are sent and stored when jar is not null, answers are taken from cache
+    // and kept there when it is not null.
+    static HttpResponse perform(const HttpRequest &request, CookieJar *jar, const std::string &user_agent, HttpCache *cache = nullptr);
 };
 
 // A connection (TLS for https:) that carries a protocol of the caller's, used by one thread.
