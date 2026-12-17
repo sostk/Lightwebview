@@ -34,6 +34,7 @@ CASES = {
                    ["-fail"]),
     "redirect-cookie.html": (["/stream/redirect-cookie-pass.m3u8"], ["redirect-cookie-fail"]),
     "texttracks.html": (["/stream/texttracks-pass.m3u8"], ["texttracks-fail"]),
+    "select.html": (["/stream/select-pass.m3u8"], ["select-fail"]),
     "gaps.html": (["/stream/gaps-pass.m3u8"], ["gaps-fail"]),
     "idb.html": (["/stream/idb-pass.m3u8"], ["idb-fail"]),
     "workers.html": (["/fixtures/worker.js", "/fixtures/worker-lib.js", "/stream/workers-pass.m3u8"], ["workers-fail"]),

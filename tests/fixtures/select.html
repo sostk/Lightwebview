@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>select: selection, options, forms</title></head><body>
+<form id="f"><select id="s" name="s"><option value="a">A</option><option value="b" selected> B
+ b </option><optgroup label="g" disabled><option value="c">C</option></optgroup><option>D</option></select>
+<select id="m" name="m" multiple><option selected>1</option><option>2</option><option selected>3</option></select>
+<select id="e" name="e"><option disabled>pick</option><option value="x">X</option></select></form>
+<script>
+const failed = []; const ok = (n, v, e) => { if (JSON.stringify(v) !== JSON.stringify(e)) failed.push(n + '=' + JSON.stringify(v)); };
+const $ = (i) => document.getElementById(i), s = $('s'), m = $('m'), e = $('e');
+ok('start', [s.value, s.selectedIndex, s.type, s.length, s.options[1].text, s.options[3].value], ['b', 1, 'select-one', 4, 'B b', 'D']);
+ok('first-enabled', [e.value, e.selectedIndex], ['x', 1]);
+s.value = 'a'; ok('by-value', [s.selectedIndex, s.options[0].selected, s.options[1].selected, s.options[1].hasAttribute('selected')], [0, true, false, true]);
+s.selectedIndex = 3; ok('by-index', s.value, 'D');
+s.options[1].selected = true; ok('by-option', [s.value, s.selectedOptions.length], ['b', 1]);
+s.value = 'none such'; ok('none', [s.value, s.selectedIndex], ['', -1]);
+s.value = 'c'; ok('in-group', [s.selectedIndex, s.options.selectedIndex, s.options.length], [2, 2, 4]);
+ok('multi', [m.type, m.value, Array.from(m.selectedOptions, (o) => o.value)], ['select-multiple', '1', ['1', '3']]);
+m.options[1].selected = true; m.options[0].selected = false; ok('multi-set', [...m.options].map((o) => o.selected), [false, true, true]);
+ok('form', new URLSearchParams(new FormData($('f'))).toString(), 'm=2&m=3&e=x');
+const d = document.createElement('select');
+d.options[d.options.length] = new Option('One', '1'); d.add(new Option('Two', '2', false, true)); d.add(new Option('Zero', '0'), 0);
+ok('built', [d.length, d.value, d.options[0].text, d.options[2].index], [3, '2', 'Zero', 2]);
+d.remove(2); ok('removed', [d.length, d.value], [2, '0']);
+d.options.length = 0; ok('emptied', [d.length, d.value, d.selectedIndex], [0, '', -1]);
+d.value = 'z'; d.innerHTML = '<option>new</option>'; ok('refilled', d.value, 'new');
+fetch(failed.length ? '/stream/select-fail.m3u8?failed=' + encodeURIComponent(failed.join(',')) : '/stream/select-pass.m3u8').catch(() => {});
+</script></body></html>

@@ -637,6 +637,10 @@
       if (!el.name || el.disabled || el.localName === 'button') continue;
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (/^(submit|image|reset|button|file)$/.test(type)) continue;
+      if (el.localName === 'select') {
+        for (const o of el.selectedOptions) if (!optionDisabled(o)) out.push([el.name, o.value]);
+        continue;
+      }
       if (/^(checkbox|radio)$/.test(type) && !el.hasAttribute('checked')) continue;
       out.push([el.name, /^(checkbox|radio)$/.test(type) && !el.hasAttribute('value') ? 'on' : el.value]);
     }
@@ -695,15 +699,105 @@
   });
   html('HTMLTextAreaElement', ['textarea'], (p) => formControl(p));
   html('HTMLButtonElement', ['button'], (p) => formControl(p));
+  // <select>. Which options are chosen starts as their `selected` attributes say and is then kept on each
+  // option (_selected), as browsers do; the renderer hears of it as the option's value ("1", "0").
+  const marked = (o) => (o._selected === undefined ? o.hasAttribute('selected') : o._selected);
+  const optionsOf = (sel) => Array.from(sel.querySelectorAll('option'));
+  const dropDown = (sel) => !sel.multiple && !(sel.size > 1);
+  const optionDisabled = (o) => o.hasAttribute('disabled') || !!(o.parentNode && o.parentNode.localName === 'optgroup' && o.parentNode.hasAttribute('disabled'));
+  const chosen = (sel) => {
+    const all = optionsOf(sel);
+    const on = all.filter(marked);
+    if (sel.multiple) return on;
+    if (on.length) return [on[on.length - 1]];  // of several, the last
+    if (!dropDown(sel) || sel._none === all.length) return [];  // _none: a script chose nothing from these
+    const first = all.find((o) => !optionDisabled(o));
+    return first ? [first] : [];
+  };
+  function choose(sel, options) {
+    const all = optionsOf(sel);
+    sel._none = options.length ? undefined : all.length;
+    for (const o of all) {
+      const on = options.includes(o);
+      if (o._selected === on) continue;
+      o._selected = on;
+      native.setValue(o, on ? '1' : '0');
+    }
+    native.setValue(sel, '');  // the closed control shows the choice: drawn again
+  }
+  const ofSelect = (o) => o.closest('select');
+  // select.options: the options now in it, which can be set by index and cut short by length.
+  const optionList = (sel) => new Proxy([], {
+    get(t, k, r) {
+      const all = optionsOf(sel);
+      if (typeof k === 'string' && /^\d+$/.test(k)) return all[k];
+      switch (k) {
+        case 'length': return all.length;
+        case 'selectedIndex': return sel.selectedIndex;
+        case 'add': return (o, before) => sel.add(o, before);
+        case 'remove': return (i) => sel.remove(i);
+        case 'item': return (i) => all[i] || null;
+        case 'namedItem': return (n) => all.find((o) => o.id === n || o.getAttribute('name') === n) || null;
+        case Symbol.toStringTag: return 'HTMLOptionsCollection';
+        default: { const v = all[k]; return typeof v === 'function' ? v.bind(all) : v; }
+      }
+    },
+    set(t, k, v) {
+      if (k === 'length') { for (const o of optionsOf(sel).slice(Math.max(0, v | 0))) o.remove(); return true; }
+      if (k === 'selectedIndex') { sel.selectedIndex = v; return true; }
+      if (!/^\d+$/.test(String(k))) return true;
+      const old = optionsOf(sel)[k];
+      if (v === null) { if (old) old.remove(); } else if (old) old.replaceWith(v); else sel.appendChild(v);
+      return true;
+    },
+    has: (t, k) => k in optionsOf(sel),
+    ownKeys: () => ['length', ...optionsOf(sel).map((o, i) => String(i))],
+    getOwnPropertyDescriptor(t, k) {
+      if (k === 'length') return Reflect.getOwnPropertyDescriptor(t, k);
+      const o = optionsOf(sel)[k];
+      return o && { value: o, configurable: true, enumerable: true, writable: true };
+    },
+  });
   html('HTMLSelectElement', ['select'], (p) => {
     formControl(p);
-    define(p, 'options', function () { return this.querySelectorAll('option'); });
-    define(p, 'selectedIndex', function () { const o = this.options; for (let i = 0; i < o.length; i++) if (o[i].selected) return i; return o.length ? 0 : -1; }, () => {});
+    reflect(p, 'multiple', 'multiple', 'bool'); reflect(p, 'size', 'size', 'int');
+    define(p, 'type', function () { return this.multiple ? 'select-multiple' : 'select-one'; });
+    define(p, 'options', function () { return this._options || (this._options = optionList(this)); },
+      () => {});
+    define(p, 'length', function () { return optionsOf(this).length; }, function (v) { this.options.length = v; });
+    define(p, 'selectedOptions', function () { return chosen(this); });
+    define(p, 'selectedIndex', function () { const c = chosen(this); return c.length ? optionsOf(this).indexOf(c[0]) : -1; },
+      function (v) { const o = optionsOf(this)[v | 0]; choose(this, o ? [o] : []); });
+    define(p, 'value', function () { const c = chosen(this); return c.length ? c[0].value : ''; },
+      function (v) { const o = optionsOf(this).find((x) => x.value === toStr(v)); choose(this, o ? [o] : []); });
+    value(p, 'add', function (o, before) {
+      const at = typeof before === 'number' ? optionsOf(this)[before] : before;
+      if (at) at.parentNode.insertBefore(o, at); else this.appendChild(o);
+    });
+    value(p, 'remove', function (i) {
+      if (arguments.length === 0) { E.remove.call(this); return; }
+      const o = optionsOf(this)[i];
+      if (o) o.remove();
+    });
+    value(p, 'item', function (i) { return optionsOf(this)[i] || null; });
+    value(p, 'namedItem', function (n) { return this.options.namedItem(n); });
+    value(p, Symbol.iterator, function () { return optionsOf(this)[Symbol.iterator](); });
   });
+  html('HTMLOptGroupElement', ['optgroup'], (p) => { reflect(p, 'label'); reflect(p, 'disabled', 'disabled', 'bool'); });
   html('HTMLOptionElement', ['option'], (p) => {
-    reflect(p, 'selected', 'selected', 'bool'); reflect(p, 'label'); reflect(p, 'disabled', 'disabled', 'bool');
-    define(p, 'value', function () { const v = this.getAttribute('value'); return v === null ? this.textContent : v; }, function (v) { this.setAttribute('value', toStr(v)); });
-    define(p, 'text', function () { return this.textContent; }, function (v) { this.textContent = toStr(v); });
+    reflect(p, 'defaultSelected', 'selected', 'bool'); reflect(p, 'disabled', 'disabled', 'bool');
+    define(p, 'selected', function () { const s = ofSelect(this); return s ? chosen(s).includes(this) : marked(this); }, function (v) {
+      const s = ofSelect(this);
+      if (!s) { this._selected = !!v; native.setValue(this, v ? '1' : '0'); return; }
+      if (s.multiple) choose(s, optionsOf(s).filter((o) => (o === this ? v : marked(o))));
+      else if (v) choose(s, [this]);
+      else if (chosen(s)[0] === this) { const first = optionsOf(s).find((o) => !optionDisabled(o)); choose(s, dropDown(s) && first ? [first] : []); }
+    });
+    define(p, 'index', function () { const s = ofSelect(this); return s ? optionsOf(s).indexOf(this) : 0; });
+    define(p, 'form', function () { const s = ofSelect(this); return s ? s.form : null; });
+    define(p, 'text', function () { return this.textContent.replace(/[ \t\n\f\r]+/g, ' ').trim(); }, function (v) { this.textContent = toStr(v); });
+    define(p, 'label', function () { const v = this.getAttribute('label'); return v || this.text; }, function (v) { this.setAttribute('label', toStr(v)); });
+    define(p, 'value', function () { const v = this.getAttribute('value'); return v === null ? this.text : v; }, function (v) { this.setAttribute('value', toStr(v)); });
   });
   html('HTMLLabelElement', ['label'], (p) => reflect(p, 'htmlFor', 'for'));
   html('HTMLUListElement', ['ul']); html('HTMLOListElement', ['ol']); html('HTMLLIElement', ['li']);
@@ -3452,7 +3546,14 @@
   // Constructors that make elements.
   W('Image', function Image(w, h) { const el = document.createElement('img'); if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; return el; });
   W('Audio', function Audio(src) { const el = document.createElement('audio'); if (src !== undefined) el.src = src; return el; });
-  W('Option', function Option(text, val) { const el = document.createElement('option'); if (text !== undefined) el.text = text; if (val !== undefined) el.value = val; return el; });
+  W('Option', function Option(text, val, defaultSelected, selected) {
+    const el = document.createElement('option');
+    if (text !== undefined) el.text = text;
+    if (val !== undefined) el.value = val;
+    if (defaultSelected) el.defaultSelected = true;
+    if (selected) el.selected = true;
+    return el;
+  });
 
   // --- XML documents (DOMParser with an XML type): DASH manifests, TTML, VAST. The HTML parser would
   // lowercase their names and mis-nest self-closing tags, so they get a small DOM of their own here.
