@@ -1,0 +1,112 @@
+position: sticky: the boxes are laid out in the flow and the container, told of each, moves them.
+
+diff --git a/include/litehtml/css_values.h b/include/litehtml/css_values.h
+index 9f83fea..b4049aa 100644
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -378,7 +378,7 @@ namespace litehtml
+     // ==========================================================
+     // CSS Property: position
+     // ==========================================================
+-    inline constexpr auto element_position_strings = split_css_values<4>("static;relative;absolute;fixed");
++    inline constexpr auto element_position_strings = split_css_values<5>("static;relative;absolute;fixed;sticky");
+ 
+     enum element_position
+     {
+@@ -386,6 +386,7 @@ namespace litehtml
+         element_position_relative,
+         element_position_absolute,
+         element_position_fixed,
++        element_position_sticky,
+     };
+ 
+     inline constexpr auto css_direction_strings = split_css_values<2>("ltr;rtl");
+diff --git a/include/litehtml/document_container.h b/include/litehtml/document_container.h
+index 3020fdf..582b502 100644
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -34,6 +34,8 @@ namespace litehtml
+     };
+ 
+     // call back interface to draw text, images and other elements
++    class render_item;
++
+     class document_container
+     {
+       public:
+@@ -94,6 +96,17 @@ namespace litehtml
+         virtual position begin_fixed(litehtml::uint_ptr /*hdc*/) { return {}; }
+         virtual void     end_fixed(litehtml::uint_ptr /*hdc*/) {}
+ 
++        // Sticky boxes are laid out and drawn where they are in the flow; the container moves them. It is
++        // told of each before it is drawn (with its subtree): its border box, and the box it stays in, both
++        // in the coordinates of document::draw(). sticky_shift() is how far it is moved now, without what
++        // moves a sticky box around it: hit tests ask it.
++        virtual void begin_sticky(litehtml::uint_ptr /*hdc*/, const std::shared_ptr<render_item>& /*el*/,
++                                  const position& /*box*/, const position& /*limit*/)
++        {
++        }
++        virtual void     end_sticky(litehtml::uint_ptr /*hdc*/) {}
++        virtual position sticky_shift(const render_item* /*el*/) { return {}; }
++
+         // CSS masking (https://drafts.csswg.org/css-masking-1/). litehtml calls push_mask() before
+         // drawing everything an element paints (its own box and its whole subtree) when the
+         // computed mask has at least one non-none layer, and pop_mask() after it. The container
+diff --git a/src/render_item.cpp b/src/render_item.cpp
+index 7d8a339..fa1d9cd 100644
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -1555,7 +1555,7 @@ bool litehtml::render_item::creates_stacking_context() const
+     }
+ 
+     const auto& css = src_el()->css();
+-    if(css.get_position() == element_position_fixed)
++    if(is_one_of(css.get_position(), element_position_fixed, element_position_sticky))
+     {
+         return true;
+     }
+@@ -1958,6 +1958,24 @@ void litehtml::render_item::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, co
+                                 draw_element_layer(el, hdc, origin.x, origin.y, clip, nullptr, nullptr, nullptr,
+                                                    nullptr);
+                                 container->end_fixed(hdc);
++                            } else if(child_position == element_position_sticky)
++                            {
++                                document_container* container = src_el()->get_document()->container();
++                                position            box       = el->pos();
++                                box                          += el->get_paddings();
++                                box                          += el->get_borders();
++                                box.x                        += pos.x;
++                                box.y                        += pos.y;
++                                const auto& margins           = el->get_margins();
++                                position    limit             = pos;
++                                limit.x                      += margins.left;
++                                limit.y                      += margins.top;
++                                limit.width                  -= margins.width();
++                                limit.height                 -= margins.height();
++                                container->begin_sticky(hdc, el, box, limit);
++                                draw_element_layer(el, hdc, pos.x, pos.y, clip, draw_clipping, child_cur, child_abs,
++                                                   child_fixed_clipping);
++                                container->end_sticky(hdc);
+                             } else
+                             {
+                                 draw_element_layer(el, hdc, pos.x, pos.y, clip, draw_clipping, child_cur, child_abs,
+@@ -2116,9 +2134,16 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
+                                     }
+                                 } else
+                                 {
+-                                    ret = el->get_element_by_point(el_pos.x, el_pos.y, client_x, client_y, doc_x, doc_y,
+-                                                                   check);
+-                                    if(!ret && el->is_point_inside(el_pos.x, el_pos.y) &&
++                                    position at = el_pos;
++                                    if(el->css().get_position() == element_position_sticky)
++                                    {
++                                        const position shift =
++                                            src_el()->get_document()->container()->sticky_shift(el.get());
++                                        at.x -= shift.x;
++                                        at.y -= shift.y;
++                                    }
++                                    ret = el->get_element_by_point(at.x, at.y, client_x, client_y, doc_x, doc_y, check);
++                                    if(!ret && el->is_point_inside(at.x, at.y) &&
+                                        el->is_point_visible(doc_x, doc_y, client_x, client_y))
+                                     {
+                                         if(!check || check(el))
