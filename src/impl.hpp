@@ -66,6 +66,15 @@ struct Task {
     std::function<void()> run;
 };
 
+// A script file on its way. Those a document names are asked for together and run in their order.
+struct ScriptLoad {
+    std::string url;
+    std::mutex mutex;
+    std::condition_variable arrived;
+    bool done = false;
+    HttpResponse response;
+};
+
 struct Frame {
     Browser::Impl *browser = nullptr;
     Frame *parent = nullptr;
@@ -87,9 +96,17 @@ struct Frame {
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
     JSValue hooks = JS_UNDEFINED;       // what the prelude returns: fire, error, proto, ...
     bool parsing = false;               // the initial, in-order script run
+    bool writing = false;               // document.write: what it adds during that run is part of it
     lxb_dom_node_t *current_script = nullptr;
     std::unordered_map<lxb_dom_node_t *, JSValue> wrappers;
     std::set<lxb_dom_node_t *> started_scripts;
+    std::unordered_map<lxb_dom_node_t *, std::shared_ptr<ScriptLoad>> script_loads;
+    std::vector<lxb_dom_node_t *> async_scripts;    // run as they arrive
+    std::deque<lxb_dom_node_t *> ordered_scripts;   // a script's, with async = false: run in the order they came
+    std::set<lxb_dom_node_t *> not_async;           // of the markup, or async was set to false: no async of their own
+    int load_waits = 0;                             // scripts its load event waits for
+    std::function<void()> on_complete;              // set while it waits
+    uint64_t navigation = 0;                        // an answer to an older one is dropped
     std::set<std::pair<lxb_dom_node_t *, std::string>> media_seen;
     std::map<lxb_dom_node_t *, Frame *> children;  // iframe element -> its frame
     bool observed = false;      // a MutationObserver watches: changes are told to the prelude
@@ -222,7 +239,7 @@ struct Browser::Impl {
     std::deque<std::function<void()>> inbox;
     std::mutex jobs_mutex;
     std::condition_variable jobs_cv;
-    std::deque<std::function<void()>> jobs;
+    std::deque<std::function<void()>> jobs, urgent_jobs;  // urgent: what the page waits for, not its pictures
     std::vector<std::thread> workers;
     std::vector<std::shared_ptr<WebSocket>> ended_sockets;  // stopped; their threads end soon
     int next_socket = 0;
@@ -230,6 +247,9 @@ struct Browser::Impl {
     int pending_requests = 0;
     void enqueue(std::function<void()> fn);  // any thread
     void wait_inbox(int64_t ms);
+    // Makes a request on a worker. arrived runs there, done on the engine thread (if the page is still the same).
+    void start_request(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(std::shared_ptr<HttpResponse>)> arrived,
+                       std::function<void(HttpResponse &)> done);
     // Makes the request on a worker; done runs on the engine thread, unless the frame has gone.
     void fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done);
     void work(std::function<void()> fn);  // runs fn on a worker thread
@@ -298,8 +318,11 @@ struct Browser::Impl {
     struct FormPost {
         std::string body, type;
     };
+    // given: the response, when it was asked for before.
     void load_frame(Frame *frame, const std::string &url, const std::string *srcdoc,
-                    const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form = nullptr);
+                    const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form = nullptr,
+                    HttpResponse *given = nullptr);
+    HttpRequest document_request(Frame *frame, const std::string &url, const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form);
     JSValue window_of(Frame *viewer, Frame *target);  // target's window as viewer's scripts see it
     Frame *seen_window(JSValueConst value);  // the frame whose window, or a view of it, value is; or null
     void forget_views(Frame *gone);          // a frame that will not load again
@@ -332,7 +355,16 @@ struct Browser::Impl {
     void start_worker(Frame *worker, const std::string &url, const std::string &code);
     void end_worker(Frame *parent, int id);
     void run_parser_scripts(Frame *frame);
-    void run_script(Frame *frame, lxb_dom_node_t *script, bool dynamic);
+    void run_script(Frame *frame, lxb_dom_node_t *script);
+    std::shared_ptr<ScriptLoad> load_script(Frame *frame, lxb_dom_node_t *script);  // starts it, or the one started
+    void start_script(Frame *frame, lxb_dom_node_t *script, bool now);  // one that a script put into the document
+    void script_done(Frame *frame);  // one the load event waited for
+    // Scripts with their code in them that joined the document: they run once the change is made, before the
+    // script that added them goes on.
+    std::vector<std::pair<Frame *, JSValue>> inline_scripts;
+    bool nested = false;  // called from a script: promises' jobs wait until it has ended
+    void run_arrived(Frame *frame);  // the async and ordered scripts that can run now
+    void wait_script(Frame *frame, ScriptLoad &load);
     // A subtree joined the document: start what browsers start (scripts, iframes, media requests).
     void connected(Frame *frame, lxb_dom_node_t *root, bool scripts_allowed);
     void attribute_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name);

@@ -710,7 +710,11 @@
   html('HTMLStyleElement', ['style'], (p) => { reflect(p, 'type'); reflect(p, 'media'); });
   html('HTMLScriptElement', ['script'], (p) => {
     reflect(p, 'src', 'src', 'url'); reflect(p, 'type'); reflect(p, 'charset'); reflect(p, 'crossOrigin', 'crossorigin');
-    reflect(p, 'integrity'); reflect(p, 'referrerPolicy', 'referrerpolicy'); reflect(p, 'async', 'async', 'bool');
+    reflect(p, 'integrity'); reflect(p, 'referrerPolicy', 'referrerpolicy');
+    define(p, 'async', function () { return this.hasAttribute('async') || native.scriptAsync(this); }, function (v) {
+      native.scriptAsync(this, false);
+      if (v) this.setAttribute('async', ''); else this.removeAttribute('async');
+    });
     reflect(p, 'defer', 'defer', 'bool'); reflect(p, 'noModule', 'nomodule', 'bool');
     define(p, 'text', function () { return this.textContent; }, function (v) { this.textContent = toStr(v); });
   });

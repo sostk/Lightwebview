@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I leaves it out
@@ -47,6 +49,7 @@ CASES = {
     "mutations.html": (["/stream/mutations-pass.m3u8"], ["mutations-fail"]),
     "clone.html": (["/stream/clone-pass.m3u8"], ["clone-fail"]),
     "frames.html": (["/stream/frames-pass.m3u8"], ["frames-fail"]),
+    "scripts.html": (["/stream/scripts-pass.m3u8"], ["scripts-fail"]),
     "wasm.html": (["/stream/wasm-pass.m3u8"], ["wasm-fail"]),
     "sites.html": (["/stream/sites-pass.m3u8"], ["sites-fail"]),
 }
@@ -80,6 +83,16 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
     # /login: a 302 that sets the session cookie; /account: "pass" if it came with the next request
     def do_GET(self):
+        if self.path.startswith("/slow.js"):  # ?ms=DELAY&say=TEXT
+            q = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+            time.sleep(int(q["ms"]) / 1000)
+            body = ("say(%s);" % json.dumps(q["say"])).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/login":
             self.send_response(302)
             self.send_header("Set-Cookie", "sid=7; Path=/")

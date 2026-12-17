@@ -244,7 +244,7 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
@@ -1111,6 +1111,13 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 JS_SetPropertyUint32(ctx, a, i++, JS_NewFloat64(ctx, v));
             return a;
         }
+        case N_SCRIPT_ASYNC: {  // (script): one made by a script is async until told otherwise; (script, false): told so
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            if (of == nullptr) return JS_FALSE;
+            if (argc > 1) of->not_async.insert(n);
+            return JS_NewBool(ctx, of->not_async.count(n) == 0);
+        }
         case N_COMPUTED_STYLE: {  // (element): [name, value, ...] or null; (element, "--name"): its value
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             Frame *of = frame_of_node(n);
@@ -1220,6 +1227,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("mseBuffered", 2, native, N_MSE_BUFFERED),
     JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
     JS_CFUNC_MAGIC_DEF("computedStyle", 2, native, N_COMPUTED_STYLE),
+    JS_CFUNC_MAGIC_DEF("scriptAsync", 2, native, N_SCRIPT_ASYNC),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
 };
@@ -1352,6 +1360,7 @@ Browser::Impl::~Impl() {
     // Requests never started (and answers never run) hold scripts' callbacks: free them while the runtime is
     // still there.
     jobs.clear();
+    urgent_jobs.clear();
     inbox.clear();
     tasks.clear();
     image_loads.clear();  // their callbacks hold script values: freed before the runtime
@@ -1366,7 +1375,7 @@ int64_t Browser::Impl::now_ms() const {
 }
 
 bool Browser::Impl::allow(Frame *frame, RequestKind kind, const std::string &method, const std::string &url, const HttpRequest *request) {
-    RequestInfo info{kind, method, url, frame != nullptr ? frame->url : std::string(), 0, {}};
+    RequestInfo info{kind, method, url, kind == RequestKind::Frame ? url : frame != nullptr ? frame->url : std::string(), 0, {}};
     if (request != nullptr) info.headers = request->headers;
     served.reset();
     bool ok = !(block && std::regex_search(url, *block));
@@ -1544,8 +1553,18 @@ void Browser::Impl::load_element(Frame *f, lxb_dom_node_t *n, Frame *child) {
     } else if (url.rfind("http", 0) != 0) {
         return;
     }
-    teardown(child);
-    load_frame(child, url, local ? &markup : nullptr, {});
+    const uint64_t navigation = ++child->navigation;
+    if (local) {
+        teardown(child);
+        load_frame(child, url, &markup, {});
+        return;
+    }
+    // The page goes on while it is on its way, and the frame stays as it is.
+    start_request(child, RequestKind::Frame, document_request(child, url, {}, nullptr), nullptr, [this, child, url, navigation](HttpResponse &r) {
+        if (child->navigation != navigation || child->parent == nullptr || child->parent->ctx == nullptr) return;
+        teardown(child);
+        load_frame(child, url, nullptr, {}, nullptr, &r);
+    });
 }
 
 void Browser::Impl::unload(Frame *f, lxb_dom_node_t *element) {
@@ -1576,6 +1595,18 @@ void Browser::Impl::leaving(Frame *f, lxb_dom_node_t *node, bool inside) {
 }
 
 void Browser::Impl::fire_blank_loads() {
+    if (blank_loads.empty() && inline_scripts.empty()) return;
+    const bool was_nested = nested;
+    nested = true;
+    while (!inline_scripts.empty()) {
+        const auto [f, el] = inline_scripts.front();
+        inline_scripts.erase(inline_scripts.begin());
+        lxb_dom_node_t *n = node_of(this, el);
+        Frame *running = active;
+        if (n != nullptr && f->ctx != nullptr && is_connected(n)) run_script(f, n);
+        active = running;
+        JS_FreeValueRT(rt, el);
+    }
     while (!blank_loads.empty()) {
         const auto [f, el] = blank_loads.back();
         blank_loads.pop_back();
@@ -1585,6 +1616,7 @@ void Browser::Impl::fire_blank_loads() {
         if (n != nullptr && is_connected(n) && (it == f->children.end() || !it->second->pending)) fire(f, el, "load");
         JS_FreeValueRT(rt, el);
     }
+    nested = was_nested;
 }
 
 void Browser::Impl::teardown(Frame *f) {
@@ -1667,6 +1699,12 @@ void Browser::Impl::teardown(Frame *f) {
     f->wrappers.clear();
     f->protos.clear();
     f->started_scripts.clear();
+    f->script_loads.clear();
+    f->async_scripts.clear();
+    f->ordered_scripts.clear();
+    f->not_async.clear();
+    f->load_waits = 0;
+    f->on_complete = nullptr;
     f->media_seen.clear();
     f->current_script = nullptr;
     if (f->selectors != nullptr) lxb_selectors_destroy(f->selectors, true);
@@ -1694,6 +1732,7 @@ void Browser::Impl::navigate(Frame *f, const std::string &url, std::shared_ptr<c
     // A form's POST goes to the server with the origin of the document that sent it.
     const std::string origin = form ? url_origin(f->url) : std::string();
     post(f, [this, f, url, parent, element, form, origin, html] {
+        ++f->navigation;
         teardown(f);
         f->parent = parent;
         f->element = element;
@@ -1715,8 +1754,22 @@ void Browser::reload() {
     if (b->main != nullptr) b->reload(b->main);
 }
 
+HttpRequest Browser::Impl::document_request(Frame *f, const std::string &url, const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form) {
+    HttpRequest req;
+    req.url = url;
+    req.headers = headers;
+    if (form != nullptr) {
+        req.method = "POST";
+        req.body = form->body;
+        req.headers.emplace_back("Content-Type", form->type);
+    }
+    if (f->parent != nullptr && !f->parent->referrer().empty()) req.headers.emplace_back("Referer", f->parent->referrer());
+    req.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    return req;
+}
+
 void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::string *srcdoc,
-                               const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form) {
+                               const std::vector<std::pair<std::string, std::string>> &headers, const FormPost *form, HttpResponse *given) {
     std::string html;
     f->url = url;
     f->no_scripts = f->parent != nullptr && f->parent->no_scripts;
@@ -1734,17 +1787,8 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     if (srcdoc != nullptr) {
         html = *srcdoc;
     } else {
-        HttpRequest req;
-        req.url = url;
-        req.headers = headers;
-        if (form != nullptr) {
-            req.method = "POST";
-            req.body = form->body;
-            req.headers.emplace_back("Content-Type", form->type);
-        }
-        if (f->parent != nullptr && !f->parent->referrer().empty()) req.headers.emplace_back("Referer", f->parent->referrer());
-        req.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        HttpResponse r = fetch(f, f->parent == nullptr ? RequestKind::Document : RequestKind::Frame, req);
+        HttpResponse r = given != nullptr ? std::move(*given)
+                                          : fetch(f, f->parent == nullptr ? RequestKind::Document : RequestKind::Frame, document_request(f, url, headers, form));
         if (r.status == 0 && f == main && result != nullptr) result->error = r.error.empty() ? "no response" : r.error;
         if (r.status != 0) {
             f->url = r.url;
@@ -1805,7 +1849,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     };
     ready(f, "interactive");
     if (url == "about:blank" && f->element != nullptr) return ready(f, "complete");  // there at once; its element's "load" has fired
-    post(f, [this, f, ready] {
+    f->on_complete = [this, f, ready] {
         ready(f, "complete");
         if (f == main && interactive) run_user_script(f, user_end, "lwv:user-end");
         if (f == main && interactive && opt.on_load_finished) opt.on_load_finished(f->url, "");
@@ -1815,7 +1859,8 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
             fire(parent, el, "load");
             JS_FreeValue(parent->ctx, el);
         }
-    });
+    };
+    if (f->load_waits == 0) post(f, std::move(f->on_complete)), f->on_complete = nullptr;
 }
 
 // A worker: an empty document under its creator, the prelude in worker form, then its script.
@@ -2019,6 +2064,7 @@ void Browser::Impl::report_rejections() {
 }
 
 void Browser::Impl::run_jobs() {
+    if (nested) return;
     for (int i = 0; i < 100000 && !out_of_time(); ++i) {
         JSContext *c = nullptr;
         const int r = JS_ExecutePendingJob(rt, &c);
@@ -2060,12 +2106,121 @@ void Browser::Impl::report_exception(Frame *f, const char *prefix, JSValueConst 
     if (opt.on_console) opt.on_console("error", text);
 }
 
+std::shared_ptr<ScriptLoad> Browser::Impl::load_script(Frame *f, lxb_dom_node_t *script) {
+    const std::string url = f->resolve(attr(script, "src"));
+    auto &known = f->script_loads[script];
+    if (known && known->url == url) return known;  // else its src, or <base>, changed since
+    auto load = known = std::make_shared<ScriptLoad>();
+    load->url = url;
+    auto finish = [load](HttpResponse r) {
+        {
+            std::lock_guard<std::mutex> lock(load->mutex);
+            load->response = std::move(r);
+            load->done = true;
+        }
+        load->arrived.notify_all();
+    };
+    if (url.empty()) {
+        finish({});
+        return load;
+    }
+    if (url.rfind("data:", 0) == 0) {
+        HttpResponse r;
+        r.status = 200;
+        r.body = data_url_bytes(url);
+        finish(std::move(r));
+        return load;
+    }
+    HttpRequest req;
+    req.url = url;
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    start_request(f, RequestKind::Script, std::move(req), [finish](const std::shared_ptr<HttpResponse> &r) { finish(std::move(*r)); },
+                  [this, f, gen = f->generation](HttpResponse &) {
+                      if (f->ctx != nullptr && f->generation == gen) run_arrived(f);
+                  });
+    return load;
+}
+
+static bool has_arrived(ScriptLoad &load) {
+    std::lock_guard<std::mutex> lock(load.mutex);
+    return load.done;
+}
+
+void Browser::Impl::script_done(Frame *f) {
+    if (--f->load_waits > 0 || !f->on_complete) return;
+    post(f, std::move(f->on_complete));
+    f->on_complete = nullptr;
+}
+
+// The scripts that need not wait for others, as they arrive, and the ordered ones up to the first on its way.
+void Browser::Impl::run_arrived(Frame *f) {
+    auto run = [this, f](lxb_dom_node_t *n) {
+        run_script(f, n);
+        if (f->ctx != nullptr) script_done(f);
+    };
+    for (bool ran = true; ran && f->ctx != nullptr;) {
+        ran = false;
+        for (size_t i = 0; i < f->async_scripts.size(); ++i) {
+            lxb_dom_node_t *n = f->async_scripts[i];
+            if (has_attr(n, "src") && !has_arrived(*load_script(f, n))) continue;
+            f->async_scripts.erase(f->async_scripts.begin() + static_cast<std::ptrdiff_t>(i));
+            run(n);
+            ran = true;
+            break;  // it may have changed the list
+        }
+        if (ran || f->ctx == nullptr || f->ordered_scripts.empty()) continue;
+        lxb_dom_node_t *n = f->ordered_scripts.front();
+        if (has_attr(n, "src") && !has_arrived(*load_script(f, n))) continue;
+        f->ordered_scripts.pop_front();
+        run(n);
+        ran = true;
+    }
+}
+
+// Until it is there; the scripts that wait for nobody run meanwhile, as in browsers.
+void Browser::Impl::wait_script(Frame *f, ScriptLoad &load) {
+    const int64_t from = now_ms();
+    int64_t busy = 0;
+    while (!has_arrived(load) && !stop_requested && (interactive || !out_of_time()) && f->ctx != nullptr) {
+        const int64_t at = now_ms();
+        if (interactive) deadline_ms = at + opt.script_timeout_ms;  // it limits scripts, not the network
+        run_arrived(f);
+        busy += now_ms() - at;
+        std::unique_lock<std::mutex> lock(load.mutex);
+        load.arrived.wait_for(lock, std::chrono::milliseconds(20), [&load] { return load.done; });
+    }
+    if (now_ms() - from - busy > 0) last_activity_ms = now_ms();
+    if (interactive) deadline_ms = now_ms() + opt.script_timeout_ms;
+}
+
 void Browser::Impl::run_parser_scripts(Frame *f) {
     lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);
-    while (f->ctx != nullptr && !out_of_time()) {
+    std::deque<lxb_dom_node_t *> deferred;
+    uint64_t seen = 0;
+    // Looks through the document: the files of all its scripts are asked for, and those to run as they arrive
+    // or at the end are put aside. Gives the first of the others.
+    auto look = [&]() -> lxb_dom_node_t * {
         lxb_dom_node_t *next = nullptr;
-        for (lxb_dom_node_t *n = root; n != nullptr && next == nullptr;) {
-            if (tag_name(n) == "script" && !f->started_scripts.count(n)) next = n;
+        const bool all = seen != f->dom_version + 1;  // else it looked since the last change
+        seen = f->dom_version + 1;
+        for (lxb_dom_node_t *n = root; n != nullptr && (all || next == nullptr);) {
+            bool module = false;
+            if (tag_name(n) == "script" && !f->started_scripts.count(n)) {
+                f->not_async.insert(n);
+                const bool runs = !f->no_scripts && runnable_type(n, &module);
+                const bool external = has_attr(n, "src");
+                if (runs && external) load_script(f, n);
+                if (runs && (external || module) && has_attr(n, "async")) {
+                    f->started_scripts.insert(n);
+                    f->async_scripts.push_back(n);
+                    ++f->load_waits;
+                } else if (runs && (module || (external && has_attr(n, "defer")))) {
+                    f->started_scripts.insert(n);
+                    deferred.push_back(n);
+                } else if (next == nullptr) {
+                    next = n;
+                }
+            }
             if (n->first_child != nullptr) {
                 n = n->first_child;
             } else {
@@ -2073,33 +2228,48 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
                 if (n != nullptr) n = n->next;
             }
         }
+        return next;
+    };
+    auto run = [&](lxb_dom_node_t *n) {
+        f->started_scripts.insert(n);
+        bool module = false;
+        if (has_attr(n, "src") && !f->no_scripts && runnable_type(n, &module)) {
+            const auto load = load_script(f, n);
+            wait_script(f, *load);
+            if (f->ctx == nullptr) return;
+        }
+        run_script(f, n);
+    };
+    while (f->ctx != nullptr && !out_of_time()) {
+        lxb_dom_node_t *next = look();
+        if (next == nullptr && !deferred.empty()) {
+            next = deferred.front();
+            deferred.pop_front();
+        }
         if (next == nullptr) break;
-        run_script(f, next, false);
+        run(next);
     }
+    if (f->ctx != nullptr) run_arrived(f);
 }
 
-void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script, bool dynamic) {
+void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
     f->started_scripts.insert(script);
     bool module = false;
     if (f->no_scripts || !runnable_type(script, &module)) return;
     std::string code, name;
     const bool external = has_attr(script, "src");
     if (external) {
-        name = f->resolve(attr(script, "src"));
-        HttpResponse r;
-        if (!name.empty()) {
-            HttpRequest req;
-            req.url = name;
-            if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
-            r = fetch(f, RequestKind::Script, req);
-        }
-        if (r.status < 200 || r.status >= 300) {
+        const auto load = load_script(f, script);
+        f->script_loads.erase(script);
+        std::lock_guard<std::mutex> lock(load->mutex);
+        name = load->url;
+        if (!load->done || load->response.status < 200 || load->response.status >= 300) {
             JSValue el = wrap(f, script);
             fire(f, el, "error");
             JS_FreeValue(f->ctx, el);
             return;
         }
-        code = std::move(r.body);
+        code = std::move(load->response.body);
     } else {
         code = text_content(script);
         name = f->url;
@@ -2127,7 +2297,27 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script, bool dynamic) {
         fire(f, el, "load");
         JS_FreeValue(f->ctx, el);
     }
-    (void)dynamic;
+}
+
+// One that a script put into the document: it runs when it arrives or, with async = false, in its turn.
+void Browser::Impl::start_script(Frame *f, lxb_dom_node_t *n, bool now) {
+    f->started_scripts.insert(n);
+    bool module = false;
+    if (f->no_scripts || !runnable_type(n, &module)) return;
+    const bool external = has_attr(n, "src");
+    if (!external && !module && now) {
+        inline_scripts.emplace_back(f, wrap(f, n));
+        return;
+    }
+    if (!external && !module) {
+        post(f, [this, f, n] { run_script(f, n); });
+        return;
+    }
+    if (external) load_script(f, n);
+    if (f->not_async.count(n) && !has_attr(n, "async")) f->ordered_scripts.push_back(n);
+    else f->async_scripts.push_back(n);
+    ++f->load_waits;
+    if (!external || has_arrived(*load_script(f, n))) post(f, [this, f] { run_arrived(f); });
 }
 
 void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allowed) {
@@ -2141,10 +2331,9 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
                 f->started_scripts.insert(n);  // innerHTML: never runs
                 return;
             }
-            if (f->parsing) return;  // the in-order run will reach it
+            if (f->parsing && f->writing) return;  // the in-order run will reach it
             if (!has_attr(n, "src") && text_content(n).empty()) return;  // runs when it gets text or src
-            f->started_scripts.insert(n);
-            post(f, [this, f, n] { run_script(f, n, true); });
+            start_script(f, n, true);
         } else if (tag == "iframe" || tag == "frame") {
             attribute_changed(f, n, "src");
         } else if (opt.media && (tag == "video" || tag == "audio")) {
@@ -2193,10 +2382,9 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
     const std::string tag = tag_name(n);
     if (!is_connected(n)) return;
     if (tag == "script") {
-        if ((name == "src" || name == "#text") && !f->parsing && !f->started_scripts.count(n)) {
+        if ((name == "src" || name == "#text") && !f->not_async.count(n) && !f->started_scripts.count(n)) {
             if (!has_attr(n, "src") && text_content(n).empty()) return;
-            f->started_scripts.insert(n);
-            post(f, [this, f, n] { run_script(f, n, true); });
+            start_script(f, n, false);
         }
         return;
     }
@@ -2254,17 +2442,21 @@ void Browser::Impl::wait_inbox(int64_t ms) {
     inbox_cv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return !inbox.empty(); });
 }
 
-void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done) {
+void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(std::shared_ptr<HttpResponse>)> arrived,
+                                  std::function<void(HttpResponse &)> done) {
+    const uint64_t ep = epoch;
+    std::shared_ptr<HttpResponse> ready;
     if (!allow(frame, kind, request.method, request.url, &request)) {
-        post(frame, [done] {
-            HttpResponse r;
-            r.error = "blocked";
-            done(r);
-        });
-        return;
+        ready = std::make_shared<HttpResponse>();
+        ready->error = "blocked";
+    } else if (served) {
+        ready = std::move(served);
     }
-    if (served) {
-        post(frame, [done, given = std::move(served)] { done(*given); });
+    if (ready) {
+        if (arrived) arrived(ready);
+        post(nullptr, [this, ep, done, ready] {
+            if (ep == epoch) done(*ready);
+        });
         return;
     }
     const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
@@ -2272,38 +2464,43 @@ void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest requ
     ensure_workers();
     ++pending_requests;
     request.cancel = &quitting;
-    const uint64_t gen = frame != nullptr ? frame->generation : 0;
-    const uint64_t ep = epoch;
-    const std::string ua = opt.user_agent;
-    auto job = [this, frame, gen, ep, request, done, index, log_to, ua] {
+    auto job = [this, ep, request, arrived, done, index, log_to, ua = opt.user_agent] {
         auto r = std::make_shared<HttpResponse>(Http::perform(request, &jar, ua));
-        const std::string asked = request.url;
-        enqueue([this, frame, gen, ep, r, done, index, log_to, asked] {
+        const long status = r->status;
+        if (arrived) arrived(r);
+        enqueue([this, ep, r, status, done, index, log_to, asked = request.url] {
             --pending_requests;
             if (ep != epoch) return;  // an older page
-            if (log_to != nullptr && log_to == result && index < result->requests.size() &&
-                result->requests[index].url == asked) {
-                result->requests[index].status = r->status;
+            if (log_to != nullptr && log_to == result && index < result->requests.size() && result->requests[index].url == asked) {
+                result->requests[index].status = status;
             } else if (log_to != nullptr && log_to == result) {
                 for (size_t i = result->requests.size(); i-- > 0;) {
                     if (result->requests[i].status == 0 && result->requests[i].url == asked) {
-                        result->requests[i].status = r->status;
+                        result->requests[i].status = status;
                         break;
                     }
                 }
             }
             last_activity_ms = now_ms();
-            if (frame != nullptr && (frame->ctx == nullptr || frame->generation != gen)) return;
-            active = frame;
             done(*r);
             run_jobs();
         });
     };
     {
         std::lock_guard<std::mutex> lock(jobs_mutex);
-        jobs.push_back(std::move(job));
+        const bool urgent = kind != RequestKind::Image && kind != RequestKind::Media && kind != RequestKind::Other;
+        (urgent ? urgent_jobs : jobs).push_back(std::move(job));
     }
     jobs_cv.notify_one();
+}
+
+void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done) {
+    const uint64_t gen = frame != nullptr ? frame->generation : 0;
+    start_request(frame, kind, std::move(request), nullptr, [this, frame, gen, done = std::move(done)](HttpResponse &r) {
+        if (frame != nullptr && (frame->ctx == nullptr || frame->generation != gen)) return;
+        active = frame;
+        done(r);
+    });
 }
 
 int Browser::Impl::open_socket(Frame *f, WebSocket::Request request, const std::shared_ptr<Held> &callback) {
@@ -2351,16 +2548,17 @@ int Browser::Impl::open_socket(Frame *f, WebSocket::Request request, const std::
 
 void Browser::Impl::ensure_workers() {
     if (!workers.empty()) return;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         workers.emplace_back([this] {
             for (;;) {
                 std::function<void()> job;
                 {
                     std::unique_lock<std::mutex> lock(jobs_mutex);
-                    jobs_cv.wait(lock, [this] { return quitting || !jobs.empty(); });
+                    jobs_cv.wait(lock, [this] { return quitting || !jobs.empty() || !urgent_jobs.empty(); });
                     if (quitting) return;
-                    job = std::move(jobs.front());
-                    jobs.pop_front();
+                    auto &from = urgent_jobs.empty() ? jobs : urgent_jobs;
+                    job = std::move(from.front());
+                    from.pop_front();
                 }
                 job();
             }

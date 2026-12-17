@@ -1,0 +1,52 @@
+<!DOCTYPE html><html><head><title>Scripts: the order they run in, with files that take their time</title>
+<script>
+const order = [], t0 = performance.now();
+const say = (what) => order.push(what);
+addEventListener('DOMContentLoaded', () => say('DOMContentLoaded'));
+addEventListener('load', () => { say('load'); finish(); });
+</script>
+<script async src="/slow.js?ms=250&say=async-slow"></script>
+<script async src="/slow.js?ms=20&say=async-quick"></script>
+<script defer src="/slow.js?ms=10&say=defer-1"></script>
+<script type="module">say('module')</script>
+<script defer src="/slow.js?ms=1&say=defer-2"></script>
+<script src="/slow.js?ms=150&say=first" onload="say('first loaded')"></script>
+<script>say('inline after first')</script>
+<script>
+// Put in by a script: not waited for. With code in it, it runs at once.
+const add = (src, async) => { const s = document.createElement('script'); if (async !== undefined) s.async = async; s.src = src; document.head.appendChild(s); return s; };
+const made = document.createElement('script');
+say('async of a made one ' + made.async + ' ' + document.querySelector('script[defer]').async);
+made.async = false; say('then ' + made.async + ' ' + made.hasAttribute('async'));
+add('/slow.js?ms=200&say=ordered-1', false);
+add('/slow.js?ms=1&say=ordered-2', false);
+add('/slow.js?ms=330&say=added').onload = () => say('added loaded');
+add('/missing.js').onerror = () => say('missing');
+const now = document.createElement('script');
+now.textContent = "window.ran = 1; Promise.resolve().then(() => say('its promise')); say('inline added ' + (document.currentScript === now))";
+document.head.appendChild(now);
+say('right after ' + window.ran);
+document.write('<script src="/slow.js?ms=30&say=written"><\/script><script>say("inline written")<\/script>');
+say('after write');
+</script>
+<script src="/slow.js?ms=100&say=second"></script>
+</head><body><p id="p">x</p>
+<script>say('body ' + !!document.getElementById('p'))</script>
+<script>
+function finish() {
+  const took = performance.now() - t0;
+  // Those not waited for come when they come: what matters is what came before what.
+  const before = (...names) => names.every((n, i) => order.includes(n) && (i === 0 || order.indexOf(names[i - 1]) < order.indexOf(n)));
+  const checks = {
+    parser: before('first', 'first loaded', 'inline after first', 'inline added true', 'right after 1', 'after write', 'its promise', 'written', 'inline written', 'second', 'body true', 'defer-1', 'module', 'defer-2', 'DOMContentLoaded', 'load'),
+    async: before('async-quick', 'first') && before('async-quick', 'async-slow', 'load'),
+    ordered: before('ordered-1', 'ordered-2', 'load'),
+    added: before('added', 'added loaded', 'load') && before('missing', 'load'),
+    property: before('async of a made one true false', 'then false false'),
+    together: took < 700,  // one after another: over 1,100 ms
+  };
+  const bad = Object.keys(checks).filter((k) => !checks[k]);
+  console.log(order.join(' | ') + ' ' + bad.join());
+  fetch('/stream/' + (bad.length ? 'scripts-fail' : 'scripts-pass') + '.m3u8');
+}
+</script></body></html>

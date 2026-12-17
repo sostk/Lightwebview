@@ -712,7 +712,9 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             // Written scripts run: in order with the page's own when it is still loading (the in-order
             // run finds them), otherwise as dynamic scripts.
             put_in(f, moved);
+            f->writing = true;
             for (lxb_dom_node_t *m : moved) b->connected(f, m, true);
+            f->writing = false;
             b->fire_blank_loads();
             return JS_UNDEFINED;
         }
@@ -916,6 +918,16 @@ std::string serialize(lxb_dom_node_t *node, bool outer) {
 }
 
 void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
+    frame->script_loads.erase(node);
+    frame->not_async.erase(node);
+    auto &any = frame->async_scripts;
+    auto &ordered = frame->ordered_scripts;
+    const size_t waiting = any.size() + ordered.size();
+    if (waiting > 0) {
+        any.erase(std::remove(any.begin(), any.end(), node), any.end());
+        ordered.erase(std::remove(ordered.begin(), ordered.end(), node), ordered.end());
+        if (any.size() + ordered.size() < waiting && frame->ctx != nullptr) frame->browser->script_done(frame);
+    }
     if (!frame->changes.empty()) frame->changes.erase(node);  // a removed node: its parent is listed
     if (!frame->values.empty()) frame->values.erase(node);
     if (frame->focused == node) frame->focused = nullptr;
