@@ -2086,6 +2086,45 @@ bool Browser::Impl::eval(Frame *f, const std::string &code, const std::string &f
     return true;
 }
 
+// eval() for a script from the network, kept in its compiled form too: reading that takes a tenth of the time.
+bool Browser::Impl::eval_kept(Frame *f, const std::string &code, const std::string &filename) {
+    constexpr size_t kLeast = 16384;  // smaller ones compile in no time
+    if (!cache || code.size() < kLeast) return eval(f, code, filename);
+    active = f;
+    JSContext *ctx = f->ctx;
+    const std::string key = compiled_key(filename, code.data(), code.size());
+    std::string kept;
+    JSValue fn = JS_UNDEFINED;
+    if (cache->load(key, &kept)) {
+        fn = JS_ReadObjectWithSource(ctx, reinterpret_cast<const uint8_t *>(kept.data()), kept.size(), JS_READ_OBJ_BYTECODE, code.data(), code.size());
+        if (JS_IsException(fn)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            fn = JS_UNDEFINED;
+        }
+    }
+    if (JS_IsUndefined(fn)) {
+        fn = JS_Eval(ctx, code.c_str(), code.size(), filename.c_str(), JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(fn)) {
+            report_exception(f);
+            return false;
+        }
+        size_t size = 0;
+        if (uint8_t *bytes = JS_WriteObject(ctx, &size, fn, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_SOURCE_REF)) {
+            cache->save(key, std::string(reinterpret_cast<const char *>(bytes), size));
+            js_free(ctx, bytes);
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    JSValue r = JS_EvalFunction(ctx, fn);
+    if (JS_IsException(r)) {
+        report_exception(f);
+        return false;
+    }
+    JS_FreeValue(ctx, r);
+    return true;
+}
+
 void Browser::Impl::report_rejections() {
     const std::vector<Rejection> now = std::move(rejections);
     rejections.clear();
@@ -2290,6 +2329,7 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
     bool module = false;
     if (f->no_scripts || !runnable_type(script, &module)) return;
     std::string code, name;
+    bool keep = false;
     const bool external = has_attr(script, "src");
     if (external) {
         const auto load = load_script(f, script);
@@ -2303,6 +2343,7 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
             return;
         }
         code = std::move(load->response.body);
+        keep = HttpCache::keepable(load->response);
     } else {
         code = text_content(script);
         name = f->url;
@@ -2319,6 +2360,8 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
         }
         if (JS_IsException(r)) report_exception(f);
         JS_FreeValue(f->ctx, r);
+    } else if (keep) {
+        eval_kept(f, code, name);
     } else {
         eval(f, code, name);
     }

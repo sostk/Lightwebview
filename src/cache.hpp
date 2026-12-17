@@ -29,6 +29,8 @@ class HttpCache {
     void store(const HttpRequest &request, const HttpResponse &response);
     void clear();
 
+    // False: the server said to keep nothing of it.
+    static bool keepable(const HttpResponse &response);
     // Something of the engine's own under a key (not a URL), such as a script's compiled form.
     bool load(const std::string &key, std::string *out) const;
     void save(const std::string &key, const std::string &data);

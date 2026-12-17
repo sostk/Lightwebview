@@ -131,6 +131,11 @@ or stop the page when a URL it wants appears.
   as their `Cache-Control`, `Expires`, `ETag`, `Last-Modified` and `Vary` allow, for later pages and runs, in any
   number of processes at once. Nothing is kept on a guess (no freshness from `Last-Modified`), nor any answer that
   sets a cookie. Unlike desktop browsers' it is not split by the top document's site.
+- Compiled scripts are kept in the same folder: the prelude, and scripts from the network of 16 KB or more unless
+  their server said `no-store`. Reading one takes a tenth of compiling it. It is found by the script's URL, the
+  SHA-256 of its text and that of the QuickJS sources, so neither a changed script nor another build gets it. The
+  folder has to be the engine's alone: QuickJS trusts what it reads there. Inline scripts and modules are compiled
+  each time.
 
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
 text selection, seeking from the media controls, italic and

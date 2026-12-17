@@ -235,6 +235,13 @@ void HttpCache::store(const HttpRequest &request, const HttpResponse &response) 
     write_checked(path, head + std::to_string(count) + "\n" + list + response.body);
 }
 
+bool HttpCache::keepable(const HttpResponse &response) {
+    for (const std::string &d : items(response.header("cache-control"))) {
+        if (d == "no-store") return false;
+    }
+    return true;
+}
+
 // A key cannot be a URL: it has a space in front.
 bool HttpCache::load(const std::string &key, std::string *out) const {
     if (!read_checked(path_for(" " + key), out) || out->compare(0, key.size() + 1, key + "\n") != 0) return false;
