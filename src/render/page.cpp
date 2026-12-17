@@ -157,6 +157,28 @@ struct Page::Impl {
     lxb_dom_node_t *focus_seen = nullptr, *focus_asked = nullptr;  // focused at the last list; by Page::focus
     uint64_t page_moves = 0;
     void call(const char *hook, JSValue arg, Frame *f = nullptr);  // hooks.<hook>(arg) of f (the main frame)
+
+    // Small pictures of controls, by their colour: the arrow of a <select>, the mark of what is chosen.
+    std::map<std::pair<const char *, uint32_t>, std::shared_ptr<const Image>> control_icons;
+    std::shared_ptr<const Image> control_icon(const char *path, Color c) {
+        auto &icon = control_icons[{path, static_cast<uint32_t>(c.r << 16 | c.g << 8 | c.b)}];
+        if (!icon) {
+            char ink[8];
+            std::snprintf(ink, sizeof ink, "#%02x%02x%02x", c.r, c.g, c.b);
+            if (auto pic = Svg::parse(std::string("<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='") +
+                                      path + "' fill='" + ink + "'/></svg>"))
+                icon = pic->raster(48, 48, c, Svg::Fill::Keep, {}, kSvgDensity);
+        }
+        return icon;
+    }
+    std::shared_ptr<const Image> arrow(Color c) {
+        static const char kPath[] = "M2 7h20L12 18z";
+        return control_icon(kPath, c);
+    }
+    std::shared_ptr<const Image> tick(Color c) {
+        static const char kPath[] = "M9.2 16.6 4.9 12.3 3.5 13.7l5.7 5.7L21 7.6l-1.4-1.4z";
+        return control_icon(kPath, c);
+    }
 };
 
 class View : public litehtml::document_container {
@@ -443,6 +465,27 @@ class View : public litehtml::document_container {
     litehtml::pixel_t get_default_font_size() const override { return 16; }
     const char *get_default_font_name() const override { return "sans-serif"; }
 
+    // The arrow of a <select>: square, in the middle of the marker's box.
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
+                              const litehtml::clipping *clip) override {
+        Op op;
+        op.kind = Op::Kind::Image;
+        op.image = page_.arrow(color_of(color, 1));
+        const Box m = box_of(pos);
+        const float side = std::max(m.w, m.h);
+        op.box = Box{m.x + (m.w - side) / 2, m.y + (m.h - side) / 2, side, side};
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        if (op.image) push(op, clip);
+    }
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
+                              const litehtml::clipping *clip) override {
+        Op op;
+        op.kind = Op::Kind::Image;
+        op.image = page_.tick(color_of(color, 1));
+        op.box = box_of(pos);
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        if (op.image) push(op, clip);
+    }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker &m, const litehtml::clipping *clip) override {
         if (m.image_id) {
             draw_image_id(*m.image_id, box_of(m.pos), clip);
@@ -736,22 +779,6 @@ class View : public litehtml::document_container {
     void push_opacity(litehtml::uint_ptr, float o) override { opacity_.push_back(opacity() * o); }
     void pop_opacity(litehtml::uint_ptr) override {
         if (opacity_.size() > 1) opacity_.pop_back();
-    }
-    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
-                              const litehtml::clipping *clip) override {
-        Op op;
-        op.kind = Op::Kind::Fill;
-        op.box = Box{pos.x + pos.width / 4, pos.y + pos.height / 3, pos.width / 2, pos.height / 3};
-        op.color = color_of(color, opacity());
-        push(op, clip);
-    }
-    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
-                              const litehtml::clipping *clip) override {
-        Op op;
-        op.kind = Op::Kind::Fill;
-        op.box = Box{pos.x + pos.width / 4, pos.y + pos.height / 4, pos.width / 2, pos.height / 2};
-        op.color = color_of(color, opacity());
-        push(op, clip);
     }
     void set_caption(const char *caption) override { title_ = caption != nullptr ? caption : ""; }
     void set_base_url(const char *) override {}
