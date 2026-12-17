@@ -59,10 +59,43 @@ video { background: #000; }
 audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
 audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
 details, summary, main, search, hgroup { display: block; }
+ol[lwv-type="a"] { list-style-type: lower-alpha; }
+ol[lwv-type="A_"] { list-style-type: upper-alpha; }
+ol[lwv-type="i"] { list-style-type: lower-roman; }
+ol[lwv-type="I_"] { list-style-type: upper-roman; }
 )css";
 
 Color color_of(const litehtml::web_color &c, float opacity) {
     return Color{c.red, c.green, c.blue, static_cast<uint8_t>(std::lround(c.alpha * opacity))};
+}
+
+// A list item's number as its list-style-type writes it (decimal for the scripts not known here).
+std::string list_number(litehtml::list_style_type type, int n) {
+    using namespace litehtml;
+    const bool upper = type == list_style_type_upper_alpha || type == list_style_type_upper_latin || type == list_style_type_upper_roman;
+    std::string out;
+    switch (type) {
+        case list_style_type_lower_alpha:
+        case list_style_type_lower_latin:
+        case list_style_type_upper_alpha:
+        case list_style_type_upper_latin:
+            for (int k = n; k > 0; k = (k - 1) / 26) out.insert(out.begin(), static_cast<char>((upper ? 'A' : 'a') + (k - 1) % 26));
+            break;
+        case list_style_type_lower_roman:
+        case list_style_type_upper_roman: {
+            static const std::pair<int, const char *> kRoman[] = {{1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"}, {90, "xc"}, {50, "l"},
+                                                                  {40, "xl"}, {10, "x"}, {9, "ix"}, {5, "v"}, {4, "iv"}, {1, "i"}};
+            if (n > 0 && n < 4000)
+                for (int k = n; const auto &[v, t] : kRoman)
+                    for (; k >= v; k -= v) out += t;
+            if (upper)
+                for (char &c : out) c = static_cast<char>(c - 'a' + 'A');
+            break;
+        }
+        case list_style_type_decimal_leading_zero: return (n >= 0 && n < 10 ? "0" : "") + std::to_string(n);
+        default: break;
+    }
+    return out.empty() ? std::to_string(n) : out;
 }
 
 Box box_of(const litehtml::position &p) { return Box{p.x, p.y, p.width, p.height}; }
@@ -530,7 +563,7 @@ class View : public litehtml::document_container {
                     const auto &e = page_.font_entries[m.font - 1];
                     op.kind = Op::Kind::Text;
                     op.font = e.handle;
-                    op.text = std::to_string(m.index) + ".";
+                    op.text = list_number(m.marker_type, m.index) + ".";
                     const float w = page_.fonts.width(e.handle, op.text);
                     op.box = Box{m.pos.x + m.pos.width - w, m.pos.y + e.info.ascent, w, m.pos.height};
                     push(op, clip);
@@ -1786,6 +1819,10 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             std::string first = attrs["srcset"];
             first = first.substr(first.find_first_not_of(" \t\n"));
             attrs["src"] = first.substr(0, first.find_first_of(" \t\n,"));
+        }
+        if (tag == "ol" && attrs.count("type")) {  // type="a" and "A" differ, which selectors do not tell
+            const std::string t = attrs["type"];
+            attrs["lwv-type"] = t == "A" || t == "I" ? t + "_" : t;
         }
         if (tag == "option") {  // chosen by a script or in the list, whatever its attribute says
             if (auto v = frame_->values.find(c); v != frame_->values.end()) {
