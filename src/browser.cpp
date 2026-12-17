@@ -244,7 +244,7 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
@@ -1111,6 +1111,22 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 JS_SetPropertyUint32(ctx, a, i++, JS_NewFloat64(ctx, v));
             return a;
         }
+        case N_COMPUTED_STYLE: {  // (element): [name, value, ...] or null; (element, "--name"): its value
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            if (of == nullptr || !b->computed_style) return JS_NULL;
+            if (argc > 1) {
+                const std::string v = b->custom_property(of, n, arg(1));
+                return JS_NewStringLen(ctx, v.data(), v.size());
+            }
+            JSValue a = JS_NewArray(ctx);
+            uint32_t i = 0;
+            for (const auto &[name, v] : b->computed_style(of, n)) {
+                JS_SetPropertyUint32(ctx, a, i++, JS_NewStringLen(ctx, name.data(), name.size()));
+                JS_SetPropertyUint32(ctx, a, i++, JS_NewStringLen(ctx, v.data(), v.size()));
+            }
+            return a;
+        }
         case N_SCROLL_TO: {
             double x = 0, y = 0;
             if (argc > 0) JS_ToFloat64(ctx, &x, argv[0]);
@@ -1203,6 +1219,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("mseEnd", 2, native, N_MSE_END),
     JS_CFUNC_MAGIC_DEF("mseBuffered", 2, native, N_MSE_BUFFERED),
     JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
+    JS_CFUNC_MAGIC_DEF("computedStyle", 2, native, N_COMPUTED_STYLE),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
 };

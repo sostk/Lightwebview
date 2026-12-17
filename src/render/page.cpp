@@ -506,6 +506,157 @@ class View : public litehtml::document_container {
     }
 
     // For rect_of's node: its borders and the size of what is in it.
+    // getComputedStyle: sizes in pixels where the element has a box, as its styles say where it has none.
+    std::vector<std::pair<std::string, std::string>> computed_style(lxb_dom_node_t *node) const {
+        std::vector<std::pair<std::string, std::string>> out;
+        const auto found = el_of_.find(node);
+        if (found == el_of_.end()) return out;
+        const auto &el = found->second;
+        const litehtml::css_properties &c = el->css();
+        const auto ri = el->get_render_item();
+        auto number = [](double v) {
+            char s[32];
+            std::snprintf(s, sizeof s, "%.4f", v);
+            std::string t = s;
+            t.erase(t.find_last_not_of('0') + 1);
+            if (t.back() == '.') t.pop_back();
+            return t == "-0" ? std::string("0") : t;
+        };
+        auto px = [&](double v) { return number(v) + "px"; };
+        auto set = [&](const char *name, std::string v) { out.emplace_back(name, std::move(v)); };
+        auto word = [](const auto &names, auto v) { return static_cast<size_t>(v) < std::size(names) ? std::string(names[static_cast<size_t>(v)]) : std::string(); };
+        const litehtml::web_color text = c.get_color();
+        auto color = [&](litehtml::web_color v) {
+            if (v.is_current_color) v = text;
+            const std::string rgb = std::to_string(v.red) + ", " + std::to_string(v.green) + ", " + std::to_string(v.blue);
+            if (v.alpha == 255) return "rgb(" + rgb + ")";
+            const double two = std::round(v.alpha / 255.0 * 100) / 100;  // as few digits as say the same
+            return "rgba(" + rgb + ", " + number(std::lround(two * 255) == v.alpha ? two : std::round(v.alpha / 255.0 * 1000) / 1000) + ")";
+        };
+        auto length = [&](const litehtml::css_length &l, const char *word_for_none) {
+            if (l.is_predefined()) return std::string(word_for_none);
+            if (l.units() == litehtml::css_units_percentage) return number(l.val()) + "%";
+            return px(l.val());
+        };
+        const bool boxed = ri != nullptr && c.get_display() != litehtml::display_inline && c.get_display() != litehtml::display_none;
+        // Pictures are inline on the web; here their box is an inline-block's.
+        const bool picture = node->local_name == LXB_TAG_IMG || node->local_name == LXB_TAG_VIDEO || node->local_name == LXB_TAG_IFRAME || node->local_name == LXB_TAG_CANVAS;
+        set("display", picture && c.get_display() == litehtml::display_inline_block ? "inline" : word(litehtml::style_display_strings, c.get_display()));
+        const auto up_el = el->parent();
+        const auto up_display = up_el ? up_el->css().get_display() : litehtml::display_block;
+        const bool item = up_display == litehtml::display_flex || up_display == litehtml::display_inline_flex || up_display == litehtml::display_grid || up_display == litehtml::display_inline_grid;
+        const char *least = item ? "auto" : "0px";
+        set("visibility", word(litehtml::visibility_strings, c.get_visibility()));
+        set("position", word(litehtml::element_position_strings, c.get_position()));
+        set("float", word(litehtml::element_float_strings, c.get_float()));
+        set("clear", word(litehtml::element_clear_strings, c.get_clear()));
+        set("box-sizing", word(litehtml::box_sizing_strings, c.get_box_sizing()));
+        set("overflow-x", word(litehtml::overflow_strings, c.get_overflow_x()));
+        set("overflow-y", word(litehtml::overflow_strings, c.get_overflow_y()));
+        set("overflow", out[out.size() - 2].second == out.back().second ? out.back().second : out[out.size() - 2].second + " " + out.back().second);
+        set("opacity", number(std::round(c.get_opacity() * 1e6) / 1e6));
+        set("order", std::to_string(c.get_order()));
+        double w = 0, h = 0;
+        if (boxed) {
+            const auto &bd = ri->get_borders();
+            const auto &pd = ri->get_paddings();
+            w = static_cast<double>(ri->pos().width);
+            h = static_cast<double>(ri->pos().height);
+            if (c.get_box_sizing() == litehtml::box_sizing_border_box) {
+                w += static_cast<double>(bd.left + bd.right + pd.left + pd.right);
+                h += static_cast<double>(bd.top + bd.bottom + pd.top + pd.bottom);
+            }
+        }
+        set("width", boxed ? px(w) : length(c.get_width(), "auto"));
+        set("height", boxed ? px(h) : length(c.get_height(), "auto"));
+        set("min-width", length(c.get_min_width(), least));
+        set("min-height", length(c.get_min_height(), least));
+        set("max-width", length(c.get_max_width(), "none"));
+        set("max-height", length(c.get_max_height(), "none"));
+        const char *sides[] = {"top", "right", "bottom", "left"};
+        auto four = [&](const std::string &prefix, const std::string &suffix, const std::array<std::string, 4> &v, const char *together) {
+            for (int i = 0; i < 4; ++i) out.emplace_back(prefix + sides[i] + suffix, v[static_cast<size_t>(i)]);
+            std::string all = v[0];
+            if (v[1] != v[3]) all += " " + v[1] + " " + v[2] + " " + v[3];
+            else if (v[0] != v[2]) all += " " + v[1] + " " + v[2];
+            else if (v[0] != v[1]) all += " " + v[1];
+            set(together, all);
+        };
+        const auto &m = c.get_margins();
+        const auto &p = c.get_padding();
+        const auto &b = c.get_borders();
+        if (ri != nullptr) {
+            const auto &um = ri->get_margins();
+            const auto &up = ri->get_paddings();
+            // As declared, not as they collapsed; what auto and percentages came to is in the box.
+            auto used = [&](const litehtml::css_length &l, double v) { return l.is_predefined() || l.units() == litehtml::css_units_percentage || l.is_expression() ? px(v) : px(l.val()); };
+            four("margin-", "", {used(m.top, um.top), used(m.right, um.right), used(m.bottom, um.bottom), used(m.left, um.left)}, "margin");
+            four("padding-", "", {px(up.top), px(up.right), px(up.bottom), px(up.left)}, "padding");
+        } else {
+            four("margin-", "", {length(m.top, "auto"), length(m.right, "auto"), length(m.bottom, "auto"), length(m.left, "auto")}, "margin");
+            four("padding-", "", {length(p.top, "0px"), length(p.right, "0px"), length(p.bottom, "0px"), length(p.left, "0px")}, "padding");
+        }
+        auto line = [&](const litehtml::css_border &x) { return x.style == litehtml::border_style_none || x.style == litehtml::border_style_hidden ? std::string("0px") : px(x.width.val()); };
+        auto style = [&](const litehtml::css_border &x) { return word(litehtml::border_style_strings, x.style); };
+        four("border-", "-width", {line(b.top), line(b.right), line(b.bottom), line(b.left)}, "border-width");
+        four("border-", "-style", {style(b.top), style(b.right), style(b.bottom), style(b.left)}, "border-style");
+        four("border-", "-color", {color(b.top.color), color(b.right.color), color(b.bottom.color), color(b.left.color)}, "border-color");
+        set("border-top-left-radius", length(b.radius.top_left_x, "0px"));
+        set("border-top-right-radius", length(b.radius.top_right_x, "0px"));
+        set("border-bottom-right-radius", length(b.radius.bottom_right_x, "0px"));
+        set("border-bottom-left-radius", length(b.radius.bottom_left_x, "0px"));
+        const auto &at = c.get_offsets();
+        set("top", length(at.top, "auto"));
+        set("right", length(at.right, "auto"));
+        set("bottom", length(at.bottom, "auto"));
+        set("left", length(at.left, "auto"));
+        set("color", color(text));
+        set("background-color", color(c.get_bg().m_color));
+        set("outline-style", word(litehtml::border_style_strings, c.get_outline().style));
+        set("outline-width", line(c.get_outline()));
+        set("outline-color", color(c.get_outline().color));
+        const auto &font = c.get_font_description();
+        set("font-family", font.family);
+        set("font-size", px(static_cast<double>(c.get_font_size())));
+        set("font-weight", std::to_string(font.weight));
+        set("font-style", word(litehtml::font_style_strings, font.style));
+        set("line-height", c.line_height().css_value.is_predefined() ? "normal" : px(static_cast<double>(c.line_height().computed_value)));
+        set("text-align", c.get_text_align() == litehtml::text_align_left ? "start" : word(litehtml::text_align_strings, c.get_text_align()));
+        set("text-transform", word(litehtml::text_transform_strings, c.get_text_transform()));
+        set("text-indent", length(c.get_text_indent(), "0px"));
+        std::string lines;
+        if (font.decoration_line & litehtml::text_decoration_line_underline) lines += " underline";
+        if (font.decoration_line & litehtml::text_decoration_line_overline) lines += " overline";
+        if (font.decoration_line & litehtml::text_decoration_line_line_through) lines += " line-through";
+        set("text-decoration-line", lines.empty() ? "none" : lines.substr(1));
+        set("text-decoration", out.back().second);
+        set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
+        set("vertical-align", word(litehtml::vertical_align_strings, c.get_vertical_align()));
+        set("direction", word(litehtml::css_direction_strings, c.get_direction()));
+        set("cursor", c.get_cursor().empty() ? "auto" : c.get_cursor());
+        set("flex-direction", word(litehtml::flex_direction_strings, c.get_flex_direction()));
+        set("flex-wrap", word(litehtml::flex_wrap_strings, c.get_flex_wrap()));
+        set("flex-grow", number(c.get_flex_grow()));
+        set("flex-shrink", number(c.get_flex_shrink()));
+        set("flex-basis", item ? length(c.get_flex_basis(), "auto") : "auto");
+        set("z-index", c.get_z_index() != 0 ? std::to_string(c.get_z_index()) : "auto");
+        set("column-gap", length(c.get_column_gap(), "normal"));
+        set("row-gap", length(c.get_row_gap(), "normal"));
+        set("list-style-type", word(litehtml::list_style_type_strings, c.get_list_style_type()));
+        set("table-layout", word(litehtml::table_layout_strings, c.get_table_layout()));
+        set("border-collapse", word(litehtml::border_collapse_strings, c.get_border_collapse()));
+        return out;
+    }
+    std::string custom_property(lxb_dom_node_t *node, const std::string &name) const {
+        for (auto found = el_of_.find(node); found != el_of_.end() && node != nullptr; found = el_of_.find(node)) {
+            for (auto el = found->second; el; el = el->parent()) {
+                litehtml::css_token_vector value;
+                if (el->get_custom_property(litehtml::_id(name), value)) return litehtml::get_repr(value, 0, -1, true);
+            }
+            break;
+        }
+        return {};
+    }
     void measure(lxb_dom_node_t *node, Browser::Impl::LayoutBox &out) const {
         const auto &el = el_of_.find(node)->second;
         auto ri = el->get_render_item();
@@ -2496,6 +2647,16 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
+    p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n) {
+        p->lay_out_for_script(f);
+        auto it = p->views.find(f);
+        return it != p->views.end() ? it->second->computed_style(n) : std::vector<std::pair<std::string, std::string>>();
+    };
+    p->b.custom_property = [p](Frame *f, lxb_dom_node_t *n, const std::string &name) {
+        p->lay_out_for_script(f);
+        auto it = p->views.find(f);
+        return it != p->views.end() ? it->second->custom_property(n, name) : std::string();
+    };
     p->b.frame_view = [p](Frame *f) {
         Browser::Impl::FrameView v;
         const double vw = p->b.opt.viewport_width, vh = p->b.opt.viewport_height;
@@ -2555,6 +2716,8 @@ Page::~Page() {
     impl_->b.open_select = nullptr;
     impl_->b.layout_box = nullptr;
     impl_->b.frame_view = nullptr;
+    impl_->b.computed_style = nullptr;
+    impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
     impl_->b.scroll_to = nullptr;
     impl_->b.scroll_position = nullptr;

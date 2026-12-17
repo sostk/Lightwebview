@@ -513,11 +513,11 @@
   // Layout: nothing is laid out; elements report a plausible box so visibility checks pass.
   const rect = (el) => {
     const r = el instanceof Node ? native.layoutRect(el) : null;
-    if (r) return { x: r[0], y: r[1], top: r[1], left: r[0], right: r[0] + r[2], bottom: r[1] + r[3], width: r[2], height: r[3], toJSON() { return this; } };
+    if (r) return new DOMRect(r[0], r[1], r[2], r[3]);
     const tag = el.localName;
     const big = tag === 'html' || tag === 'body' || tag === 'video' || tag === 'iframe';
     const w = big ? 1280 : 100, h = big ? 720 : 20;
-    return { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h, toJSON() { return this; } };
+    return new DOMRect(0, 0, w, h);
   };
   class DOMRectReadOnly {
     constructor(x = 0, y = 0, width = 0, height = 0) { value(this, '_r', [+x, +y, +width, +height]); }
@@ -2193,14 +2193,47 @@
   W('open', (url) => { if (url) native.media(String(url), 'other'); return null; });
   W('close', () => {});
   W('getSelection', () => theSelection);
+  // What the renderer makes of its styles, each time it is asked (the object follows the element). Without
+  // a renderer: the element's own style attribute.
+  const readOnlyStyle = () => { throw new DOMException("Failed to modify the 'CSSStyleDeclaration': These styles are computed, and therefore read-only.", 'NoModificationAllowedError'); };
   W('getComputedStyle', (el) => {
-    const s = styleProxy(el);
-    return new Proxy(s, { get(t, k) {
-      const v = t[k];
-      if (k === 'display' && !v) return el && el.localName && /^(span|a|b|i|em|strong|img|video|iframe)$/.test(el.localName) ? 'inline' : 'block';
-      if (k === 'visibility' && !v) return 'visible';
-      return v;
-    } });
+    if (!(el instanceof Element)) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+    const own = styleProxy(el);
+    if (!native.drawn) {
+      return new Proxy(own, { get(t, k) {
+        const v = t[k];
+        if (k === 'display' && !v) return /^(span|a|b|i|em|strong|img|video|iframe)$/.test(el.localName) ? 'inline' : 'block';
+        if (k === 'visibility' && !v) return 'visible';
+        return v;
+      } });
+    }
+    const all = () => { const list = native.computedStyle(el) || [], m = new Map(); for (let i = 0; i < list.length; i += 2) m.set(list[i], list[i + 1]); return m; };
+    const read = (name) => {
+      if (name.startsWith('--')) return native.computedStyle(el, name) || '';
+      const m = all();
+      if (!m.size) return '';
+      if (name === 'z-index' && own.zIndex) return own.zIndex;
+      if (name === 'text-align' && own.textAlign === 'left') return 'left';
+      const v = m.get(name);
+      if ((name === 'left' || name === 'top') && m.get('position') === 'absolute' && !v.endsWith('px')) return `${(name === 'left' ? el.offsetLeft : el.offsetTop) - (parseFloat(m.get('margin-' + name)) || 0)}px`;
+      if (v !== undefined) return v;
+      return own.getPropertyValue(name);
+    };
+    const functions = { getPropertyValue(p) { return read(/^--/.test(p) ? String(p) : cssName(toStr(p))); }, getPropertyPriority: () => '', item(i) { return [...all().keys()][i] || ''; },
+      setProperty: readOnlyStyle, removeProperty: readOnlyStyle };
+    return new Proxy(Object.create(CSSStyleDeclaration.prototype), {
+      get(t, k) {
+        if (typeof k !== 'string') return t[k];
+        if (functions[k]) return functions[k];
+        if (k === 'length') return all().size;
+        if (k === 'cssText') return '';
+        if (/^\d+$/.test(k)) return [...all().keys()][k];
+        if (k in t && k !== 'cssFloat') return t[k];
+        return read(k === 'cssFloat' ? 'float' : cssName(k));
+      },
+      set: readOnlyStyle,
+      has: (t, k) => k in t || (typeof k === 'string' && (/^\d+$/.test(k) ? k < all().size : cssProperties.has(cssName(k)))),
+    });
   });
   // Media queries, for what this is: a screen, seen from the sofa, with a pointer (and a remote).
   const mediaLength = (v) => { const m = /^([+-]?[\d.]+)(px|em|rem|cm|mm|in|pt|pc)?$/.exec(v); return m && (m[2] || +m[1] === 0) ? +m[1] * { px: 1, em: 16, rem: 16, cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 96 / 72, pc: 16 }[m[2] || 'px'] : NaN; };
@@ -2288,7 +2321,7 @@
   const MediaQueryListEvent = eventClass('MediaQueryListEvent', Event, { matches: false, media: '' });
   W('MediaQueryList', MediaQueryList);
   W('matchMedia', (q) => {
-    const list = Object.create(MediaQueryList.prototype), media = toStr(q).trim().replace(/\s+/g, ' ').toLowerCase();
+    const list = Object.create(MediaQueryList.prototype), media = toStr(q).trim().replace(/\s+/g, ' ').replace(/\s*:\s*/g, ': ').replace(/\s*\/\s*/g, ' / ').toLowerCase();
     mediaState.set(list, { media, was: mediaMatches(media) });
     return list;
   });

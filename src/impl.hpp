@@ -246,6 +246,9 @@ struct Browser::Impl {
         bool positioned = false, fixed = false;                 // position is not static; is fixed
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
+    // What an element's styles come to: names and values. Empty when it is not in the laid out document.
+    std::function<std::vector<std::pair<std::string, std::string>>(Frame *, lxb_dom_node_t *)> computed_style;
+    std::function<std::string(Frame *, lxb_dom_node_t *, const std::string &)> custom_property;
     std::function<void(Frame *, double, double)> scroll_to;
     // A frame's viewport: its size, and the part of it that is on screen (in its own coordinates).
     struct FrameView {
