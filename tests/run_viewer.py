@@ -77,6 +77,11 @@ CASES = [
      [r"ready", r"click: mouseenter a \| mouseenter b \| PointerEvent pointerdown b 0 1 0 mouse true true \| MouseEvent mousedown b 0 1 1  true true",
       r"PointerEvent pointerup b 0 0 0 mouse true true \| MouseEvent mouseup b 0 0 1  true true \| PointerEvent click b 0 0 1 mouse true true",
       r"moved \d+,60: mouseleave b", r"in the frame: mouseleave a \| frame mouseover 60,40 60,140 \| frame mousedown 60,40 60,140 \| frame click 60,40 60,140"]),
+    ("observers.html", "wait@2200,F13",
+     [r"not print -> true", r"\(400px < width <= 1280px\) -> true", r"\(max-width:10em\) -> false", r"\(foo:bar\) -> false", r"\(not \(hover:none\)\) -> true",
+      r"supports \(display:grid\) and \(not \(foo:bar\)\) true", r"supports foo,bar false", r"ro 10,10,200,100 220", r"io false 0.00 0,900,220,120 / 0,0,0,0",
+      r"scroll 250 true true", r"io true 0.58 0,650,220,120 / 0,650,220,70", r"scroll 500 true true", r"io true 1.00", r"ro 10,10,300,100 320", r"frame now 350x100",
+      r"scroll 0 true true", r"io false"]),
     ("svg-css.html", "wait@1500,wait@10", [r"svg-css ready"]),
     # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.
     ("cache.html", "wait@4500,wait@10",

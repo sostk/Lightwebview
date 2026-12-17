@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- IntersectionObserver, ResizeObserver, scroll events, media queries and CSS.supports with a page that is drawn. -->
+<style>body{margin:0}</style><div style="height:900px">top</div><div id=t style="height:100px;width:200px;padding:10px;background:gold">t</div><div style="height:1500px"></div><iframe id=f width=300 height=100 style="border:0;position:absolute;left:20px;top:10px" srcdoc="<script>parent.console.log('frame '+innerWidth+'x'+innerHeight+' '+matchMedia('(max-width:400px)').matches);onresize=()=>parent.console.log('frame now '+innerWidth+'x'+innerHeight)</script>"></iframe>
+<script>
+const r=x=>x&&[x.x,x.y,x.width,x.height].map(Math.round).join();
+new IntersectionObserver(l=>l.forEach(e=>console.log('io '+e.isIntersecting+' '+e.intersectionRatio.toFixed(2)+' '+r(e.boundingClientRect)+' / '+r(e.intersectionRect))),{threshold:[0,.5,1]}).observe(t);
+new ResizeObserver(l=>l.forEach(e=>console.log('ro '+r(e.contentRect)+' '+e.borderBoxSize[0].inlineSize))).observe(t);
+let n=0;addEventListener('scroll',e=>console.log('scroll '+scrollY+' '+(e.target===document)+' '+e.bubbles));
+const q=(x)=>console.log(x+' -> '+matchMedia(x).matches+' '+matchMedia(x).media);
+for(const x of ['screen','print','not print','all and (min-width: 100px)','(width >= 1280px)','(400px < width <= 1280px)','(max-width:10em)','(orientation:landscape)','(orientation:portrait)','(hover:hover) and (pointer:fine)','(hover)','(prefers-color-scheme:dark)','(prefers-color-scheme:light)','not (hover)','(min-width:1px) or (hover:none)','(foo:bar)','','screen and (max-width:5px), all','(min-aspect-ratio:16/9)','(min-resolution:1dppx)','(prefers-reduced-motion)','((hover) and (color))','nonsense nonsense','(not (hover:none))'])q(x);
+for(const x of [['display','grid'],['display: flex'],['(display:grid) and (not (foo:bar))'],['foo','bar'],['--x','1'],['selector(:focus-within)'],['(color:red) or (nope:1)'],['width','']])console.log('supports '+x+' '+CSS.supports(...x));
+setTimeout(()=>scrollTo(0,250),300);setTimeout(()=>scrollTo(0,500),600);setTimeout(()=>{t.style.width='300px';f.width=350},900);setTimeout(()=>scrollTo(0,0),1200);
+</script>

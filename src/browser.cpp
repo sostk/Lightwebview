@@ -1875,8 +1875,21 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyStr(f->ctx, nat, "frameId", JS_NewInt32(f->ctx, f->id));
     JS_SetPropertyStr(f->ctx, nat, "isWorker", JS_NewBool(f->ctx, f->worker));
     JS_SetPropertyStr(f->ctx, nat, "mediaHost", JS_NewBool(f->ctx, opt.media != nullptr));
-    JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, opt.viewport_width));
-    JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, opt.viewport_height));
+    // A frame's viewport is its element's box; with nothing laid out, what its attributes say.
+    FrameView view{static_cast<double>(opt.viewport_width), static_cast<double>(opt.viewport_height)};
+    if (f->parent != nullptr && !f->worker && f->element != nullptr) {
+        if (frame_view) {
+            view = frame_view(f);
+        } else {
+            const std::string w = attr(f->element, "width"), h = attr(f->element, "height");
+            if (!w.empty() && w.find_first_not_of("0123456789") == std::string::npos) view.w = std::atoi(w.c_str());
+            if (!h.empty() && h.find_first_not_of("0123456789") == std::string::npos) view.h = std::atoi(h.c_str());
+        }
+    }
+    JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, static_cast<int>(std::lround(view.w))));
+    JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, static_cast<int>(std::lround(view.h))));
+    JS_SetPropertyStr(f->ctx, nat, "screenWidth", JS_NewInt32(f->ctx, opt.viewport_width));
+    JS_SetPropertyStr(f->ctx, nat, "drawn", JS_NewBool(f->ctx, frame_view != nullptr));
     JS_SetPropertyStr(f->ctx, nat, "domStorage", JS_NewBool(f->ctx, opt.dom_storage));
     crypto::install(f->ctx, nat);
     f->wasm = wasm_begin(f->ctx, nat, [this] { return !out_of_time(); });

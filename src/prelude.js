@@ -2169,11 +2169,19 @@
   let vw = native.viewportWidth, vh = native.viewportHeight;
   for (const k of ['innerWidth', 'outerWidth']) define(G, k, () => vw);
   for (const k of ['innerHeight', 'outerHeight']) define(G, k, () => vh);
-  define(G, 'devicePixelRatio', () => 1920 / vw);
+  let screenWidth = native.screenWidth;
+  define(G, 'devicePixelRatio', () => 1920 / screenWidth);
   for (const k of ['screenX', 'screenY', 'screenLeft', 'screenTop']) W(k, 0);
   for (const k of ['scrollX', 'pageXOffset']) define(G, k, () => native.scrollPosition()[0]);
   for (const k of ['scrollY', 'pageYOffset']) define(G, k, () => native.scrollPosition()[1]);
-  W('visualViewport', { width: 1920, height: 1080, scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener() {}, removeEventListener() {} });
+  class VisualViewport extends EventTarget {
+    constructor() { super(); illegal(); }
+    get width() { return vw; } get height() { return vh; } get scale() { return 1; }
+    get offsetLeft() { return 0; } get offsetTop() { return 0; }
+    get pageLeft() { return native.scrollPosition()[0]; } get pageTop() { return native.scrollPosition()[1]; }
+  }
+  handlerFields(VisualViewport, ['onresize', 'onscroll', 'onscrollend']);
+  W('VisualViewport', VisualViewport); W('visualViewport', Object.create(VisualViewport.prototype));
   const scrollArgs = (a, b) => (a && typeof a === 'object' ? [a.left, a.top] : [a, b]);
   W('scrollTo', (a, b) => { const [x, y] = scrollArgs(a, b); const [cx, cy] = native.scrollPosition(); native.scrollTo(x === undefined ? cx : +x || 0, y === undefined ? cy : +y || 0); });
   W('scroll', G.scrollTo);
@@ -2194,8 +2202,104 @@
       return v;
     } });
   });
-  W('matchMedia', (q) => ({ matches: /prefers-color-scheme:\s*dark/.test(q) ? false : /min-width|landscape|screen/.test(q), media: String(q), onchange: null,
-    addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  // Media queries, for what this is: a screen, seen from the sofa, with a pointer (and a remote).
+  const mediaLength = (v) => { const m = /^([+-]?[\d.]+)(px|em|rem|cm|mm|in|pt|pc)?$/.exec(v); return m && (m[2] || +m[1] === 0) ? +m[1] * { px: 1, em: 16, rem: 16, cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 96 / 72, pc: 16 }[m[2] || 'px'] : NaN; };
+  const mediaRatio = (v) => { const m = /^([\d.]+)(?:\s*\/\s*([\d.]+))?$/.exec(v); return m ? m[1] / (m[2] || 1) : NaN; };
+  const mediaResolution = (v) => { const m = /^([\d.]+)(dppx|x|dpi|dpcm)$/.exec(v); return m ? m[1] / { dppx: 1, x: 1, dpi: 96, dpcm: 96 / 2.54 }[m[2]] : NaN; };
+  const mediaRanges = {
+    width: [() => vw, mediaLength], height: [() => vh, mediaLength], 'device-width': [() => G.screen.width, mediaLength], 'device-height': [() => G.screen.height, mediaLength],
+    'aspect-ratio': [() => vw / vh, mediaRatio], 'device-aspect-ratio': [() => G.screen.width / G.screen.height, mediaRatio],
+    resolution: [() => G.devicePixelRatio, mediaResolution], '-webkit-device-pixel-ratio': [() => G.devicePixelRatio, parseFloat],
+    color: [() => 8, parseFloat], 'color-index': [() => 0, parseFloat], monochrome: [() => 0, parseFloat],
+  };
+  const mediaWords = {
+    orientation: () => (vw >= vh ? ['landscape'] : ['portrait']), hover: () => ['hover'], 'any-hover': () => ['hover'], pointer: () => ['fine'], 'any-pointer': () => ['fine'],
+    'prefers-color-scheme': () => ['light'], 'prefers-reduced-motion': () => ['no-preference'], 'prefers-reduced-transparency': () => ['no-preference'],
+    'prefers-reduced-data': () => ['no-preference'], 'prefers-contrast': () => ['no-preference'], 'forced-colors': () => ['none'], 'inverted-colors': () => ['none'],
+    'color-gamut': () => ['srgb'], 'dynamic-range': () => ['standard'], 'video-dynamic-range': () => ['standard'], 'display-mode': () => ['browser'], scripting: () => ['enabled'],
+    update: () => ['fast'], 'overflow-block': () => ['scroll'], 'overflow-inline': () => ['scroll'], grid: () => ['0'], scan: () => [],
+  };
+  const compare = (a, op, b) => (op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : Math.abs(a - b) < 1e-4);
+  const FLIP = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '=': '=' };
+  // (feature): true, false, or null for one that is not known.
+  const mediaFeature = (text) => {
+    const t = text.trim().toLowerCase();
+    let m = /^([a-z-]+)$/.exec(t);
+    if (m) return mediaRanges[m[1]] ? mediaRanges[m[1]][0]() !== 0 : mediaWords[m[1]] ? mediaWords[m[1]]().some((w) => w !== 'none' && w !== 'no-preference' && w !== '0') : null;
+    m = /^([a-z-]+)\s*:\s*(.+)$/.exec(t);
+    if (m) {
+      const bound = /^(-webkit-)?(min|max)-(.+)$/.exec(m[1]), name = bound ? (bound[1] || '') + bound[3] : m[1];
+      if (mediaRanges[name]) { const v = mediaRanges[name][1](m[2]); return isNaN(v) ? null : compare(mediaRanges[name][0](), bound ? (bound[2] === 'min' ? '>=' : '<=') : '=', v); }
+      return mediaWords[name] && !bound ? mediaWords[name]().includes(m[2]) : null;
+    }
+    m = /^(.+?)\s*(<=|>=|<|>|=)\s*(.+?)(?:\s*(<=|>=|<|>)\s*(.+))?$/.exec(t);
+    if (!m) return null;
+    const left = mediaRanges[m[1]], range = left || mediaRanges[m[3]];
+    if (!range || (left && m[4])) return null;
+    const one = range[1](left ? m[3] : m[1]), two = m[4] ? range[1](m[5]) : 0;
+    if (isNaN(one) || isNaN(two)) return null;
+    return compare(range[0](), left ? m[2] : FLIP[m[2]], one) && (!m[4] || compare(range[0](), m[4], two));
+  };
+  // and / or / not over parenthesised parts, each a feature or a condition; leaf: what decides one.
+  const condition = (text, leaf) => {
+    const parts = [], words = [];
+    let depth = 0, start = 0, word = '';
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '(') { if (depth++ === 0) { words.push(word.trim().toLowerCase()); word = ''; start = i + 1; } } else if (c === ')') { if (--depth < 0) return null; if (depth === 0) parts.push(text.slice(start, i)); } else if (depth === 0) word += c;
+    }
+    if (depth !== 0 || word.trim() || !parts.length) return null;
+    const value_ = (i, fn) => { const t = parts[i].trim(); return fn ? leaf(t, fn) : /^(\(|not\b|[a-z-]+\()/i.test(t) ? condition(t, leaf) : leaf(t, ''); };
+    const word_ = (i) => { const m = /^((?:and|or|not)\b)?\s*(not\b)?\s*([a-z-]*)$/.exec(words[i]); return m; };
+    let out = null, joined = '';
+    for (let i = 0; i < parts.length; i++) {
+      const m = word_(i);
+      if (!m) return null;
+      const join = i === 0 ? (m[1] === 'not' ? 'not' : m[1] ? null : '') : m[1];
+      if (join === null || (i > 0 && (!join || join === 'not' || (joined && joined !== join)))) return null;
+      const v = value_(i, m[3]);
+      if (v === null) return null;
+      const here = (join === 'not') !== !!m[2] ? !v : v;
+      out = i === 0 ? here : join === 'and' ? out && here : out || here;
+      if (i > 0) joined = join;
+    }
+    return out;
+  };
+  const mediaQuery = (text) => {
+    const m = /^\s*(?:(not|only)\s+)?([a-z-]+)(?:\s+and\s+(.*))?$/is.exec(text);
+    if (m && !/^(not|only|and|or)$/i.test(m[2])) {
+      const rest = m[3] ? condition(m[3], mediaFeature) : true;
+      return rest === null ? false : (/^(all|screen)$/i.test(m[2]) && rest) !== /^not$/i.test(m[1] || '');
+    }
+    return condition(text, mediaFeature) === true;
+  };
+  const mediaMatches = (list) => !list.trim() || list.split(/,(?![^(]*\))/).some(mediaQuery);
+  const mediaLists = new Set();  // those someone listens to
+  const mediaState = new WeakMap();
+  class MediaQueryList extends EventTarget {
+    constructor() { super(); illegal(); }
+    get media() { return mediaState.get(this).media; }
+    get matches() { return mediaMatches(this.media); }
+    addEventListener(type, ...rest) { super.addEventListener(type, ...rest); mediaLists.add(this); }
+    addListener(cb) { if (cb) this.addEventListener('change', cb); }
+    removeListener(cb) { this.removeEventListener('change', cb); }
+  }
+  handlerFields(MediaQueryList, ['onchange'], (list) => mediaLists.add(list));
+  const MediaQueryListEvent = eventClass('MediaQueryListEvent', Event, { matches: false, media: '' });
+  W('MediaQueryList', MediaQueryList);
+  W('matchMedia', (q) => {
+    const list = Object.create(MediaQueryList.prototype), media = toStr(q).trim().replace(/\s+/g, ' ').toLowerCase();
+    mediaState.set(list, { media, was: mediaMatches(media) });
+    return list;
+  });
+  const mediaChanged = () => {
+    for (const list of mediaLists) {
+      const state = mediaState.get(list), matches = list.matches;
+      if (matches === state.was) continue;
+      state.was = matches;
+      dispatch(list, new MediaQueryListEvent('change', { matches, media: state.media }));
+    }
+  };
   W('chrome', { app: { isInstalled: false }, runtime: {}, csi: () => ({}), loadTimes: () => ({}) });
 
   // postMessage: delivered as a task in the window it was called on, from this one (the function is the
@@ -3947,14 +4051,59 @@
       });
     }
   }
+  // What is on screen of this document's viewport (laidOut keeps it); without layout, everything is seen.
+  let seenPart = [0, 0, vw, vh];
+  const intersectionObservers = new Set();
+  class IntersectionObserverEntry { constructor() { illegal(); } }
   class IntersectionObserver {
-    constructor(cb, opts = {}) { need(arguments, 1, 'IntersectionObserver'); this._cb = cb; this.root = opts.root || null; this.rootMargin = opts.rootMargin || '0px'; this.thresholds = [0]; }
-    observe(el) {
-      native.post(() => this._cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: rect(el), intersectionRect: rect(el), rootBounds: null, time: native.now() }], this));
+    #it;
+    constructor(callback, options = {}) {
+      need(arguments, 1, 'IntersectionObserver');
+      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
+      const margin = toStr(options.rootMargin === undefined ? '0px' : options.rootMargin).trim().split(/\s+/).map((v) => /^(-?[\d.]+)(px|%)$/.exec(v === '0' ? '0px' : v));
+      if (margin.some((m) => !m) || margin.length > 4) throw new DOMException("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.", 'SyntaxError');
+      const [t, r = t, b = t, l = r] = margin;
+      const thresholds = (Array.isArray(options.threshold) ? options.threshold : [options.threshold === undefined ? 0 : options.threshold]).map(Number).sort((x, y) => x - y);
+      if (thresholds.some((v) => !(v >= 0 && v <= 1))) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+      this.#it = { callback, root: options.root || null, margin: [t, r, b, l], thresholds: thresholds.length ? thresholds : [0], seen: new Map(), records: [] };
     }
-    unobserve() {} disconnect() {} takeRecords() { return []; }
+    get root() { return this.#it.root; }
+    get rootMargin() { return this.#it.margin.map((m) => m[0]).join(' '); }
+    get thresholds() { return this.#it.thresholds.slice(); }
+    observe(el) {
+      if (!(el instanceof Element)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      if (this.#it.seen.has(el)) return;
+      this.#it.seen.set(el, null);
+      intersectionObservers.add(this);
+      native.post(() => this._look());
+    }
+    unobserve(el) { this.#it.seen.delete(el); }
+    disconnect() { this.#it.seen.clear(); this.#it.records = []; intersectionObservers.delete(this); }
+    takeRecords() { const r = this.#it.records; this.#it.records = []; return r; }
+    _look() {
+      const it = this.#it, box = it.root instanceof Element ? rect(it.root) : new DOMRect(...seenPart);
+      const by = (m, size) => (m[2] === '%' ? (m[1] * size) / 100 : +m[1]);
+      const [t, r, b, l] = it.margin;
+      const top = box.top - by(t, box.height), right = box.right + by(r, box.width), bottom = box.bottom + by(b, box.height), left = box.left - by(l, box.width);
+      for (const [el, was] of it.seen) {
+        const e = rect(el), there = el.isConnected && (!native.drawn || (native.layoutRect(el) || []).slice(0, 4).some((v) => v));
+        const x0 = Math.max(e.left, left), y0 = Math.max(e.top, top), x1 = Math.min(e.right, right), y1 = Math.min(e.bottom, bottom);
+        const meets = !native.drawn ? el.isConnected : there && x1 >= x0 && y1 >= y0;
+        const at = !native.drawn ? e : meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect();
+        const area = e.width * e.height, ratio = !meets ? 0 : !native.drawn || !area ? 1 : (at.width * at.height) / area;
+        const step = meets ? it.thresholds.filter((v) => ratio >= v).length : -1;
+        if (step === was || (was === null && !native.drawn && !meets)) continue;
+        it.seen.set(el, step);
+        const entry = Object.create(IntersectionObserverEntry.prototype);
+        for (const [k, v] of Object.entries({ time: native.now(), rootBounds: it.root || native.isTop ? new DOMRect(left, top, right - left, bottom - top) : null, boundingClientRect: e,
+          intersectionRect: at, isIntersecting: step > 0 || (meets && it.thresholds[0] === 0), isVisible: false, intersectionRatio: ratio, target: el })) Object.defineProperty(entry, k, { value: v, enumerable: true, configurable: true });
+        it.records.push(entry);
+      }
+      if (it.records.length) { const records = this.takeRecords(); try { it.callback.call(this, records, this); } catch (e) { reportError(e); } }
+    }
   }
-  // One entry per observed element, once: its content box (inside padding and border) and border box,
+  W('IntersectionObserver', IntersectionObserver); W('IntersectionObserverEntry', IntersectionObserverEntry);
+  // An entry per observed element, at first and as its size changes: its content box (inside padding and border) and border box,
   // in each of the forms pages read (contentRect, contentBoxSize, borderBoxSize, device pixels).
   const resizeEntry = (el) => {
     const r = rect(el);
@@ -3970,18 +4119,37 @@
     return { target: el, contentRect: new DOMRectReadOnly(pl, pt, w, h), contentBoxSize: size(w, h),
       borderBoxSize: size(r.width, r.height), devicePixelContentBoxSize: size(Math.round(w * dpr), Math.round(h * dpr)) };
   };
+  const resizeObservers = new Set();
   class ResizeObserver {
-    constructor(cb) { need(arguments, 1, 'ResizeObserver'); this._cb = cb; this._els = new Set(); }
-    observe(el) {
-      if (this._els.has(el)) return;
-      this._els.add(el);
-      native.post(() => { if (this._els.has(el)) this._cb([resizeEntry(el)], this); });
+    #it;
+    constructor(callback) {
+      need(arguments, 1, 'ResizeObserver');
+      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'.");
+      this.#it = { callback, sizes: new Map() };
     }
-    unobserve(el) { this._els.delete(el); }
-    disconnect() { this._els.clear(); }
+    observe(el) {
+      if (!(el instanceof Element)) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+      this.#it.sizes.delete(el);
+      this.#it.sizes.set(el, null);
+      resizeObservers.add(this);
+      native.post(() => this._look());
+    }
+    unobserve(el) { this.#it.sizes.delete(el); }
+    disconnect() { this.#it.sizes.clear(); resizeObservers.delete(this); }
+    _look() {
+      const entries = [];
+      for (const [el, was] of this.#it.sizes) {
+        const r = rect(el), now = `${r.width} ${r.height}`;  // its box first: what its styles say takes longer
+        if (was !== null && was.box === now) continue;
+        const entry = resizeEntry(el), size = `${entry.contentRect.width} ${entry.contentRect.height}`;
+        this.#it.sizes.set(el, { box: now, size });
+        if (was === null || was.size !== size) entries.push(entry);
+      }
+      if (entries.length) { try { this.#it.callback.call(this, entries, this); } catch (e) { reportError(e); } }
+    }
   }
   W('MutationRecord', MutationRecord); W('MutationObserver', MutationObserver); W('WebKitMutationObserver', MutationObserver);
-  W('IntersectionObserver', IntersectionObserver); W('ResizeObserver', ResizeObserver);
+  W('ResizeObserver', ResizeObserver);
   W('PerformanceObserver', class { constructor() {} observe() {} disconnect() {} static get supportedEntryTypes() { return []; } });
 
   const marks = [];
@@ -4434,7 +4602,27 @@
   W('XMLSerializer', class XMLSerializer {
     serializeToString(n) { return n instanceof XmlNode ? xmlSerialize(n) : n.outerHTML || ''; }
   });
-  W('CSS', { supports: () => true, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
+  const cssProperties = new Set((
+    'align-content align-items align-self appearance background background-attachment background-clip background-color background-image background-origin ' +
+    'background-position background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius ' +
+    'border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius ' +
+    'border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius ' +
+    'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear color ' +
+    'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container-type ' +
+    'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
+    'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
+    'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
+    'grid-template-columns grid-template-rows height inset justify-content justify-items justify-self left line-height list-style list-style-image ' +
+    'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
+    'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width opacity order outline outline-color outline-offset ' +
+    'outline-style outline-width overflow overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top position quotes right row-gap ' +
+    'stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width ' +
+    'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +
+    'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-transform top transform vertical-align visibility white-space width ' +
+    'z-index').split(' '));
+  const declared = (name, v) => name.startsWith('--') || (cssProperties.has(name.replace(/^-webkit-(?=mask|box-|flex|align|justify|order|transform)/, '')) && !!v.trim());
+  const supportsLeaf = (text, fn) => { if (fn) return fn === 'selector' ? (() => { try { document.querySelector(text); return true; } catch (e) { return false; } })() : false; const m = /^([\w-]+)\s*:\s*(.+)$/s.exec(text); return m ? declared(m[1].toLowerCase(), m[2]) : null; };
+  W('CSS', { supports: (name, v) => (v === undefined ? (/^\s*[\w-]+\s*:/.test(name) ? supportsLeaf(name.trim(), '') : condition(toStr(name), supportsLeaf)) === true : declared(toStr(name).trim().toLowerCase(), toStr(v))), escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
   // MessageChannel: its ports are the engine's, so they can go to other documents and workers.
   const portObjects = new Map();  // number -> MessagePort, of those that take messages
   class MessagePort extends EventTarget {
@@ -5341,9 +5529,26 @@
   }
   return {
     resize([w, h]) {
+      if (native.isTop) screenWidth = w;
       if (w === vw && h === vh) return;
       vw = w; vh = h;
+      seenPart = [0, 0, w, h];
       dispatch(G, new Event('resize'));
+      dispatch(G.visualViewport, new Event('resize'));
+      mediaChanged();
+    },
+    // After the page was laid out or scrolled: this document's viewport, what is on screen of it.
+    laidOut([w, h, x, y, seenW, seenH, scrolled]) {
+      w = Math.round(w); h = Math.round(h);
+      seenPart = [x, y, seenW, seenH];
+      if (!native.isTop && (w !== vw || h !== vh)) {
+        vw = w; vh = h;
+        dispatch(G, new Event('resize'));
+        mediaChanged();
+      }
+      if (scrolled) dispatch(document, new Event('scroll', { bubbles: true }));
+      for (const o of [...resizeObservers]) o._look();
+      for (const o of [...intersectionObservers]) o._look();
     },
     init(doc) {
       document = doc;

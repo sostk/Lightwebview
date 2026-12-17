@@ -143,8 +143,11 @@ struct Page::Impl {
     Browser::Impl &b;
     Page *page = nullptr;
     void pointer(const char *what, float x, float y);
+    void tell_laid_out();
     Frame *pointer_frame = nullptr;  // the one whose document the pointer was last in
     bool list_took_press = false;
+    std::shared_ptr<std::atomic<bool>> telling = std::make_shared<std::atomic<bool>>(false);  // laid_out is on its way
+    float told_x = 0, told_y = 0;
     Fonts &fonts;
     ImageDecoder &decoder;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -2493,6 +2496,44 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
+    p->b.frame_view = [p](Frame *f) {
+        Browser::Impl::FrameView v;
+        const double vw = p->b.opt.viewport_width, vh = p->b.opt.viewport_height;
+        if (f == p->b.main || f->parent == nullptr) return Browser::Impl::FrameView{vw, vh, 0, 0, vw, vh};
+        p->lay_out_for_script(f->parent);
+        Box at;
+        double box[4];
+        auto it = p->views.find(f->parent);
+        if (it == p->views.end() || f->element == nullptr || !it->second->frame_box(f->element, box) || !p->viewport_box(f->parent, f->element, &at)) return v;
+        double edge[4];
+        it->second->rect_of(f->element, edge);
+        const double x = at.x + box[0] - edge[0], y = at.y + box[1] - edge[1];  // inside its border
+        v.w = box[2];
+        v.h = box[3];
+        v.x = std::clamp(-x, 0.0, v.w);
+        v.y = std::clamp(-y, 0.0, v.h);
+        v.seen_w = std::max(0.0, std::min(vw - x, v.w) - v.x);
+        v.seen_h = std::max(0.0, std::min(vh - y, v.h) - v.y);
+        return v;
+    };
+    p->b.laid_out = [p] {
+        const float x = p->sx.load(), y = p->sy.load();
+        const bool scrolled = x != p->told_x || y != p->told_y;
+        p->told_x = x;
+        p->told_y = y;
+        for (size_t i = 0; i < p->b.frames.size(); ++i) {
+            Frame *f = p->b.frames[i].get();
+            if (f->ctx == nullptr || f->worker || (f != p->b.main && f->parent == nullptr)) continue;
+            const auto v = p->b.frame_view(f);
+            JSValue a = JS_NewArray(f->ctx);
+            uint32_t n = 0;
+            for (double d : {v.w, v.h, v.x, v.y, v.seen_w, v.seen_h, scrolled && f == p->b.main ? 1.0 : 0.0}) JS_SetPropertyUint32(f->ctx, a, n++, JS_NewFloat64(f->ctx, d));
+            p->b.active = f;
+            p->b.call_hook(f, "laidOut", a);
+            if (f->ctx != nullptr) JS_FreeValue(f->ctx, a);
+            p->b.run_jobs();
+        }
+    };
     p->b.scroll_to = [this](Frame *f, double x, double y) {
         if (f == impl_->b.main) scroll_to(static_cast<float>(x), static_cast<float>(y));
     };
@@ -2513,6 +2554,8 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
 Page::~Page() {
     impl_->b.open_select = nullptr;
     impl_->b.layout_box = nullptr;
+    impl_->b.frame_view = nullptr;
+    impl_->b.laid_out = nullptr;
     impl_->b.scroll_to = nullptr;
     impl_->b.scroll_position = nullptr;
 }
@@ -2607,6 +2650,7 @@ bool Page::update() {
     p.draw_list(dl);
     p.publish(std::move(dl));
     ++p.stats.updates;
+    p.tell_laid_out();
     return true;
 }
 
@@ -2628,8 +2672,21 @@ void Page::scroll_to(float x, float y) {
     Impl &p = *impl_;
     const float maxx = std::max(0.0f, p.doc_width.load() - p.b.opt.viewport_width);
     const float maxy = std::max(0.0f, p.doc_height.load() - p.b.opt.viewport_height);
-    p.sx = std::clamp(x, 0.0f, maxx);
-    p.sy = std::clamp(y, 0.0f, maxy);
+    x = std::clamp(x, 0.0f, maxx);
+    y = std::clamp(y, 0.0f, maxy);
+    const bool moved = x != p.sx.load() || y != p.sy.load();
+    p.sx = x;
+    p.sy = y;
+    if (moved) p.tell_laid_out();
+}
+
+// As a task of the engine's, one at a time. Any thread.
+void Page::Impl::tell_laid_out() {
+    if (telling->exchange(true)) return;
+    b.enqueue([browser = &b, waiting = telling] {
+        waiting->store(false);
+        if (browser->laid_out) browser->laid_out();
+    });
 }
 
 void Page::scroll_by(float dx, float dy) { scroll_to(scroll_x() + dx, scroll_y() + dy); }

@@ -247,6 +247,13 @@ struct Browser::Impl {
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
     std::function<void(Frame *, double, double)> scroll_to;
+    // A frame's viewport: its size, and the part of it that is on screen (in its own coordinates).
+    struct FrameView {
+        double w = 0, h = 0, x = 0, y = 0, seen_w = 0, seen_h = 0;
+    };
+    std::function<FrameView(Frame *)> frame_view;
+    // The page was laid out anew or scrolled: its documents are told (resize, scroll, the observers).
+    std::function<void()> laid_out;
     // A <select>'s list opens (a click or the remote's OK on it): its options and group labels in order.
     // The prelude's hook choose(index) answers: the option chosen, or -1 when the list closes.
     struct ListRow {
