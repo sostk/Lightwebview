@@ -35,6 +35,11 @@ const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) 
   const began = performance.now();
   for (let i = 0; i < 1500; i++) many.sheet.insertRule(`.n${i}{color:red;background:url("${i}.png")}`, many.sheet.cssRules.length);
   ok('sheet speed', [many.sheet.cssRules.length, performance.now() - began < 3000], [1500, true]);
+  // a Map with whole numbers as keys is as fast as one with strings
+  const nums = new Map(), mapBegan = performance.now();
+  for (let i = 0; i < 3000; i++) nums.set(i, i);
+  for (let k = 0; k < 100; k++) for (let i = 0; i < 3000; i++) nums.get(i);
+  ok('map speed', [nums.size, performance.now() - mapBegan < 1500], [3000, true]);
   // selectors lexbor cannot match
   document.getElementById('i').focus();
   const a = document.getElementById('a');

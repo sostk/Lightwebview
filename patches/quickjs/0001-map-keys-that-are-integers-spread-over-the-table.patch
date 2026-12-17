@@ -1,0 +1,20 @@
+diff --git a/quickjs.c b/quickjs.c
+index 8cbc85e..7a17417 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -53489,7 +53489,14 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
+         h = 0;
+         break;
+     }
+-    return h ^ ctx->hash_seed ^ hash32(tag);
++    h ^= ctx->hash_seed ^ hash32(tag);
++    /* The table takes the low bits. Those of a small integer (a double, whose low mantissa bits are 0)
++       and of an aligned pointer are always the same: without mixing the high bits in, all integer keys
++       share one bucket. */
++    h ^= h >> 16;
++    h *= 0x85ebca6b;
++    h ^= h >> 13;
++    return h;
+ }
+ 
+ static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,

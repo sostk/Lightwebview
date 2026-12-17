@@ -122,7 +122,7 @@ HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/ligh
 | `viewer/` | `lwv-view`, a full-screen WebView app |
 | `examples/embed/` | `lwv-embed`, a WebView inside a kit screen |
 | `tools/` | `lwv` (headless tool), `lwv-host` (a page driven over stdin and stdout, for a host in another process), `fetch-deps.sh` |
-| `patches/` | Changes to litehtml and nanosvg, applied by `fetch-deps.sh` |
+| `patches/` | Changes to QuickJS, litehtml and nanosvg, applied by `fetch-deps.sh` |
 | `tests/` | Headless fixtures and viewer tests (scripted keys, screenshots) |
 | `docs/NOTES.md` | Detailed notes and TV measurements |
 
