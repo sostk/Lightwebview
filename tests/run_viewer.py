@@ -119,6 +119,10 @@ CASES = [
      [r"boxes: p 7 3 130 80 offset 7 3 130 80 client 120 70 5 5", r"boxes: abs 400 20 58 48 offset 400 20 58 48 client 58 48 0 0",
       r"boxes: bb 7 86 100 50 offset 7 86 100 50 client 90 40 5 5", r"boxes: td 0 h 46 pad true",
       r"boxes: now 40 107 74 true 15 13 244 68 true", r"boxes: none 0 (null)? 0 1280 720 0"]),
+    # :focus, :focus-visible and :focus-within, as Chrome has them (a menu that opens with the focus in it).
+    ("focus-styles.html", "wait@2600,wait@10",
+     [r"none: a 200x40 b 200x40 menu false", r": a: a 300x40 b 200x40 menu false", r": b: a 200x40 b 200x60 menu false",
+      r": m: a 200x40 b 200x40 menu true", r": i: a 200x40 b 200x40 menu true", r"blur: a 200x40 b 200x40 menu false"]),
     # position: sticky: where the boxes are at each scroll position (a header, section titles pushed out by the
     # next section, one kept by its bottom edge, one in an element that cuts its content, which stays), and
     # clicks on a link in the moved header and in an iframe in it.

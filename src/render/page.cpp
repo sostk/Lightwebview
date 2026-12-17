@@ -58,6 +58,7 @@ iframe { border: 2px inset #eee; }
 video { background: #000; }
 audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
 audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
+:focus-visible { outline: none; }
 details, summary, main, search, hgroup { display: block; }
 ol[lwv-type="a"] { list-style-type: lower-alpha; }
 ol[lwv-type="A_"] { list-style-type: upper-alpha; }
@@ -298,6 +299,10 @@ class View : public litehtml::document_container {
             const bool whole = !doc_ || built_doc_ != frame_->doc || built_gen_ != frame_->generation || frame_->changes_all ||
                                full_builds();
             if (whole && doc_ && built_doc_ == frame_->doc && built_gen_ == frame_->generation) ++page_.stats.full_for_all;
+            // The old focus goes first: its element may be built again, and :focus-within on those around it
+            // would then stay.
+            if (!whole && focus_node_ != frame_->focused && doc_->get_focused_element())
+                doc_->set_focus(nullptr, true, [](const litehtml::position &) {});
             if (whole || !update()) {
                 build();
                 ++page_.stats.builds;
@@ -322,6 +327,7 @@ class View : public litehtml::document_container {
             ++page_.stats.layouts;
             redo = true;
         }
+        sync_focus();
         return redo;
     }
 
@@ -382,15 +388,16 @@ class View : public litehtml::document_container {
         data.text = v->second;
         data.caret = data.selection_start = data.selection_end = data.text.size();
     }
-    // litehtml's focus follows the document's (for the caret).
+    // litehtml's focus follows the document's: the caret, :focus, :focus-visible and :focus-within.
     void sync_focus() {
         if (!doc_) return;
+        focus_node_ = frame_->focused;
         litehtml::element::ptr el;
         if (frame_->focused != nullptr) {
             auto it = el_of_.find(frame_->focused);
             if (it != el_of_.end()) el = it->second;
         }
-        if (doc_->get_focused_element() != el) doc_->set_focus(el, true, nullptr);
+        if (doc_->get_focused_element() != el) doc_->set_focus(el, true, [](const litehtml::position &) {});  // and :focus styles, laid out
     }
 
     // For rect_of over many nodes: the offsets of shared ancestors, worked out once (litehtml's
@@ -1030,6 +1037,7 @@ class View : public litehtml::document_container {
             if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
         return false;
     }
+    lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
     std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
     litehtml::position origin_;  // while recording: where this frame's document starts
@@ -2527,7 +2535,6 @@ bool Page::update() {
         dl.width = std::max(vw, v->width());
         dl.height = std::max(vh, v->height());
         dl.ops.reserve(1024);
-        v->sync_focus();
         const auto t0 = std::chrono::steady_clock::now();
         p.sticks.clear();
         v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);

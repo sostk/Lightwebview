@@ -129,7 +129,7 @@ or stop the page when a URL it wants appears.
   AV1, HDR, EME.
 
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
-text selection, `:focus` styles (the ring is the WebView's), seeking from the media controls, italic and
+text selection, seeking from the media controls, italic and
 monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
 whole page (parsed stylesheets are reused); the viewer waits three times as
