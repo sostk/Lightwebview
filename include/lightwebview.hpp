@@ -118,6 +118,10 @@ struct Options {
     // the user's only). Empty: nothing is kept. accept_cookies off: no cookie is stored or sent.
     // dom_storage off: localStorage and sessionStorage are null.
     std::string data_dir;
+    // Where answers servers allow to be kept are kept for later pages and runs (made if missing; the user's only;
+    // several processes may share it), and how much it may hold. Empty: each page downloads everything again.
+    std::string cache_dir;
+    int64_t cache_bytes = 32 << 20;
     bool accept_cookies = true;
     bool dom_storage = true;
 
@@ -201,6 +205,8 @@ class Browser {
     void set_accept_cookies(bool accept);
     // Engine thread: removes every origin's localStorage and sessionStorage, kept files included.
     void clear_storage();
+    // Removes what cache_dir keeps.
+    void clear_cache();
     // Engine thread: writes cookies and localStorage that changed to data_dir (also done when the
     // Browser goes).
     void flush();

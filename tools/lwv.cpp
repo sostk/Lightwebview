@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // lwv: load a page headless and print what it requested.
-//   lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA] [--header 'Name: value']...
+//   lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA] [--cache DIR] [--header 'Name: value']...
 //       [--console] [--errors] [--html] [--eval JS] [--json] [--images]
 // With --sniff, prints the first request whose URL matches (every match with --all) and exits 0 when
 // there was one, 1 when not. Without it, prints every request.
@@ -37,7 +37,7 @@ std::string json_str(const std::string &s) {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA]\n"
+                 "usage: lwv <url> [--sniff REGEX] [--all] [--timeout MS] [--block REGEX] [--ua UA] [--cache DIR]\n"
                  "           [--header 'Name: value']... [--console] [--errors] [--html] [--eval JS] [--json] [--images]\n");
     return 2;
 }
@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
         else if (a == "--timeout") opt.timeout_ms = std::stoi(next());
         else if (a == "--block") opt.block_regex = next();
         else if (a == "--ua") opt.user_agent = next();
+        else if (a == "--cache") opt.cache_dir = next();
         else if (a == "--header") {
             const std::string h = next();
             const size_t c = h.find(':');

@@ -1312,6 +1312,7 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
         std::string kept;
         if (read_file(opt.data_dir + "/cookies", &kept)) jar.load(kept);
     }
+    if (!opt.cache_dir.empty()) cache = std::make_unique<HttpCache>(opt.cache_dir, std::max<int64_t>(opt.cache_bytes, 1 << 20));
     JS_SetInterruptHandler(rt, interrupt, this);
     JS_SetModuleLoaderFunc(rt, module_normalize, module_load, this);
     // A rejected promise nobody handles is the usual way a modern page fails: report it as an error.
@@ -1412,7 +1413,7 @@ HttpResponse Browser::Impl::fetch(Frame *frame, RequestKind kind, HttpRequest re
     }
     const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
     request.timeout_ms = std::max<int64_t>(1000, std::min<int64_t>(request.timeout_ms, deadline_ms - now_ms()));
-    r = Http::perform(request, &jar, opt.user_agent);
+    r = Http::perform(request, &jar, opt.user_agent, cache.get());
     if (result != nullptr && index < result->requests.size()) result->requests[index].status = r.status;
     last_activity_ms = now_ms();
     return r;
@@ -2471,7 +2472,7 @@ void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest re
     ++pending_requests;
     request.cancel = &quitting;
     auto job = [this, ep, request, arrived, done, index, log_to, ua = opt.user_agent] {
-        auto r = std::make_shared<HttpResponse>(Http::perform(request, &jar, ua));
+        auto r = std::make_shared<HttpResponse>(Http::perform(request, &jar, ua, cache.get()));
         const long status = r->status;
         if (arrived) arrived(r);
         enqueue([this, ep, r, status, done, index, log_to, asked = request.url] {
@@ -3001,6 +3002,10 @@ void Browser::clear_storage() {
         }
         closedir(d);
     }
+}
+
+void Browser::clear_cache() {
+    if (impl_->cache) impl_->cache->clear();
 }
 
 void Browser::post_message(const std::string &text) {

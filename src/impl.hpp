@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "lightwebview.hpp"
+#include "cache.hpp"
 #include "crypto.hpp"
 #include "mse.hpp"
 #include "net.hpp"
@@ -207,6 +208,7 @@ struct Browser::Impl {
         size_t bytes = 0;
         bool dirty = false;
     };
+    std::unique_ptr<HttpCache> cache;  // null: nothing is kept
     std::map<std::string, StorageArea> local_storage, session_storage;
     StorageArea &storage_area(Frame *frame, bool local);
     void flush();
