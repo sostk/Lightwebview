@@ -41,6 +41,8 @@ for (let n = 0; n < 40; n++) { const f = add(); f.contentWindow.setTimeout('pare
 guard('many, one after the other', () => { const f = add(), yes = f.contentWindow.eval('2') === 2; f.remove(); return yes; });
 
 const html = '<script>parent.postMessage("SAY", "*"); onmessage = (e) => e.source.postMessage(["echo", e.data, e.origin], e.origin === "null" ? "*" : e.origin)<\/script>';
+add({ srcdoc: '<p>', onload() { this.remove(); } });
+add({ srcdoc: '<script>onload = () => frameElement.remove()<\/script>' });
 const markup = add({ srcdoc: html.replace('SAY', 'srcdoc') }), early = markup.contentWindow;
 guard('before its markup', () => typeof early.eval === 'function');
 const data = add({ src: 'data:text/html,' + encodeURIComponent(html.replace('SAY', 'data')) });
@@ -55,7 +57,7 @@ quiet.srcdoc = html.replace('SAY', 'must not run');
 document.body.appendChild(quiet);
 const other = add({ src: location.href.replace('127.0.0.1', 'localhost').replace(/frames\.html.*/, 'frame-in.html?other') });
 setTimeout(() => {
-  for (const f of [markup, data, blob, boxed, other]) f.contentWindow.postMessage('hello ' + [...document.querySelectorAll('iframe')].indexOf(f), '*');
+  for (const f of [markup, data, blob, boxed, other]) f.contentWindow.postMessage('hello ' + [markup, data, blob, boxed].indexOf(f), '*');
   other.contentWindow.postMessage('for someone else', 'https://example.com');
 }, 800);
 setTimeout(() => {

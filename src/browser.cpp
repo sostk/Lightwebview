@@ -1671,10 +1671,11 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
         ready(f, "complete");
         if (f == main && interactive) run_user_script(f, user_end, "lwv:user-end");
         if (f == main && interactive && opt.on_load_finished) opt.on_load_finished(f->url, "");
-        if (f->parent != nullptr && f->parent->ctx != nullptr && f->element != nullptr) {
-            JSValue el = wrap(f->parent, f->element);
-            fire(f->parent, el, "load");
-            JS_FreeValue(f->parent->ctx, el);
+        Frame *parent = f->parent;  // the load event can remove the frame
+        if (parent != nullptr && parent->ctx != nullptr && f->element != nullptr) {
+            JSValue el = wrap(parent, f->element);
+            fire(parent, el, "load");
+            JS_FreeValue(parent->ctx, el);
         }
     });
 }
