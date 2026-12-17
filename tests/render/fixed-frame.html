@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><style>
+body { margin: 0; background: #cfc; font: 20px sans-serif; }
+#b { position: fixed; top: 0; left: 0; width: 100%; height: 80px; background: #208040; color: #fff; }
+</style></head>
+<body><div id="b">frame bar</div><p style="margin-top: 100px">frame text</p>
+<script>
+const b = document.getElementById('b');
+b.onclick = () => parent.postMessage('frame bar ' + b.getBoundingClientRect().top + ' click', '*');
+</script></body>
+</html>

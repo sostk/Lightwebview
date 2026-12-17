@@ -582,6 +582,16 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
     impl_->engine->start(std::move(opt));
 }
 
+// A focusable's box in the document as it is scrolled now (a fixed one's is in the viewport).
+static render::Box in_document(const render::FocusList::Item &i, float sx, float sy) {
+    render::Box b = i.box;
+    if (i.fixed) {
+        b.x += sx;
+        b.y += sy;
+    }
+    return b;
+}
+
 void WebView::draw(wnk::ui::Ui &ui) {
     if (impl_->stopped) return;
     Engine &engine = *impl_->engine;
@@ -627,15 +637,16 @@ void WebView::draw(wnk::ui::Ui &ui) {
     const float sx = page->scroll_x(), sy = page->scroll_y();
     const float vh = frame.h / zoom;
     r.fill_rect(frame, kit_color(dl->background));
-    auto to_screen = [&](const render::Box &b) {
-        return wnk::Rect{frame.x + (b.x - sx) * zoom, frame.y + (b.y - sy) * zoom, b.w * zoom, b.h * zoom};
-    };
     for (const render::Op &op : dl->ops) {
+        const float ox = op.fixed ? 0 : sx, oy = op.fixed ? 0 : sy;  // where the screen's corner is
+        auto to_screen = [&](const render::Box &b) {
+            return wnk::Rect{frame.x + (b.x - ox) * zoom, frame.y + (b.y - oy) * zoom, b.w * zoom, b.h * zoom};
+        };
         // Skip what is off screen (text boxes hold the baseline in y).
         const float top = op.kind == render::Op::Kind::Text ? op.box.y - op.box.h : op.box.y;
-        if (top > sy + vh || top + op.box.h * 2 < sy) continue;
+        if (top > oy + vh || top + op.box.h * 2 < oy) continue;
         if (op.clipped) {
-            if (op.clip.y > sy + vh || op.clip.y + op.clip.h < sy) continue;
+            if (op.clip.y > oy + vh || op.clip.y + op.clip.h < oy) continue;
             r.push_clip(to_screen(op.clip));
         }
         switch (op.kind) {
@@ -651,7 +662,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
                 st.font = id;
                 st.size = px * zoom;
                 st.color = kit_color(op.color);
-                r.draw_text(st, {frame.x + (op.box.x - sx) * zoom, frame.y + (op.box.y - sy) * zoom}, op.text);
+                r.draw_text(st, {frame.x + (op.box.x - ox) * zoom, frame.y + (op.box.y - oy) * zoom}, op.text);
                 break;
             }
             case render::Op::Kind::Image:
@@ -666,7 +677,8 @@ void WebView::draw(wnk::ui::Ui &ui) {
         auto fl = page->focus_list();
         impl_->sync_focus(*fl);
         if (const auto *f = impl_->focused_in(*fl)) {
-            const wnk::Rect b = to_screen(f->box);
+            const render::Box at = in_document(*f, sx, sy);
+            const wnk::Rect b{frame.x + (at.x - sx) * zoom, frame.y + (at.y - sy) * zoom, at.w * zoom, at.h * zoom};
             const float pad = 3;
             r.stroke_rect(wnk::Rect{b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad}, ui.theme().accent, 3, 4);
         }
@@ -800,9 +812,10 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     // From the focused element if it is on screen, else from the screen's edge behind the move.
     render::Box cur{sx, sy, vw, vh};
     const auto *f = impl_->focused_in(*dl);
-    const bool on_screen = f != nullptr && f->box.y + f->box.h > sy && f->box.y < sy + vh && f->box.x + f->box.w > sx && f->box.x < sx + vw;
+    const render::Box at = f != nullptr ? in_document(*f, sx, sy) : render::Box{};
+    const bool on_screen = f != nullptr && at.y + at.h > sy && at.y < sy + vh && at.x + at.w > sx && at.x < sx + vw;
     if (on_screen) {
-        cur = f->box;
+        cur = at;
     } else if (dy > 0) {
         cur = {sx, sy - 1, vw, 0};
     } else if (dy < 0) {
@@ -817,17 +830,20 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     float best_d = 0;
     for (const auto &c : dl->items) {
         if (on_screen && c.id == f->id) continue;
-        const float cx = c.box.x + c.box.w / 2, cy = c.box.y + c.box.h / 2;
+        const render::Box b = in_document(c, sx, sy);
+        // Fixed and off the screen (a menu that slides in): scrolling does not bring it
+        if (c.fixed && (b.x >= sx + vw || b.x + b.w <= sx || b.y >= sy + vh || b.y + b.h <= sy)) continue;
+        const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
         float primary, ortho;
         if (dy != 0) {
             // Below (above): starts past the current one's top (bottom) and its centre is further.
-            if (dy > 0 ? (c.box.y < cur.y + 1 || cy <= ccy) : (c.box.y + c.box.h > cur.y + cur.h - 1 || cy >= ccy)) continue;
-            primary = dy > 0 ? c.box.y - (cur.y + cur.h) : cur.y - (c.box.y + c.box.h);
-            ortho = std::max({0.0f, c.box.x - (cur.x + cur.w), cur.x - (c.box.x + c.box.w)});
+            if (dy > 0 ? (b.y < cur.y + 1 || cy <= ccy) : (b.y + b.h > cur.y + cur.h - 1 || cy >= ccy)) continue;
+            primary = dy > 0 ? b.y - (cur.y + cur.h) : cur.y - (b.y + b.h);
+            ortho = std::max({0.0f, b.x - (cur.x + cur.w), cur.x - (b.x + b.w)});
         } else {
-            if (dx > 0 ? (c.box.x < cur.x + 1 || cx <= ccx) : (c.box.x + c.box.w > cur.x + cur.w - 1 || cx >= ccx)) continue;
-            primary = dx > 0 ? c.box.x - (cur.x + cur.w) : cur.x - (c.box.x + c.box.w);
-            ortho = std::max({0.0f, c.box.y - (cur.y + cur.h), cur.y - (c.box.y + c.box.h)});
+            if (dx > 0 ? (b.x < cur.x + 1 || cx <= ccx) : (b.x + b.w > cur.x + cur.w - 1 || cx >= ccx)) continue;
+            primary = dx > 0 ? b.x - (cur.x + cur.w) : cur.x - (b.x + b.w);
+            ortho = std::max({0.0f, b.y - (cur.y + cur.h), cur.y - (b.y + b.h)});
         }
         const float d = std::max(0.0f, primary) + 2 * ortho;
         if (best == nullptr || d < best_d) {
@@ -837,7 +853,7 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     }
     if (best == nullptr) return false;
     // Too far: scroll towards it first.
-    const render::Box &b = best->box;
+    const render::Box b = in_document(*best, sx, sy);
     if (b.y > sy + vh + reach || b.y + b.h < sy - reach || b.x > sx + vw + reach || b.x + b.w < sx - reach) return false;
     impl_->focus_id = best->id;
     const uintptr_t id = best->id;
@@ -845,10 +861,12 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     // Into view, with a margin.
     const float m = 40;
     float nx = sx, ny = sy;
-    if (b.y < sy + m) ny = b.y - m;
-    else if (b.y + b.h > sy + vh - m) ny = std::min(b.y - m, b.y + b.h - vh + m);
-    if (b.x < sx) nx = b.x - m;
-    else if (b.x + b.w > sx + vw) nx = std::min(b.x - m, b.x + b.w - vw + m);
+    if (!best->fixed) {  // (a fixed one always is)
+        if (b.y < sy + m) ny = b.y - m;
+        else if (b.y + b.h > sy + vh - m) ny = std::min(b.y - m, b.y + b.h - vh + m);
+        if (b.x < sx) nx = b.x - m;
+        else if (b.x + b.w > sx + vw) nx = std::min(b.x - m, b.x + b.w - vw + m);
+    }
     if (nx != sx || ny != sy) page->scroll_to(nx, ny);
     impl_->ctx.dispatcher().post([] {});  // draw the ring there
     return true;

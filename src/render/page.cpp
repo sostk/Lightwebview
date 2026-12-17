@@ -138,7 +138,7 @@ struct Page::Impl {
     void publish(DisplayList dl);
     void collect_focusables(View *v, FocusList &list);
     // A frame's focusables, offset by where its document starts in the main one and kept to `clip`
-    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth);
+    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth, bool in_fixed);
     // The last list's focusables, each with its frame and that frame's document (and generation) then
     struct FocusNode {
         Frame *frame;
@@ -208,9 +208,13 @@ class View : public litehtml::document_container {
 
     // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
     // Everything recorded is cut to clip: a frame's page draws nothing outside the frame's box.
-    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity) {
+    // in_fixed: the frame is itself in something fixed.
+    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity, bool in_fixed = false) {
         if (!doc_) return;
         out_ = &ops;
+        origin_ = litehtml::position(x, y, 0, 0);
+        in_fixed_ = in_fixed;
+        fixed_depth_ = 0;
         opacity_ = {opacity};
         const auto saved = frame_clip_;
         frame_clip_ = clip;
@@ -362,6 +366,15 @@ class View : public litehtml::document_container {
         out[2] = p.width;
         out[3] = p.height;
         return true;
+    }
+
+    // Whether the node is, or is in, a box fixed to this frame's viewport: rect_of is then in the viewport.
+    bool fixed(lxb_dom_node_t *node) const {
+        auto it = el_of_.find(node);
+        if (it == el_of_.end()) return false;
+        for (auto ri = it->second->get_render_item(); ri; ri = ri->parent())
+            if (ri->is_viewport_fixed()) return true;
+        return false;
     }
 
     // --- document_container -------------------------------------------------------------------------
@@ -810,6 +823,17 @@ class View : public litehtml::document_container {
     }
 
  private:
+    // Only the main document scrolls, so in a child frame a fixed box is like any other in that frame.
+    bool drawing_fixed() const { return in_fixed_ || (fixed_depth_ > 0 && frame_ == page_.b.main); }
+    litehtml::position begin_fixed(litehtml::uint_ptr) override {
+        ++fixed_depth_;
+        return origin_;
+    }
+    void end_fixed(litehtml::uint_ptr) override { --fixed_depth_; }
+    litehtml::position origin_;  // while recording: where this frame's document starts
+    bool in_fixed_ = false;
+    int fixed_depth_ = 0;
+
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
     std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
 
@@ -832,6 +856,7 @@ class View : public litehtml::document_container {
 
     void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
         if (out_ == nullptr) return;
+        op.fixed = drawing_fixed();
         if (op.color.a == 0 && op.kind != Op::Kind::Image && op.kind != Op::Kind::Video) return;
         bool clipped = false;
         Box c{-1e9f, -1e9f, 2e9f, 2e9f};
@@ -927,7 +952,7 @@ class View : public litehtml::document_container {
                 std::vector<Op> &ops = *out_;
                 const float op_opacity = opacity();
                 auto saved = opacity_;
-                child->record(ops, box.x, box.y, c, op_opacity);
+                child->record(ops, box.x, box.y, c, op_opacity, drawing_fixed());
                 out_ = &ops;
                 opacity_ = saved;
                 // Everything the child drew stays inside the iframe's box.
@@ -1838,12 +1863,12 @@ static bool typed_into(lxb_dom_node_t *n) {
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
     focus_nodes.clear();
     const double all[4] = {-1e9, -1e9, 2e9, 2e9};
-    collect_in(b.main, v, 0, 0, all, dl, 0);
+    collect_in(b.main, v, 0, 0, all, dl, 0, false);
 }
 
 // Elements in frames come into the list as the main document's are: in document order, the frame's
 // in place of its <iframe>, placed where the frame shows them and only where it shows them.
-void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth) {
+void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth, bool in_fixed) {
     Frame *active = active_frame();
     View::Placements memo;
     for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
@@ -1863,7 +1888,8 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                     const double y1 = std::min(clip[1] + clip[3], box[1] + oy + box[3]);
                     if (x1 > x0 && y1 > y0) {
                         const double inner[4] = {x0, y0, x1 - x0, y1 - y0};
-                        collect_in(ch->second, cv->second.get(), box[0] + ox, box[1] + oy, inner, dl, depth + 1);
+                        collect_in(ch->second, cv->second.get(), box[0] + ox, box[1] + oy, inner, dl, depth + 1,
+                                   in_fixed || (f == b.main && v->fixed(n)));
                     }
                 }
             } else if (focusable(n)) {
@@ -1876,7 +1902,7 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                     if (x1 > x0 && y1 > y0) {
                         dl.items.push_back({Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0),
                                                 static_cast<float>(y1 - y0)},
-                                            reinterpret_cast<uintptr_t>(n), typed_into(n)});
+                                            reinterpret_cast<uintptr_t>(n), typed_into(n), in_fixed || (f == b.main && v->fixed(n))});
                         focus_nodes.push_back({f, n, f->doc, f->generation});
                         if (f == active && n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
                     }
@@ -1978,9 +2004,9 @@ bool Page::activate() {
     if (it == p.views.end() || !it->second->rect_of(f->focused, r)) return false;
     // A click at its centre: on the element itself, even when something is drawn over it. Points are
     // the frame's own (only the main document scrolls).
-    const bool main = f == p.b.main;
-    const float x = static_cast<float>(r[0] + r[2] / 2) - (main ? p.sx.load() : 0.f);
-    const float y = static_cast<float>(r[1] + r[3] / 2) - (main ? p.sy.load() : 0.f);
+    const bool scrolls = f == p.b.main && !it->second->fixed(f->focused);
+    const float x = static_cast<float>(r[0] + r[2] / 2) - (scrolls ? p.sx.load() : 0.f);
+    const float y = static_cast<float>(r[1] + r[3] / 2) - (scrolls ? p.sy.load() : 0.f);
     JSValue el = p.b.wrap(f, f->focused);
     JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "click");
     JSValue args[3] = {el, JS_NewFloat64(f->ctx, x), JS_NewFloat64(f->ctx, y)};
@@ -2013,7 +2039,7 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
     p->b.layout_rect = [p](Frame *f, lxb_dom_node_t *n, double out[4]) {
         auto it = p->views.find(f);
         if (it == p->views.end() || !it->second->rect_of(n, out)) return false;
-        if (f == p->b.main) {
+        if (f == p->b.main && !it->second->fixed(n)) {
             out[0] -= p->sx.load();
             out[1] -= p->sy.load();
         }

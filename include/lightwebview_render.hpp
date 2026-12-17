@@ -72,9 +72,11 @@ struct Op {
     int media = 0;
     bool clipped = false;  // draw only inside clip
     Box clip;
+    bool fixed = false;    // position: fixed: box and clip are in the viewport, the scroll does not move them
 };
 
-// Everything in document coordinates (CSS pixels); the app offsets it by the scroll position.
+// Everything in document coordinates (CSS pixels); the app offsets it by the scroll position, except ops
+// that are `fixed`.
 struct DisplayList {
     std::vector<Op> ops;
     float width = 0, height = 0;  // of the document
@@ -90,6 +92,7 @@ struct FocusList {
         Box box;
         uintptr_t id = 0;
         bool text = false;  // typed into (text inputs, textareas)
+        bool fixed = false; // box is in the viewport: it stays where it is when the page scrolls
     };
     std::vector<Item> items;
     uintptr_t focused = 0;

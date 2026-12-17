@@ -101,6 +101,11 @@ CASES = [
       r'focus: input insertText "helo"', r'focus: input deleteContentBackward "hel"', r'focus: input insertText "hello"',
       r"focus: key Enter", r'focus: change "hello"', r"focus: submit q=hello via \n", r"focus: in three active three",
       r"focus: hash #three"]),
+    # position: fixed: a header stays put when the page scrolls (its box, and a click on it), a fixed bar in an
+    # iframe belongs to the iframe, and fixed boxes do not make the page taller.
+    ("fixed.html", "wait@1200,move@150:45,click@150:45,wait@300,move@600:450,click@600:450,wait@300,Down,wait@300,Return,wait@400",
+     [r"fixed: height 3000 header 0 60 bar 660 at 0", r"fixed: header 0 60 bar 660 flow -500 at 500", r"fixed: focus home at 500",
+      r"fixed: click home", r"fixed: frame bar 0 click", r"fixed: click home"]),
     # Cookies and storage kept between runs in one data directory (@tmp): set, then found and cleared
     # by the app, then gone; session ones are not kept; the quota holds.
     ("embed:storage.html?step=1|data=@tmp", "wait@1500,wait@10",
