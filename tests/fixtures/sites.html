@@ -40,6 +40,9 @@ const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) 
   for (let i = 0; i < 3000; i++) nums.set(i, i);
   for (let k = 0; k < 100; k++) for (let i = 0; i < 3000; i++) nums.get(i);
   ok('map speed', [nums.size, performance.now() - mapBegan < 1500], [3000, true]);
+  // a function's text is its own part of the script's
+  class Told { /*é*/ one(a) { return () => a; } }
+  ok('function text', [String(new Told().one), String(new Told().one(1)), String(new Function('a', 'return a')).includes('return a'), String(Told).startsWith('class Told { /*é*/')], ['one(a) { return () => a; }', '() => a', true, true]);
   // selectors lexbor cannot match
   document.getElementById('i').focus();
   const a = document.getElementById('a');
