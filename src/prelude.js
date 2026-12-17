@@ -1798,6 +1798,9 @@
   // URL
   const URL_RE = /^([a-z][a-z0-9+.-]*:)(?:\/\/(?:([^:@/]*)(?::([^@/]*))?@)?(\[[^\]]*\]|[^:/?#]*)(?::(\d*))?)?([^?#]*)(\?[^#]*)?(#.*)?$/i;
   const DEFAULT_PORT = { 'http:': '80', 'https:': '443', 'ws:': '80', 'wss:': '443', 'ftp:': '21' };
+  // Too few arguments for an interface's constructor, or for a function (arity, below).
+  const tooFew = (what, n, got) => new TypeError(`Failed to ${what}: ${n} argument${n > 1 ? 's' : ''} required, but only ${got} present.`);
+  const need = (args, n, name) => { if (args.length < n) throw tooFew(`construct '${name}'`, n, args.length); };
   class URLSearchParams {
     constructor(init = '') {
       this._list = [];
@@ -3303,7 +3306,7 @@
     stream() { return bytesStream(this._bytes.slice()); }
   }
   class File extends Blob {
-    constructor(parts, name, opts = {}) { super(parts, opts); this.name = String(name); this.lastModified = opts.lastModified || Date.now(); }
+    constructor(parts, name, opts = {}) { need(arguments, 2, 'File'); super(parts, opts); this.name = String(name); this.lastModified = opts.lastModified || Date.now(); }
   }
   class FileReader extends EventTarget {
     constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
@@ -3376,6 +3379,7 @@
   const workerObjects = new Map();
   class Worker extends EventTarget {
     constructor(url, options = {}) {
+      need(arguments, 1, 'Worker');
       super();
       let href;
       try { href = new URL(toStr(url), location.href).href; } catch (e) { throw new DOMException(`Worker: invalid URL ${url}`, 'SyntaxError'); }
@@ -3493,6 +3497,7 @@
   }
   class Request {
     constructor(input, init = {}) {
+      need(arguments, 1, 'Request');
       const base = input instanceof Request ? input : null;
       this.url = base ? base.url : new URL(toStr(input), native.url()).href;
       this.method = String(init.method || (base && base.method) || 'GET').toUpperCase();
@@ -3580,6 +3585,7 @@
   const STATES = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
   class WebSocket extends EventTarget {
     constructor(url, protocols = []) {
+      need(arguments, 1, 'WebSocket');
       super();
       let u;
       try { u = new URL(toStr(url), location.href); } catch (e) { throw new DOMException(`The URL '${url}' is invalid.`, 'SyntaxError'); }
@@ -3722,7 +3728,7 @@
   // Observers: nothing changes size or scrolls here; lazy loaders see everything as visible.
   class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
   class IntersectionObserver {
-    constructor(cb, opts = {}) { this._cb = cb; this.root = opts.root || null; this.rootMargin = opts.rootMargin || '0px'; this.thresholds = [0]; }
+    constructor(cb, opts = {}) { need(arguments, 1, 'IntersectionObserver'); this._cb = cb; this.root = opts.root || null; this.rootMargin = opts.rootMargin || '0px'; this.thresholds = [0]; }
     observe(el) {
       native.post(() => this._cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: rect(el), intersectionRect: rect(el), rootBounds: null, time: native.now() }], this));
     }
@@ -3745,7 +3751,7 @@
       borderBoxSize: size(r.width, r.height), devicePixelContentBoxSize: size(Math.round(w * dpr), Math.round(h * dpr)) };
   };
   class ResizeObserver {
-    constructor(cb) { this._cb = cb; this._els = new Set(); }
+    constructor(cb) { need(arguments, 1, 'ResizeObserver'); this._cb = cb; this._els = new Set(); }
     observe(el) {
       if (this._els.has(el)) return;
       this._els.add(el);
@@ -3771,8 +3777,8 @@
   });
 
   // Constructors that make elements.
-  W('Image', function Image(w, h) { const el = document.createElement('img'); if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; return el; });
-  W('Audio', function Audio(src) { const el = document.createElement('audio'); if (src !== undefined) el.src = src; return el; });
+  W('Image', function Image(w, h) { if (!new.target) throw new TypeError("Failed to construct 'Image': Please use the 'new' operator."); const el = document.createElement('img'); if (w !== undefined) el.width = w; if (h !== undefined) el.height = h; return el; });
+  W('Audio', function Audio(src) { if (!new.target) throw new TypeError("Failed to construct 'Audio': Please use the 'new' operator."); const el = document.createElement('audio'); if (src !== undefined) el.src = src; return el; });
   W('Option', function Option(text, val, defaultSelected, selected) {
     const el = document.createElement('option');
     if (text !== undefined) el.text = text;
@@ -4991,6 +4997,37 @@
       default: return Node.prototype;
     }
   };
+  // Functions need the arguments the standards say, as their first ones.
+  const arity = (label, owner, list) => {
+    if (!owner) return;
+    for (const item of list.split(' ')) {
+      const [name, count] = item.split(':'), n = +count;
+      let o = owner;
+      while (o && !Object.prototype.hasOwnProperty.call(o, name)) o = Object.getPrototypeOf(o);
+      const d = o && o !== Object.prototype ? Object.getOwnPropertyDescriptor(o, name) : null;
+      if (!d || typeof d.value !== 'function') continue;
+      const f = d.value;
+      const strict = { [name](...args) { if (args.length < n) throw tooFew(`execute '${name}' on '${label}'`, n, args.length); return f.apply(this, args); } }[name];
+      Object.defineProperty(strict, 'length', { value: n, configurable: true });
+      Object.defineProperty(o, name, { ...d, value: strict });
+    }
+  };
+  arity('EventTarget', EventTarget.prototype, 'addEventListener:2 removeEventListener:2 dispatchEvent:1');
+  arity('Window', G, 'postMessage:1 setTimeout:1 setInterval:1 requestAnimationFrame:1 cancelAnimationFrame:1 requestIdleCallback:1 cancelIdleCallback:1 atob:1 btoa:1 queueMicrotask:1 structuredClone:1 getComputedStyle:1 matchMedia:1 clearTimeout:0 clearInterval:0 getSelection:0 scrollTo:0 scroll:0 scrollBy:0');
+  arity('Element', E, 'getAttribute:1 setAttribute:2 removeAttribute:1 hasAttribute:1 getAttributeNS:2 setAttributeNS:3 removeAttributeNS:2 hasAttributeNS:2 toggleAttribute:1 querySelector:1 querySelectorAll:1 matches:1 closest:1 insertAdjacentHTML:2 insertAdjacentElement:2 insertAdjacentText:2 getElementsByTagName:1 getElementsByTagNameNS:2 getElementsByClassName:1 animate:1 attachShadow:1 setPointerCapture:1 releasePointerCapture:1 hasPointerCapture:1 getBoundingClientRect:0 getClientRects:0 hasAttributes:0 getAttributeNames:0');
+  arity('Node', Node.prototype, 'appendChild:1 insertBefore:2 removeChild:1 replaceChild:2 contains:1 compareDocumentPosition:1 isEqualNode:1 isSameNode:1 lookupNamespaceURI:1 lookupPrefix:1 isDefaultNamespace:1 cloneNode:0 normalize:0 hasChildNodes:0');
+  arity('Document', D, 'createElement:1 createElementNS:2 createTextNode:1 createComment:1 createAttribute:1 createEvent:1 createTreeWalker:1 createNodeIterator:1 getElementById:1 getElementsByName:1 querySelector:1 querySelectorAll:1 getElementsByTagName:1 getElementsByClassName:1 importNode:1 adoptNode:1 elementFromPoint:2 elementsFromPoint:2 caretRangeFromPoint:0 execCommand:1 queryCommandSupported:1 createDocumentFragment:0 createRange:0 hasFocus:0 write:0 writeln:0');
+  arity('Storage', G.Storage && G.Storage.prototype, 'getItem:1 setItem:2 removeItem:1 key:1 clear:0');
+  arity('Performance', G.performance, 'mark:1 measure:1 getEntriesByType:1 getEntriesByName:1 now:0');
+  arity('Navigator', G.navigator, 'sendBeacon:1 vibrate:1 registerProtocolHandler:2 javaEnabled:0');
+  arity('History', G.history, 'pushState:2 replaceState:2 go:0 back:0 forward:0');
+  arity('Crypto', G.crypto, 'getRandomValues:1 randomUUID:0');
+  arity('URLSearchParams', URLSearchParams.prototype, 'append:2 delete:1 get:1 getAll:1 has:1 set:2 forEach:1');
+  arity('Headers', Headers.prototype, 'append:2 delete:1 get:1 has:1 set:2 forEach:1');
+  arity('FormData', G.FormData && G.FormData.prototype, 'append:2 delete:1 get:1 getAll:1 has:1 set:2 forEach:1');
+  arity('XMLHttpRequest', G.XMLHttpRequest && G.XMLHttpRequest.prototype, 'open:2 setRequestHeader:2 getResponseHeader:1 overrideMimeType:1 send:0 abort:0 getAllResponseHeaders:0');
+  arity('DOMTokenList', G.DOMTokenList && G.DOMTokenList.prototype, 'contains:1 item:1 replace:2 toggle:1 supports:1 forEach:1 add:0 remove:0');
+
   // What a pointer does (Page::pointer_move, _down, _up), at (x, y) in this document's viewport and
   // (sx, sy) in the window, on el.
   let hovered = null, pressed = null, buttons = 0, lastX = 0, lastY = 0, pointerCancelled = false;

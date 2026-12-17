@@ -22,6 +22,10 @@ const v=document.getElementById('v'), s=document.createElement('source'); s.src=
 const trust=[]; addEventListener('message',(e)=>{ trust.push('message:'+e.isTrusted); if (e.isTrusted) dispatchEvent(e); }); postMessage('x','*');
 const b=document.createElement('button'); b.onclick=(e)=>{ e.isTrusted=true; trust.push('click():'+e.isTrusted); }; b.click();
 b.addEventListener('mine',(e)=>trust.push('mine:'+e.isTrusted)); b.dispatchEvent(new Event('mine'));
+// Functions ask for their arguments, and are the browser's own.
+const throws=(f)=>{ try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+ok('arity', [()=>postMessage(), ()=>setTimeout(), ()=>b.getAttribute(), ()=>b.setAttribute('a'), ()=>document.createElement(), ()=>localStorage.getItem(), ()=>new URLSearchParams().get(), ()=>new Worker(), ()=>Image(), ()=>new Event()].map(throws).includes(false), false);
+ok('native code', [postMessage, b.getAttribute, Event, fetch].every((f)=>/^function \w+\(\) \{\s*\[native code\]\s*\}$/.test(f)), true);
 setTimeout(()=>{
   ok('trusted', trust, ['click():false','mine:false','message:true','message:false']);
   ok('error event', seen, ['listener:on purpose','onerror:true']); ok('sourceopen', opened, true); ok('attached', ms.readyState, 'open');
