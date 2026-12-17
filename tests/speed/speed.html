@@ -1,0 +1,108 @@
+<!DOCTYPE html><html><head><title>speed</title></head><body><script>
+// What pages spend their time on, in general: each part prints its best time of several. Also what the compiler's
+// profile is recorded from (tools/record-profile.sh).
+const source = new XMLHttpRequest(); source.open('GET', '/src/prelude.js', false); source.send();
+const text = source.responseText;
+let sink = 0;
+const parts = {
+  // reading scripts: the prelude's own text, a name changed each time
+  compile() { for (let i = 0; i < 4; i++) sink += new Function('native', 'const k' + (sink & 1023) + '=1;' + text).length; },
+  // minified code: closures, small objects, property reads, calls
+  objects() {
+    const A = function (a, b) { this.a = a; this.b = b; this.next = null; };
+    A.prototype.sum = function () { return this.a + this.b; };
+    class B extends A { constructor(a) { super(a, 1); this.c = a; } sum() { return super.sum() + this.c; } }
+    let head = null, s = 0;
+    for (let i = 0; i < 60000; i++) { const n = i % 3 ? new A(i, 2) : new B(i); n.next = head; head = i % 100 ? n : null; s += n.sum(); }
+    for (let n = head; n; n = n.next) s += n.a;
+    const list = Array.from({ length: 3000 }, (_, i) => ({ id: i, name: 'n' + i, tags: [i, i + 1] }));
+    s += list.filter((x) => x.id & 1).map((x) => ({ ...x, id: x.id + 1 })).reduce((a, { id, tags: [t] }) => a + id + t, 0);
+    sink += s;
+  },
+  // a loader's or an obfuscator's loop: a switch in a loop over an array of numbers
+  dispatch() {
+    const code = [0, 5, 1, 3, 2, 7, 3, 1, 4, 2, 5, 9, 6, 4, 7, 0], reg = [1, 2, 3, 4, 5, 6, 7, 8];
+    for (let n = 0; n < 12000; n++) {
+      for (let pc = 0; pc < 16; pc += 2) {
+        const v = code[pc + 1];
+        switch (code[pc]) {
+          case 0: reg[0] = (reg[0] + v) | 0; break;
+          case 1: reg[1] ^= reg[0] << v; break;
+          case 2: reg[2] = (reg[2] * 31 + v) >>> 0; break;
+          case 3: reg[3] = reg[2] >>> v; break;
+          case 4: reg[4] = reg[3] & reg[1]; break;
+          case 5: reg[5] = ~reg[4] + v; break;
+          case 6: if (reg[5] > 0) reg[6] -= v; else reg[6] += v; break;
+          default: reg[7] = reg[6] % 1000;
+        }
+      }
+    }
+    sink += reg[7];
+  },
+  strings() {
+    let out = '';
+    for (let i = 0; i < 20000; i++) out += String.fromCharCode(97 + (i * 7) % 26);
+    let h = 0;
+    for (let i = 0; i < out.length; i++) h = ((h << 5) - h + out.charCodeAt(i)) | 0;
+    const b = btoa(out), c = atob(b).split('').reverse().join('');
+    const words = out.match(/[a-e]+[f-z]/g).map((w) => w.toUpperCase() + w.slice(1) + w.substring(0, 1));
+    const enc = encodeURIComponent(words.join(' é/')), dec = decodeURIComponent(enc);
+    sink += h + c.length + dec.length + out.indexOf('zyx') + parseInt(h.toString(36), 36);
+  },
+  regexps() {
+    const css = '.a:hover>b{color:red;margin:0 auto}@media (min-width:30em){#x .y::before{content:"}"}}'.repeat(60);
+    sink += css.replace(/([.#]?[\w-]+)\s*:\s*([^;}"]+)/g, (m, a, b) => b + a).length;
+    sink += css.split(/[{};]/).filter((x) => /^\s*[.#@]/.test(x)).length;
+    const url = /^(?:([a-z][\w+.-]*):)?(?:\/\/([^\/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i;
+    for (let i = 0; i < 1500; i++) sink += url.exec('https://cdn' + i + '.example.com/a/b/c.m3u8?token=x' + i + '#t')[3].length;
+  },
+  tables() {
+    const m = new Map(), s = new Set(), o = {};
+    for (let i = 0; i < 15000; i++) { m.set('k' + i % 5000, i); s.add(i * 3); o['p' + i % 700] = i; }
+    for (const [k, v] of m) if (k in o || v & 1) sink++;
+    for (const k in o) { if (o.hasOwnProperty(k)) sink += o[k]; delete o[k]; }
+    for (let i = 0; i < 15000; i++) if (s.has(i)) sink++;
+    const big = []; for (let i = 0; i < 12000; i++) big.push((i * 7919) % 10007); big.sort((a, b) => a - b); sink += big[5];
+    sink += big.slice(10, 900).concat([1, 2]).indexOf(2) + big.splice(3, 50).length;
+  },
+  json() {
+    const t = JSON.stringify(Array.from({ length: 1500 }, (_, i) => ({ id: i, url: 'https://x.example/' + i, ok: i % 2 === 0, size: i / 3, list: [null, i, 'é"' + i] })));
+    sink += JSON.stringify(JSON.parse(t), null, 1).length;
+  },
+  bytes() {
+    const a = new Uint8Array(60000), v = new DataView(a.buffer), w = new Uint32Array(64);
+    for (let i = 0; i < a.length; i++) a[i] = i ^ (i >> 8);
+    for (let i = 0; i + 64 <= 20000; i += 64) {
+      for (let j = 0; j < 16; j++) w[j] = v.getUint32(i + j * 4);
+      for (let j = 16; j < 64; j++) w[j] = (w[j - 16] + w[j - 7] + ((w[j - 15] >>> 7) | (w[j - 15] << 25))) >>> 0;
+      sink += w[63] & 1;
+    }
+    let f = 0; for (let i = 1; i < 60000; i++) f += Math.sqrt(i) / (i + 0.5); sink += f | 0;
+  },
+  page() {
+    const d = document.createElement('div'); document.body.appendChild(d);
+    for (let i = 0; i < 250; i++) { const e = document.createElement('p'); e.className = 'c' + i % 5; e.setAttribute('data-i', i); e.textContent = 't' + i; e.style.color = 'red'; d.appendChild(e); }
+    d.insertAdjacentHTML('beforeend', '<ul><li class=x><a href="/a">1</a></li></ul>'.repeat(60));
+    for (let i = 0; i < 60; i++) sink += d.querySelectorAll('.c' + i % 5 + ', li.x > a').length;
+    d.addEventListener('ping', () => sink++); for (let i = 0; i < 300; i++) d.dispatchEvent(new Event('ping')); d.remove();
+  },
+  async promises() {
+    function* g(n) { for (let i = 0; i < n; i++) yield i; }
+    for (const x of g(4000)) sink += x & 1;
+    const step = async (i) => { await null; return i; };
+    for (let i = 0; i < 2500; i++) sink += await step(i) & 1;
+    sink += (await Promise.all(Array.from({ length: 1000 }, (_, i) => step(i)))).length;
+    for (let i = 0; i < 2000; i++) { try { if (i % 4 === 0) throw new Error('x'); sink++; } catch (e) { sink += e.message.length; } }
+  },
+};
+(async () => {
+  const rounds = Number(new URLSearchParams(location.search).get('rounds') || 7);
+  let total = 0;
+  for (const [name, run] of Object.entries(parts)) {
+    let best = Infinity;
+    for (let i = 0; i < rounds; i++) { const t = performance.now(); await run(); best = Math.min(best, performance.now() - t); }
+    total += best; console.log(name.padEnd(9), best.toFixed(1));
+  }
+  console.log('total    ', total.toFixed(1));
+})().catch((e) => console.log('FAILED ' + e + e.stack));
+</script></body></html>

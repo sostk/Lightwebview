@@ -51,6 +51,7 @@ python3 tests/run_fixtures.py build/lwv       # headless tests
 python3 tests/run_host.py build/lwv-host
 python3 tests/run_tls.py build/lwv
 python3 tests/run_cache.py build/lwv
+python3 tests/speed/run.py build/lwv   # script speed; name two builds to compare them
 
 build/lwv https://example.com/player --sniff 'm3u8|mp4'   # print the first stream URL
 build/lwv https://example.com/ --eval 'document.title' --json
