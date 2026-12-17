@@ -1,0 +1,240 @@
+Style sheets paint the shapes of an inline <svg>: they are elements below it, styled like the others, and the markup handed to the container gets a style attribute with the result.
+
+diff --git a/include/litehtml/el_svg.h b/include/litehtml/el_svg.h
+index 1cb6c1b..75bf2d1 100644
+--- a/include/litehtml/el_svg.h
++++ b/include/litehtml/el_svg.h
+@@ -10,9 +10,11 @@ namespace litehtml
+     class el_svg : public html_tag
+     {
+         std::string m_source;
++        std::vector<element::ptr> m_shapes;
+         uint_ptr    m_svg_id = 0;
+ 
+-        void ensure_loaded();
++        void        ensure_loaded();
++        std::string styled_source() const;
+ 
+       public:
+         explicit el_svg(const document::ptr& doc);
+@@ -25,6 +27,7 @@ namespace litehtml
+         void get_content_size(size& sz, pixel_t max_width) override;
+ 
+         void        set_svg_source(std::string source) override;
++        void        set_svg_source(std::string source, std::vector<element::ptr> shapes) override;
+         std::string dump_get_name() override;
+ 
+         std::shared_ptr<render_item> create_render_item(const std::shared_ptr<render_item>& parent_ri) override;
+diff --git a/include/litehtml/element.h b/include/litehtml/element.h
+index 06e8091..f084981 100644
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -116,6 +116,11 @@ namespace litehtml
+         // Keep the owning setter signature used by el_svg.
+         // NOLINTNEXTLINE(performance-unnecessary-value-param)
+         virtual void set_svg_source(std::string /*source*/) {}
++        // The same with the elements inside, which style sheets may paint: the source has svg_style_mark and
++        // the index into shapes (r: this element) and a ';' at the end of each one's start tag, replaced by a style attribute.
++        // They are styled as children of this element and make no boxes.
++        virtual void          set_svg_source(std::string /*source*/, std::vector<ptr> /*shapes*/) {}
++        static constexpr char svg_style_mark = '\x01';
+ 
+         virtual void        set_attr(const char* name, const char* val);
+         virtual void        remove_attr(const char* name);
+diff --git a/include/litehtml/html_tag.h b/include/litehtml/html_tag.h
+index 143cd8f..72b0883 100644
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -88,6 +88,12 @@ namespace litehtml
+         void draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                              const std::shared_ptr<render_item>& ri) override;
+ 
++        // What style sheets, presentational hints and the style attribute set on this element itself.
++        const style& own_style() const
++        {
++            return m_style;
++        }
++
+         template <class Type>
+         const Type& get_property(string_id name, bool inherited, const Type& default_value,
+                                  uint_ptr css_properties_member_offset) const;
+diff --git a/include/litehtml/string_id.h b/include/litehtml/string_id.h
+index 0cde0e3..ecc83d4 100644
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -154,7 +154,8 @@ namespace litehtml
+         _box_decoration_break_, _transform_, _direction_, _overflow_x_, _overflow_y_,
+ 
+         // SVG properties are appended here for the same reason.
+-        _fill_, )
++        _fill_, _stroke_, _stop_color_, _stroke_width_, _stroke_dasharray_, _stroke_dashoffset_, _stroke_opacity_,
++        _stroke_linecap_, _stroke_linejoin_, _stroke_miterlimit_, _fill_opacity_, _fill_rule_, _stop_opacity_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+diff --git a/src/el_svg.cpp b/src/el_svg.cpp
+index 77ab231..3b654f6 100644
+--- a/src/el_svg.cpp
++++ b/src/el_svg.cpp
+@@ -2,6 +2,9 @@
+ #include "render_image.h"
+ #include "document_container.h"
+ #include "css_parser.h"
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
+ 
+ litehtml::el_svg::el_svg(const document::ptr& doc) :
+     html_tag(doc)
+@@ -13,7 +16,7 @@ void litehtml::el_svg::ensure_loaded()
+ {
+     if(m_svg_id == 0 && !m_source.empty())
+     {
+-        m_svg_id = get_document()->container()->svg_load(m_source.c_str());
++        m_svg_id = get_document()->container()->svg_load(styled_source().c_str());
+     }
+ }
+ 
+@@ -32,6 +35,100 @@ void litehtml::el_svg::get_content_size(size& sz, pixel_t /*max_width*/)
+     }
+ }
+ 
++void litehtml::el_svg::set_svg_source(std::string source, std::vector<element::ptr> shapes)
++{
++    m_source = std::move(source);
++    m_shapes = std::move(shapes);
++}
++
++// A style attribute with what the cascade gave each shape, after its other attributes.
++std::string litehtml::el_svg::styled_source() const
++{
++    static const string_id raw[] = {_stroke_width_,    _stroke_dasharray_,  _stroke_dashoffset_, _stroke_opacity_,
++                                    _stroke_linecap_,  _stroke_linejoin_,   _stroke_miterlimit_, _fill_opacity_,
++                                    _fill_rule_,       _stop_opacity_};
++    auto style_of = [](const element& el) {
++        std::string out;
++        const auto* tag = dynamic_cast<const html_tag*>(&el);
++        if(!tag)
++        {
++            return out;
++        }
++        const style& st = tag->own_style();
++        for(string_id name : {_fill_, _stroke_, _stop_color_})
++        {
++            const property_value* v = st.find_property(name);
++            if(!v || !v->is<svg_paint>())
++            {
++                continue;
++            }
++            const svg_paint& paint = v->get<svg_paint>();
++            if(paint.type == svg_paint::paint_color && !paint.color.is_current_color)
++            {
++                const web_color& c = paint.color;
++                char             buf[64];
++                snprintf(buf, sizeof buf, ":#%02x%02x%02x;", c.red, c.green, c.blue);
++                out += _s(name) + buf;
++                if(c.alpha < 255)
++                {
++                    const std::string what = name == _stop_color_ ? "stop" : _s(name);
++                    snprintf(buf, sizeof buf, "-opacity:%.3f;", c.alpha / 255.0);
++                    out += what + buf;
++                }
++            } else
++            {
++                out += _s(name) + ":" + paint.to_string() + ";";
++            }
++        }
++        for(string_id name : raw)
++        {
++            const property_value* v = st.find_property(name);
++            if(v && v->is<std::string>())
++            {
++                out += _s(name) + ":" + v->get<std::string>() + ";";
++            }
++        }
++        if(el.is_replaced())
++        {
++            return out; // the <svg>: its box is drawn with the rest
++        }
++        if(const property_value* v = st.find_property(_opacity_); v && v->is<float>())
++        {
++            out += "opacity:" + std::to_string(v->get<float>()) + ";";
++        }
++        if(el.css().get_display() == display_none || (el.css().get_visibility() != visibility_visible && el.children().empty()))
++        {
++            out += "display:none;";
++        }
++        return out;
++    };
++    std::string out;
++    out.reserve(m_source.size());
++    for(size_t i = 0; i < m_source.size(); i++)
++    {
++        if(m_source[i] != svg_style_mark)
++        {
++            out += m_source[i];
++            continue;
++        }
++        const bool   root  = m_source[i + 1] == 'r'; // the <svg> itself
++        const size_t index = static_cast<size_t>(atoi(m_source.c_str() + i + 1));
++        i                  = std::min(m_source.find(';', i), m_source.size() - 1);
++        if(!root && index >= m_shapes.size())
++        {
++            continue;
++        }
++        std::string css = style_of(root ? static_cast<const element&>(*this) : *m_shapes[index]);
++        if(css.empty())
++        {
++            continue;
++        }
++        std::replace(css.begin(), css.end(), '"', '\'');
++        out += " style=\"" + css + "\"";
++    }
++    return out;
++}
++
+ bool litehtml::el_svg::is_replaced() const
+ {
+     return true;
+@@ -84,6 +181,7 @@ void litehtml::el_svg::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position*
+ void litehtml::el_svg::compute_styles(bool recursive)
+ {
+     html_tag::compute_styles(recursive);
++    m_svg_id = 0; // its own or the shapes' styles may have changed
+     ensure_loaded();
+ }
+ 
+diff --git a/src/style.cpp b/src/style.cpp
+index ae3b9e3..fc224cd 100644
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -861,6 +861,8 @@ namespace litehtml
+         // https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint
+         // Only the url without a fallback color is supported.
+         case _fill_:
++        case _stroke_:
++        case _stop_color_:
+             if(value.size() == 1)
+             {
+                 if(ident == "none")
+@@ -876,6 +878,20 @@ namespace litehtml
+             }
+             break;
+ 
++        // Kept as written, for el_svg to hand to whoever draws the picture.
++        case _stroke_width_:
++        case _stroke_dasharray_:
++        case _stroke_dashoffset_:
++        case _stroke_opacity_:
++        case _stroke_linecap_:
++        case _stroke_linejoin_:
++        case _stroke_miterlimit_:
++        case _fill_opacity_:
++        case _fill_rule_:
++        case _stop_opacity_:
++            add_parsed_property(name, property_value(get_repr(value, 0, -1, true), important));
++            break;
++
+             //  =============================  BACKGROUND  =============================
+ 
+         case _background_:

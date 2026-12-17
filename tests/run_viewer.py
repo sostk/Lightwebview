@@ -73,6 +73,7 @@ CASES = [
     ("thumbs.html", "wait@2200,wait@10", [r"thumb loaded 64x64"]),
     # SVG: inline (CSS currentColor fill, own colours), a file, a data: URL; images keep their CSS size.
     ("svg.html", "wait@2200,wait@10", [r"svg sizes: icon 48x48, inline 96x48, file 40x20, data 30x30"]),
+    ("svg-css.html", "wait@1500,wait@10", [r"svg-css ready"]),
     # Parsed stylesheets are cached between builds: an @import that arrives later, a class change, a new sheet.
     ("cache.html", "wait@4500,wait@10",
      [r"cache step 1: 300x40", r"cache step 2: 500x40", r"cache step 3: 500x77", r"cache step 4: 222x11",
@@ -152,11 +153,25 @@ CASES = [
       r"partial insert: l0 31 l1 50"]),
 ]
 
+# Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
+PIXELS = {"svg-css.html": [(60, 60, (178, 178, 255)), (158, 60, (255, 255, 255)), (118, 58, (255, 99, 71)), (260, 60, (46, 125, 50)),
+                           (340, 60, (185, 208, 236)), (380, 60, (255, 255, 255)), (420, 60, (255, 215, 0)), (468, 60, (0, 0, 0)),
+                           (498, 60, (255, 0, 0)), (558, 60, (218, 112, 214)), (48, 203, (128, 0, 128))]}
+
+
+def pixel(bmp, x, y):
+    with open(bmp, "rb") as f:
+        b = f.read()
+    at, w, h, bpp = (int.from_bytes(b[o:o + n], "little", signed=True) for o, n in ((10, 4), (18, 4), (22, 4), (28, 2)))
+    row = y if h < 0 else h - 1 - y
+    i = at + row * ((w * bpp // 8 + 3) & ~3) + x * bpp // 8
+    return b[i + 2], b[i + 1], b[i]
+
 
 def main():
     viewer = os.path.abspath(sys.argv[1])
     embed = os.path.abspath(sys.argv[sys.argv.index("--embed") + 1]) if "--embed" in sys.argv else None
-    shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
+    shots = os.path.abspath(sys.argv[sys.argv.index("--shots") + 1]) if "--shots" in sys.argv else None
     if shutil.which("ffmpeg") is None:
         print("SKIP: ffmpeg not found")
         return 77
@@ -180,8 +195,9 @@ def main():
             page, more = page.split("|", 1)
             extra = {k: v.replace("@tmp", data_dir) for k, v in (kv.split("=", 1) for kv in more.split(","))}
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=keys)
-        if shots:
-            env["WNK_SHOT"] = os.path.join(shots, "case%d.bmp" % i)
+        shot = os.path.join(shots or data_dir, "case%d.bmp" % i)
+        if shots or page in PIXELS:
+            env["WNK_SHOT"] = shot
         params = json.dumps(dict({"url": base + page}, **extra))
         r = subprocess.run([exe, params], env=env, cwd=os.path.dirname(exe),
                            capture_output=True, text=True, timeout=60)
@@ -193,6 +209,11 @@ def main():
                 missing = pat
                 break
             pos = m.end()
+        for x, y, want in PIXELS.get(page, []) if missing is None else []:
+            got = pixel(shot, x, y)
+            if max(abs(a - b) for a, b in zip(got, want)) > 6:
+                missing = "%r at %d,%d, not %r" % (want, x, y, got)
+                break
         ok = r.returncode == 0 and missing is None
         failed += not ok
         print("%s %d %s%s" % ("PASS" if ok else "FAIL", i, page, "" if ok else " (exit %d, missing %r)" % (r.returncode, missing)))

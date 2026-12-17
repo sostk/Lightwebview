@@ -1257,6 +1257,7 @@ class View : public litehtml::document_container {
 
     void build();
     void add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre);
+    void add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, const litehtml::string_map &attrs);
     litehtml::element::ptr make_element(lxb_dom_node_t *node, bool in_pre);  // with its subtree; null if not shown
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
@@ -1908,19 +1909,69 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
     }
 }
 
+static litehtml::string_map attributes(lxb_dom_node_t *node) {
+    litehtml::string_map attrs;
+    for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(lxb_dom_interface_element(node)); a != nullptr; a = lxb_dom_element_next_attribute(a)) {
+        size_t nl = 0, vl = 0;
+        const lxb_char_t *n = lxb_dom_attr_qualified_name(a, &nl);
+        const lxb_char_t *v = lxb_dom_attr_value(a, &vl);
+        attrs[std::string(reinterpret_cast<const char *>(n), nl)] = v != nullptr ? std::string(reinterpret_cast<const char *>(v), vl) : "";
+    }
+    return attrs;
+}
+
+// An inline <svg>: drawn whole from its markup, whose shapes are also elements of their own below it, for the
+// page's style sheets to paint them (litehtml's el_svg puts the two together). A change inside builds the
+// <svg> again: its shapes are not in el_of_.
+void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, const litehtml::string_map &attrs) {
+    std::string source;
+    std::vector<litehtml::element::ptr> shapes;
+    auto start_tag = [&](const std::string &tag, const litehtml::string_map &as, const std::string &mark) {
+        source += '<' + tag;
+        for (const auto &[name, v] : as) {
+            source += ' ' + name + "=\"";
+            for (char ch : v) {
+                if (ch == '"') source += "&quot;";
+                else if (ch == '&') source += "&amp;";
+                else if (ch != litehtml::element::svg_style_mark) source += ch;
+            }
+            source += '"';
+        }
+        source += litehtml::element::svg_style_mark + mark + ";>";
+    };
+    std::function<void(lxb_dom_node_t *, const litehtml::element::ptr &, int)> inside = [&](lxb_dom_node_t *n, const litehtml::element::ptr &into, int depth) {
+        for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) {
+            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || depth > 200) continue;
+            size_t len = 0;
+            const lxb_char_t *q = lxb_dom_element_qualified_name(lxb_dom_interface_element(c), &len);
+            if (q == nullptr) continue;
+            const std::string tag(reinterpret_cast<const char *>(q), len);
+            if (tag == "script" || tag == "foreignObject") continue;
+            if (tag == "style") {
+                source += serialize(c, true);
+                continue;
+            }
+            const litehtml::string_map as = attributes(c);
+            auto shape = doc_->create_element(tag == "a" || tag == "title" || tag == "image" ? "g" : tag.c_str(), as);
+            if (!shape) continue;
+            start_tag(tag, as, std::to_string(shapes.size()));
+            shapes.push_back(shape);
+            into->appendChild(shape);
+            inside(c, shape, depth + 1);
+            source += "</" + tag + '>';
+        }
+    };
+    start_tag("svg", attrs, "r");
+    inside(svg, e, 0);
+    source += "</svg>";
+    e->set_svg_source(std::move(source), std::move(shapes));
+}
+
 litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
     {
         const std::string tag = tag_name(c);
         if (tag.empty() || tag == "noscript" || tag == "template" || tag == "slot") return nullptr;
-        litehtml::string_map attrs;
-        lxb_dom_element_t *el = lxb_dom_interface_element(c);
-        for (lxb_dom_attr_t *a = lxb_dom_element_first_attribute(el); a != nullptr; a = lxb_dom_element_next_attribute(a)) {
-            size_t nl = 0, vl = 0;
-            const lxb_char_t *n = lxb_dom_attr_qualified_name(a, &nl);
-            const lxb_char_t *v = lxb_dom_attr_value(a, &vl);
-            attrs[std::string(reinterpret_cast<const char *>(n), nl)] =
-                v != nullptr ? std::string(reinterpret_cast<const char *>(v), vl) : "";
-        }
+        litehtml::string_map attrs = attributes(c);
         if (tag == "video" || tag == "audio") {
             auto it = frame_->media_ids.find(c);
             attrs["src"] = "lwv-media:" + std::to_string(it != frame_->media_ids.end() ? it->second : 0);
@@ -1952,7 +2003,7 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
         node_of_[e.get()] = c;
         el_of_[c] = e;
         if (tag == "svg") {  // drawn whole from its markup (svg_load), not as boxes
-            e->set_svg_source(serialize(c, true));
+            add_shapes(c, e, attrs);
             return e;
         }
         if (tag == "video" || tag == "audio" || tag == "iframe" || tag == "frame" || tag == "embed") return e;  // replaced: no children shown

@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<!-- Style sheets painting the shapes of an inline <svg>: the pixels are checked (PIXELS in run_viewer.py). -->
+<style>.a{fill:#1565c0}.b{stroke:tomato;stroke-width:3;fill:none}.w .c{fill:#2e7d32}.h{display:none}.o{opacity:.3}svg.ic{stroke:currentColor;fill:none;stroke-width:2;color:purple}:root{--q:gold}.v{fill:var(--q)}g.grp>:nth-child(2){fill:red}.ia{fill:rgba(0,0,255,.3)}</style>
+<svg width=600 height=120 viewBox="0 0 600 120"><rect class=a x=10 y=10 width=80 height=80 /><circle class=b cx=150 cy=50 r=40 /><g class=w><rect class=c x=210 y=10 width=80 height=80 /></g><rect class=h x=310 y=10 width=80 height=80 /><rect class="a o" x=310 y=10 width=40 height=80 /><rect class=v x=400 y=10 width=40 height=80 /><g class=grp><rect x=450 y=10 width=20 height=80 /><rect x=480 y=10 width=20 height=80 fill=green /><rect class=ia x=510 y=10 width=20 height=80 /><rect x=540 y=10 width=20 height=80 style="fill:orchid" fill=black /></g></svg><br>
+<svg class=ic width=96 height=96 viewBox="0 0 24 24"><polyline points="4 12 10 18 20 6"/></svg>
+<script>setTimeout(()=>document.querySelector("rect.a").classList.add("ia"),300); setTimeout(()=>console.log("svg-css ready"),900);</script>

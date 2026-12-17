@@ -21,6 +21,7 @@
 #define nsvgDeleteRasterizer lwv_nsvgDeleteRasterizer
 namespace lwv_nanosvg {
 #define NANOSVG_IMPLEMENTATION
+#define NANOSVG_ALL_COLOR_KEYWORDS
 #define NANOSVGRAST_IMPLEMENTATION
 #include <nanosvg.h>
 #include <nanosvgrast.h>
