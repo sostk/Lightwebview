@@ -283,8 +283,8 @@
   };
   TimeRanges.prototype.start = function (i) { return rangeAt(this, i)[0]; };
   TimeRanges.prototype.end = function (i) { return rangeAt(this, i)[1]; };
-  function iface(name, proto) {
-    const C = function () { illegal(); };
+  function iface(name, proto, make) {  // make: what `new` gives, for those a script can construct
+    const C = make ? function (...args) { if (!new.target) illegal(); const n = make(...args); if (new.target !== C) Object.setPrototypeOf(n, new.target.prototype); return n; } : function () { illegal(); };
     Object.defineProperty(C, 'name', { value: name });
     C.prototype = proto;
     value(proto, 'constructor', C);
@@ -297,15 +297,15 @@
     DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11,
     DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4,
     DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16 });
-  const sub = (name, parent) => iface(name, Object.create(parent.prototype));
+  const sub = (name, parent, make) => iface(name, Object.create(parent.prototype), make);
   const CharacterData = sub('CharacterData', Node);
-  const Text = sub('Text', CharacterData);
-  const Comment = sub('Comment', CharacterData);
+  const Text = sub('Text', CharacterData, (data = '') => document.createTextNode(data));
+  const Comment = sub('Comment', CharacterData, (data = '') => document.createComment(data));
   sub('CDATASection', Text);
   sub('ProcessingInstruction', CharacterData);
   const DocumentType = sub('DocumentType', Node);
-  const DocumentFragment = sub('DocumentFragment', Node);
-  const Document = sub('Document', Node);
+  const DocumentFragment = sub('DocumentFragment', Node, () => document.createDocumentFragment());
+  const Document = sub('Document', Node, () => detachedDocument('', 'application/xml'));
   const HTMLDocument = sub('HTMLDocument', Document);
   const Element = sub('Element', Node);
   const HTMLElement = sub('HTMLElement', Element);
@@ -3726,7 +3726,74 @@
   W('XMLHttpRequest', XMLHttpRequest); W('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
 
   // Observers: nothing changes size or scrolls here; lazy loaders see everything as visible.
-  class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
+  // MutationObserver: the engine tells of each change (dom.cpp's mutation) once something observes; the
+  // records go to the observers as a microtask.
+  const observations = new WeakMap();  // node -> [{ observer, options }]
+  const mutationObservers = new Map();  // observer -> { callback, records, nodes }, of those observing
+  let mutationTask = false;
+  class MutationRecord { constructor() { illegal(); } }
+  class MutationObserver {
+    #it;
+    constructor(callback) {
+      need(arguments, 1, 'MutationObserver');
+      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'Function'.");
+      this.#it = { callback, records: [], nodes: new Set() };
+    }
+    observe(node, options) {
+      const o = { ...(options || {}) }, fail = (why) => { throw new TypeError(`Failed to execute 'observe' on 'MutationObserver': ${why}`); };
+      if (!(node instanceof Node)) fail("parameter 1 is not of type 'Node'.");
+      if (o.attributes === undefined && (o.attributeOldValue !== undefined || o.attributeFilter !== undefined)) o.attributes = true;
+      if (o.characterData === undefined && o.characterDataOldValue !== undefined) o.characterData = true;
+      if (!o.childList && !o.attributes && !o.characterData) fail("The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+      if (o.attributeFilter) o.attributeFilter = [...o.attributeFilter].map(String);
+      let list = observations.get(node);
+      if (!list) observations.set(node, (list = []));
+      const known = list.find((r) => r.observer === this);
+      if (known) known.options = o; else list.push({ observer: this, options: o });
+      this.#it.nodes.add(node);
+      mutationObservers.set(this, this.#it);
+      native.observeMutations(true);
+    }
+    disconnect() {
+      for (const node of this.#it.nodes) observations.set(node, (observations.get(node) || []).filter((r) => r.observer !== this));
+      this.#it.nodes.clear();
+      this.#it.records = [];
+      mutationObservers.delete(this);
+      if (!mutationObservers.size) native.observeMutations(false);
+    }
+    takeRecords() { const r = this.#it.records; this.#it.records = []; return r; }
+  }
+  function mutated([type, target, added, removed, previousSibling, nextSibling, attributeName, oldValue]) {
+    const told = new Map();  // observer -> whether it wants the old value
+    for (let n = target; n; n = n.parentNode) {
+      for (const { observer, options: o } of observations.get(n) || []) {
+        if (n !== target && !o.subtree) continue;
+        if (!o[type] || (type === 'attributes' && o.attributeFilter && !o.attributeFilter.includes(attributeName))) continue;
+        const old = type === 'attributes' ? o.attributeOldValue : type === 'characterData' ? o.characterDataOldValue : false;
+        told.set(observer, told.get(observer) || !!old);
+      }
+    }
+    for (const [observer, old] of told) {
+      const record = Object.create(MutationRecord.prototype);
+      const set = (k, v) => Object.defineProperty(record, k, { value: v, enumerable: true, configurable: true });
+      set('type', type); set('target', target); set('addedNodes', listOf(added.slice())); set('removedNodes', listOf(removed.slice()));
+      set('previousSibling', previousSibling); set('nextSibling', nextSibling);
+      set('attributeName', type === 'attributes' ? attributeName : null); set('attributeNamespace', null); set('oldValue', old ? oldValue : null);
+      mutationObservers.get(observer)?.records.push(record);
+    }
+    if (told.size && !mutationTask) {
+      mutationTask = true;
+      Promise.resolve().then(() => {
+        mutationTask = false;
+        for (const [observer, it] of [...mutationObservers]) {
+          const records = it.records;
+          if (!records.length) continue;
+          it.records = [];
+          try { it.callback.call(observer, records, observer); } catch (e) { reportError(e); }
+        }
+      });
+    }
+  }
   class IntersectionObserver {
     constructor(cb, opts = {}) { need(arguments, 1, 'IntersectionObserver'); this._cb = cb; this.root = opts.root || null; this.rootMargin = opts.rootMargin || '0px'; this.thresholds = [0]; }
     observe(el) {
@@ -3760,7 +3827,7 @@
     unobserve(el) { this._els.delete(el); }
     disconnect() { this._els.clear(); }
   }
-  W('MutationObserver', MutationObserver); W('WebKitMutationObserver', MutationObserver);
+  W('MutationRecord', MutationRecord); W('MutationObserver', MutationObserver); W('WebKitMutationObserver', MutationObserver);
   W('IntersectionObserver', IntersectionObserver); W('ResizeObserver', ResizeObserver);
   W('PerformanceObserver', class { constructor() {} observe() {} disconnect() {} static get supportedEntryTypes() { return []; } });
 
@@ -5185,6 +5252,7 @@
       if (w) w._fail(message);
     },
     rejected([promise, reason]) { dispatch(G, new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true })); },
+    mutation: mutated,
     windowProxy,
     windowGone([id, last]) {
       const state = windowStates.get(id);

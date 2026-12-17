@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<!-- MutationObserver: the records of each kind of change, as Chrome gives them. -->
+<body><div id=r><p id=p class=a>one</p><b>two</b></div><script>
+const said=[];const say=(t)=>said.push(t);
+
+const n=x=>!x?'-':x.nodeType===3?'#'+x.data:x.nodeType===8?'!':x.localName+(x.id?'#'+x.id:'');
+const show=(w,l)=>{for(const m of l)say([w,m.type,n(m.target),'+'+[...m.addedNodes].map(n),'-'+[...m.removedNodes].map(n),'p '+n(m.previousSibling),'n '+n(m.nextSibling),m.attributeName,m.oldValue,m instanceof MutationRecord,m.addedNodes instanceof NodeList].join(' '))};
+const all=new MutationObserver((l,o)=>{say('all '+l.length+' '+(o===all));show('all',l)});all.observe(r,{childList:true,subtree:true,attributes:true,characterData:true,attributeOldValue:true,characterDataOldValue:true});
+const f=new MutationObserver(l=>show('cls',l));f.observe(p,{attributeFilter:['class']});
+const k=new MutationObserver(l=>show('kids',l));k.observe(r,{childList:true});
+for(const [w,g] of Object.entries({set:()=>p.setAttribute('class','b'),same:()=>p.className='b',cls:()=>p.classList.add('c'),data:()=>p.dataset.x=1,rem:()=>p.removeAttribute('data-x'),none:()=>p.removeAttribute('nope'),
+ app:()=>r.appendChild(document.createElement('i')),ins:()=>r.insertBefore(new Text('t'),p),frag:()=>{const d=document.createDocumentFragment();d.append(document.createElement('u'),'z');r.append(d)},
+ move:()=>r.appendChild(p),text:()=>p.firstChild.data='changed',tc:()=>p.textContent='all',inner:()=>p.innerHTML='<s></s>x',outer:()=>r.querySelector('i').outerHTML='<em></em><q></q>',adj:()=>p.insertAdjacentHTML('beforebegin','<a></a>'),
+ rep:()=>r.replaceChild(document.createElement('tt'),r.querySelector('b')),remove:()=>r.querySelector('tt').remove(),style:()=>p.style.color='red',append:()=>p.firstChild.append('q'),norm:()=>p.normalize()})){setTimeout(()=>{say('== '+w);g()})}
+setTimeout(()=>{p.id='z';say('take '+all.takeRecords().length+' '+all.takeRecords().length);all.disconnect();f.disconnect();document.getElementById('z').className='no'},50);
+for(const b of [()=>all.observe(r,{}),()=>all.observe(r),()=>all.observe({}, {childList:true}),()=>new MutationObserver(1),()=>MutationObserver(()=>1)])try{b();say('fine')}catch(e){say(e.name)}
+setTimeout(()=>{const at=expected.findIndex((l,i)=>l!==said[i]);const ok=at<0&&said.length===expected.length;
+if(!ok)console.error('line '+at+': '+said[at]+' / '+expected[at]);fetch('/stream/mutations-'+(ok?'pass':'fail')+'.m3u8')},300);
+// What Chrome says.
+const expected=[
+"TypeError",
+"TypeError",
+"TypeError",
+"TypeError",
+"TypeError",
+"== set",
+"all 1 true",
+"all attributes p#p + - p - n - class a true true",
+"cls attributes p#p + - p - n - class  true true",
+"== same",
+"all 1 true",
+"all attributes p#p + - p - n - class b true true",
+"cls attributes p#p + - p - n - class  true true",
+"== cls",
+"all 1 true",
+"all attributes p#p + - p - n - class b true true",
+"cls attributes p#p + - p - n - class  true true",
+"== data",
+"all 1 true",
+"all attributes p#p + - p - n - data-x  true true",
+"== rem",
+"all 1 true",
+"all attributes p#p + - p - n - data-x 1 true true",
+"== none",
+"== app",
+"all 1 true",
+"all childList div#r +i - p b n -   true true",
+"kids childList div#r +i - p b n -   true true",
+"== ins",
+"all 1 true",
+"all childList div#r +#t - p - n p#p   true true",
+"kids childList div#r +#t - p - n p#p   true true",
+"== frag",
+"all 1 true",
+"all childList div#r +u,#z - p i n -   true true",
+"kids childList div#r +u,#z - p i n -   true true",
+"== move",
+"all 2 true",
+"all childList div#r + -p#p p #t n b   true true",
+"all childList div#r +p#p - p #z n -   true true",
+"kids childList div#r + -p#p p #t n b   true true",
+"kids childList div#r +p#p - p #z n -   true true",
+"== text",
+"all 1 true",
+"all characterData #changed + - p - n -  one true true",
+"== tc",
+"all 1 true",
+"all childList p#p +#all -#changed p - n -   true true",
+"== inner",
+"all 1 true",
+"all childList p#p +s,#x -#all p - n -   true true",
+"== outer",
+"all 1 true",
+"all childList div#r +em,q -i p b n u   true true",
+"kids childList div#r +em,q -i p b n u   true true",
+"== adj",
+"all 1 true",
+"all childList div#r +a - p #z n p#p   true true",
+"kids childList div#r +a - p #z n p#p   true true",
+"== rep",
+"all 1 true",
+"all childList div#r +tt -b p #t n em   true true",
+"kids childList div#r +tt -b p #t n em   true true",
+"== remove",
+"all 1 true",
+"all childList div#r + -tt p #t n em   true true",
+"kids childList div#r + -tt p #t n em   true true",
+"== style",
+"all 1 true",
+"all attributes p#p + - p - n - style  true true",
+"== append",
+"all 1 true",
+"all childList s +#q - p - n -   true true",
+"== norm",
+"take 1 0"
+];
+</script>

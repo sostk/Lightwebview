@@ -92,6 +92,7 @@ struct Frame {
     std::set<lxb_dom_node_t *> started_scripts;
     std::set<std::pair<lxb_dom_node_t *, std::string>> media_seen;
     std::map<lxb_dom_node_t *, Frame *> children;  // iframe element -> its frame
+    bool observed = false;      // a MutationObserver watches: changes are told to the prelude
     bool pending = false;       // its element's content is about to load; until then it is an empty about:blank
     bool no_scripts = false;    // sandboxed without allow-scripts
     bool own_origin = false;    // an origin equal to no other: a data: document, sandboxed without allow-same-origin

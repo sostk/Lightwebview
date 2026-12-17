@@ -242,7 +242,7 @@ namespace {
 
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
-    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_PARENT, N_TOP, N_POST,
+    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
@@ -882,6 +882,9 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string o = frame_origin(argc > 0 && b->active != nullptr ? b->active : f);
             return JS_NewStringLen(ctx, o.data(), o.size());
         }
+        case N_OBSERVE_MUTATIONS:
+            f->observed = argc > 0 && JS_ToBool(ctx, argv[0]);
+            return JS_UNDEFINED;
         case N_PARENT:
             if (f->parent == nullptr && f != b->main) return JS_NULL;  // removed
             return b->window_of(f, f->parent != nullptr && f->parent->ctx != nullptr ? f->parent : f);
@@ -1080,6 +1083,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("realWindow", 1, native, N_REAL_WINDOW),
     JS_CFUNC_MAGIC_DEF("windowProperties", 1, native, N_WINDOW_PROPERTIES),
     JS_CFUNC_MAGIC_DEF("origin", 1, native, N_ORIGIN),
+    JS_CFUNC_MAGIC_DEF("observeMutations", 1, native, N_OBSERVE_MUTATIONS),
     JS_CFUNC_MAGIC_DEF("parentWindow", 0, native, N_PARENT),
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
     JS_CFUNC_MAGIC_DEF("post", 1, native, N_POST),
@@ -1486,6 +1490,7 @@ void Browser::Impl::teardown(Frame *f) {
         child->parent = nullptr;
     }
     f->children.clear();
+    f->observed = false;
     for (auto &[id, w] : f->workers) {
         (void)id;
         teardown(w);

@@ -233,6 +233,48 @@ JSValue get(JSContext *ctx, JSValueConst this_val, int magic) {
     }
 }
 
+// For MutationObserver: what changed, told to the prelude, which keeps the observers. Nothing is gathered
+// in a document that has none.
+void mutation(Frame *f, const char *type, lxb_dom_node_t *target, const std::vector<lxb_dom_node_t *> &added, const std::vector<lxb_dom_node_t *> &removed,
+              lxb_dom_node_t *prev, lxb_dom_node_t *next, const std::string &name = {}, const std::string *old = nullptr) {
+    if (!f->observed || f->ctx == nullptr) return;
+    JSContext *ctx = f->ctx;
+    auto wrap = [&](lxb_dom_node_t *n) { return n != nullptr ? f->browser->wrap(f, n) : JS_NULL; };
+    auto list = [&](const std::vector<lxb_dom_node_t *> &nodes) {
+        JSValue a = JS_NewArray(ctx);
+        for (size_t i = 0; i < nodes.size(); ++i) JS_SetPropertyUint32(ctx, a, static_cast<uint32_t>(i), wrap(nodes[i]));
+        return a;
+    };
+    JSValue a = JS_NewArray(ctx);
+    JSValue parts[] = {JS_NewString(ctx, type), wrap(target), list(added), list(removed), wrap(prev), wrap(next),
+                       JS_NewStringLen(ctx, name.data(), name.size()), old != nullptr ? JS_NewStringLen(ctx, old->data(), old->size()) : JS_NULL};
+    for (uint32_t i = 0; i < 8; ++i) JS_SetPropertyUint32(ctx, a, i, parts[i]);
+    f->browser->call_hook(f, "mutation", a);
+    JS_FreeValue(ctx, a);
+}
+void taken_out(Frame *f, lxb_dom_node_t *node) {  // about to leave its parent
+    if (f->observed && node->parent != nullptr) mutation(f, "childList", node->parent, {}, {node}, node->prev, node->next);
+}
+void put_in(Frame *f, const std::vector<lxb_dom_node_t *> &nodes) {  // now beside each other in their parent
+    if (f->observed && !nodes.empty()) mutation(f, "childList", nodes.front()->parent, nodes, {}, nodes.front()->prev, nodes.back()->next);
+}
+// Takes out what a node holds, when someone watches: they are given the nodes, so these must live on.
+std::vector<lxb_dom_node_t *> emptied(Frame *f, lxb_dom_node_t *node) {
+    std::vector<lxb_dom_node_t *> out;
+    if (!f->observed) return out;
+    while (node->first_child != nullptr) {
+        out.push_back(node->first_child);
+        lxb_dom_node_remove(node->first_child);
+    }
+    return out;
+}
+void refilled(Frame *f, lxb_dom_node_t *node, const std::vector<lxb_dom_node_t *> &before) {
+    if (!f->observed) return;
+    std::vector<lxb_dom_node_t *> now;
+    for (lxb_dom_node_t *c = node->first_child; c != nullptr; c = c->next) now.push_back(c);
+    if (!now.empty() || !before.empty()) mutation(f, "childList", node, now, before, nullptr, nullptr);
+}
+
 JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic) {
     lxb_dom_node_t *n = this_node(ctx, this_val);
     if (n == nullptr) return JS_UNDEFINED;
@@ -260,7 +302,15 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
             if (n->type == LXB_DOM_NODE_TYPE_DOCUMENT) break;
             f->browser->leaving(f, n, true);
             // A script's text set after insertion runs once if it never ran (as browsers do).
-            lxb_dom_node_text_content_set(n, u(s), s.size());
+            if (n->type == LXB_DOM_NODE_TYPE_TEXT || n->type == LXB_DOM_NODE_TYPE_COMMENT) {
+                const std::string was = f->observed ? text_content(n) : std::string();
+                lxb_dom_node_text_content_set(n, u(s), s.size());
+                mutation(f, "characterData", n, {}, {}, nullptr, nullptr, {}, &was);
+            } else {
+                const auto before = emptied(f, n);
+                lxb_dom_node_text_content_set(n, u(s), s.size());
+                refilled(f, n, before);
+            }
             if (n->type == LXB_DOM_NODE_TYPE_TEXT && n->parent != nullptr && tag_name(n->parent) == "script") {
                 f->browser->attribute_changed(f, n->parent, "#text");
             } else if (tag_name(n) == "script") {
@@ -278,6 +328,7 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
                 lxb_dom_node_t *frag = lxb_html_document_parse_fragment(f->doc, lxb_dom_interface_element(context), u(s), s.size());
                 if (frag == nullptr) return JS_ThrowSyntaxError(ctx, "innerHTML: cannot parse");
                 f->browser->leaving(f, n, true);
+                const auto before = emptied(f, into);
                 while (into->first_child != nullptr) lxb_dom_node_destroy_deep(into->first_child);
                 while (frag->first_child != nullptr) {
                     lxb_dom_node_t *c = frag->first_child;
@@ -285,15 +336,18 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
                     lxb_dom_node_insert_child(into, c);
                 }
                 lxb_dom_node_destroy(frag);
+                refilled(f, into, before);
                 if (into == n) f->browser->connected(f, n, false);
                 f->browser->fire_blank_loads();
                 break;
             }
             if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) break;
             f->browser->leaving(f, n, true);
+            const auto before = emptied(f, n);
             if (lxb_html_element_inner_html_set(lxb_html_interface_element(n), u(s), s.size()) == nullptr) {
                 return JS_ThrowSyntaxError(ctx, "innerHTML: cannot parse");
             }
+            refilled(f, n, before);
             f->browser->connected(f, n, false);  // scripts set by innerHTML never run
             f->browser->fire_blank_loads();
             break;
@@ -305,14 +359,18 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
                                                             : lxb_dom_interface_element(find_tag(document_node(n), "body"));
             lxb_dom_node_t *frag = lxb_html_document_parse_fragment(f->doc, context, u(s), s.size());
             if (frag == nullptr) return JS_ThrowSyntaxError(ctx, "outerHTML: cannot parse");
+            std::vector<lxb_dom_node_t *> added;
             while (frag->first_child != nullptr) {
                 lxb_dom_node_t *c = frag->first_child;
                 lxb_dom_node_remove(c);
                 lxb_dom_node_insert_before(n, c);
-                f->browser->connected(f, c, false);
+                added.push_back(c);
             }
             f->browser->leaving(f, n);
+            lxb_dom_node_t *prev = added.empty() ? n->prev : added.front()->prev, *next = n->next;
             lxb_dom_node_remove(n);
+            mutation(f, "childList", parent, added, {n}, prev, next);
+            for (lxb_dom_node_t *c : added) f->browser->connected(f, c, false);
             lxb_dom_node_destroy_deep(frag);
             f->browser->fire_blank_loads();
             break;
@@ -381,7 +439,7 @@ lxb_dom_node_t *adopt(Frame *to, Frame *from, lxb_dom_node_t *node) {
 }
 
 // Inserts child (a fragment's children when it is one) before ref, or at the end; returns child.
-JSValue insert(JSContext *ctx, lxb_dom_node_t *parent, lxb_dom_node_t *child, lxb_dom_node_t *ref, JSValueConst ret) {
+JSValue insert(JSContext *ctx, lxb_dom_node_t *parent, lxb_dom_node_t *child, lxb_dom_node_t *ref, JSValueConst ret, lxb_dom_node_t *replaced = nullptr) {
     Frame *f = frame_of_node(parent);
     if (f == nullptr || f->doc == nullptr) return JS_ThrowTypeError(ctx, "the document is gone");
     if (!insertable(parent, child)) return JS_ThrowTypeError(ctx, "HierarchyRequestError");
@@ -397,6 +455,7 @@ JSValue insert(JSContext *ctx, lxb_dom_node_t *parent, lxb_dom_node_t *child, lx
         if (m == ref) continue;
         if (m->parent != nullptr) {
             f->browser->leaving(f, m);  // an iframe that moves loads again, as in browsers
+            taken_out(f, m);
             lxb_dom_node_remove(m);
         }
         if (ref != nullptr) {
@@ -404,6 +463,14 @@ JSValue insert(JSContext *ctx, lxb_dom_node_t *parent, lxb_dom_node_t *child, lx
         } else {
             lxb_dom_node_insert_child(parent, m);
         }
+    }
+    if (replaced != nullptr && replaced->parent == parent && replaced != child) {
+        f->browser->leaving(f, replaced);
+        lxb_dom_node_t *prev = moved.empty() ? replaced->prev : moved.front()->prev, *next = replaced->next;
+        lxb_dom_node_remove(replaced);
+        mutation(f, "childList", parent, moved, {replaced}, prev, next);
+    } else {
+        put_in(f, moved);
     }
     for (lxb_dom_node_t *m : moved) f->browser->connected(f, m, true);
     f->browser->fire_blank_loads();
@@ -471,13 +538,20 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             if (el == nullptr) return JS_UNDEFINED;
             std::string name = arg(0), value = arg(1);
             for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const std::string was = f->observed ? attr(n, name.c_str()) : std::string();
+            const bool had = f->observed && has_attr(n, name.c_str());
             lxb_dom_element_set_attribute(el, u(name), name.size(), u(value), value.size());
+            mutation(f, "attributes", n, {}, {}, nullptr, nullptr, name, had ? &was : nullptr);
             b->attribute_changed(f, n, name);
             return JS_UNDEFINED;
         }
         case M_REMOVE_ATTR: {
             if (el != nullptr) {
                 const std::string name = arg(0);
+                if (f->observed && has_attr(n, name.c_str())) {
+                    const std::string was = attr(n, name.c_str());
+                    mutation(f, "attributes", n, {}, {}, nullptr, nullptr, name, &was);
+                }
                 lxb_dom_element_remove_attribute(el, u(name), name.size());
             }
             return JS_UNDEFINED;
@@ -497,24 +571,22 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             lxb_dom_node_t *c = node_arg(0);
             if (c == nullptr || c->parent != n) return JS_ThrowTypeError(ctx, "NotFoundError: not a child");
             b->leaving(f, c);
+            taken_out(f, c);
             lxb_dom_node_remove(c);
             return JS_DupValue(ctx, argv[0]);
         }
         case M_REPLACE_CHILD: {
             lxb_dom_node_t *c = node_arg(0), *old = node_arg(1);
             if (c == nullptr || old == nullptr || old->parent != n) return JS_ThrowTypeError(ctx, "NotFoundError");
-            JSValue r = insert(ctx, n, c, old, argv[0]);
+            JSValue r = insert(ctx, n, c, old, argv[0], old);
             if (JS_IsException(r)) return r;
             JS_FreeValue(ctx, r);
-            if (old->parent == n && old != c) {
-                b->leaving(f, old);
-                lxb_dom_node_remove(old);
-            }
             return JS_DupValue(ctx, argv[1]);
         }
         case M_REMOVE:
             if (n->parent != nullptr) {
                 b->leaving(f, n);
+                taken_out(f, n);
                 lxb_dom_node_remove(n);
             }
             return JS_UNDEFINED;
@@ -639,6 +711,7 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             lxb_dom_node_destroy(frag);
             // Written scripts run: in order with the page's own when it is still loading (the in-order
             // run finds them), otherwise as dynamic scripts.
+            put_in(f, moved);
             for (lxb_dom_node_t *m : moved) b->connected(f, m, true);
             b->fire_blank_loads();
             return JS_UNDEFINED;
@@ -675,6 +748,7 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
                 moved.push_back(c);
             }
             lxb_dom_node_destroy(frag);
+            put_in(f, moved);
             for (lxb_dom_node_t *m : moved) b->connected(f, m, false);
             b->fire_blank_loads();
             return JS_UNDEFINED;
