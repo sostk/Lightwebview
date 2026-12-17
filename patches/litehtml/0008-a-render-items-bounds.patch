@@ -1,0 +1,15 @@
+What a render item and its children draw, for scrollHeight.
+
+diff --git a/include/litehtml/render_item.h b/include/litehtml/render_item.h
+index 4434a46..6f3c954 100644
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -905,6 +905,8 @@ namespace litehtml
+         }
+         // Calculate the bounding box of the element, including its children.
+         void calc_bounds();
++        // Everything it and its children draw, relative to its parent's content box
++        const position& bounds() const { return m_bounds; }
+         void calc_document_size(litehtml::size& sz, pixel_t x = 0_px, pixel_t y = 0_px,
+                                 bool transformed_ancestor = false, pixel_t* min_x = nullptr);
+         // Applies the css transforms, registers the viewport fixed boxes and computes the bounds and
