@@ -113,6 +113,14 @@ CASES = [
      "click@1050:520,wait@300,wait@10",
      [r"select: focus one", r"select: input one 2 bee", r"select: change one 2 bee", r"select: focus many", r"select: change many 0\n",
       r"select: change many 0,1", r"select: frame change 1 blue", r"select: closed one 2"]),
+    # position: sticky: where the boxes are at each scroll position (a header, section titles pushed out by the
+    # next section, one kept by its bottom edge, one in an element that cuts its content, which stays), and
+    # clicks on a link in the moved header and in an iframe in it.
+    ("sticky.html", "wait@1800,move@90:30,click@90:30,wait@200,move@1200:30,click@1200:30,wait@300,wait@10",
+     [r"sticky: at 0: head 100 one 160 two 960 low 660 cut 200",
+      r"sticky: at 400: head 0 one 60 two 560 low 660 cut -200",
+      r"sticky: at 880: head 0 one 20 two 80 low 660 cut -680",
+      r"sticky: at 1300: head 0 one -400 two 60 low 461 cut -1100", r"sticky: click home", r"sticky: frame click"]),
     # A closed <details> shows its <summary> alone, also after a click on it.
     ("details.html", "wait@900,move@100:60,click@100:60,wait@300,wait@10",
      [r"details: closed (\d\d) open 2\d\d", r"details: toggled 2\d\d"]),

@@ -583,12 +583,11 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
 }
 
 // A focusable's box in the document as it is scrolled now (a fixed one's is in the viewport).
-static render::Box in_document(const render::FocusList::Item &i, float sx, float sy) {
+static render::Box in_document(const render::FocusList::Item &i, const render::Box &screen, const std::vector<render::Shift> &shifts) {
     render::Box b = i.box;
-    if (i.fixed) {
-        b.x += sx;
-        b.y += sy;
-    }
+    const render::Shift s = i.fixed ? render::Shift{screen.x, screen.y} : i.stick >= 0 ? shifts[i.stick] : render::Shift{};
+    b.x += s.x;
+    b.y += s.y;
     return b;
 }
 
@@ -637,8 +636,11 @@ void WebView::draw(wnk::ui::Ui &ui) {
     const float sx = page->scroll_x(), sy = page->scroll_y();
     const float vh = frame.h / zoom;
     r.fill_rect(frame, kit_color(dl->background));
+    const std::vector<render::Shift> shifts = render::sticky_shifts(dl->sticks, {sx, sy, frame.w / zoom, vh});
     for (const render::Op &op : dl->ops) {
-        const float ox = op.fixed ? 0 : sx, oy = op.fixed ? 0 : sy;  // where the screen's corner is
+        // where the screen's corner is for it
+        const render::Shift s = op.stick >= 0 ? shifts[op.stick] : render::Shift{};
+        const float ox = op.fixed ? 0 : sx - s.x, oy = op.fixed ? 0 : sy - s.y;
         auto to_screen = [&](const render::Box &b) {
             return wnk::Rect{frame.x + (b.x - ox) * zoom, frame.y + (b.y - oy) * zoom, b.w * zoom, b.h * zoom};
         };
@@ -677,7 +679,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
         auto fl = page->focus_list();
         impl_->sync_focus(*fl);
         if (const auto *f = impl_->focused_in(*fl)) {
-            const render::Box at = in_document(*f, sx, sy);
+            const render::Box at = in_document(*f, {sx, sy, frame.w / zoom, vh}, render::sticky_shifts(fl->sticks, {sx, sy, frame.w / zoom, vh}));
             const wnk::Rect b{frame.x + (at.x - sx) * zoom, frame.y + (at.y - sy) * zoom, at.w * zoom, at.h * zoom};
             const float pad = 3;
             r.stroke_rect(wnk::Rect{b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad}, ui.theme().accent, 3, 4);
@@ -834,7 +836,9 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     // From the focused element if it is on screen, else from the screen's edge behind the move.
     render::Box cur{sx, sy, vw, vh};
     const auto *f = impl_->focused_in(*dl);
-    const render::Box at = f != nullptr ? in_document(*f, sx, sy) : render::Box{};
+    const render::Box screen{sx, sy, vw, vh};
+    const auto shifts = render::sticky_shifts(dl->sticks, screen);
+    const render::Box at = f != nullptr ? in_document(*f, screen, shifts) : render::Box{};
     const bool on_screen = f != nullptr && at.y + at.h > sy && at.y < sy + vh && at.x + at.w > sx && at.x < sx + vw;
     if (on_screen) {
         cur = at;
@@ -852,7 +856,7 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     float best_d = 0;
     for (const auto &c : dl->items) {
         if (on_screen && c.id == f->id) continue;
-        const render::Box b = in_document(c, sx, sy);
+        const render::Box b = in_document(c, screen, shifts);
         // Fixed and off the screen (a menu that slides in): scrolling does not bring it
         if (c.fixed && (b.x >= sx + vw || b.x + b.w <= sx || b.y >= sy + vh || b.y + b.h <= sy)) continue;
         const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
@@ -875,7 +879,7 @@ bool WebView::move_focus(int dx, int dy, float reach) {
     }
     if (best == nullptr) return false;
     // Too far: scroll towards it first.
-    const render::Box b = in_document(*best, sx, sy);
+    const render::Box b = in_document(*best, screen, shifts);
     if (b.y > sy + vh + reach || b.y + b.h < sy - reach || b.x > sx + vw + reach || b.x + b.w < sx - reach) return false;
     impl_->focus_id = best->id;
     const uintptr_t id = best->id;

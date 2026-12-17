@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,12 +74,27 @@ struct Op {
     bool clipped = false;  // draw only inside clip
     Box clip;
     bool fixed = false;    // position: fixed: box and clip are in the viewport, the scroll does not move them
+    int stick = -1;        // position: sticky: the sticky box (DisplayList::sticks) it is in and moves with
 };
+
+// A position: sticky box, where it is in the flow, in document coordinates. As the page scrolls it is moved
+// to stay inside the viewport's edges (the CSS insets; no value: that side does not hold it), in its limit.
+struct Sticky {
+    Box box, limit;
+    std::optional<float> top, right, bottom, left;
+    int parent = -1;  // the sticky box it is in, earlier in the list
+};
+struct Shift {
+    float x = 0, y = 0;
+};
+// How far each is moved when the viewport (w x h) is scrolled to x, y, with its parent's shift.
+std::vector<Shift> sticky_shifts(const std::vector<Sticky> &sticks, const Box &viewport);
 
 // Everything in document coordinates (CSS pixels); the app offsets it by the scroll position, except ops
 // that are `fixed`.
 struct DisplayList {
     std::vector<Op> ops;
+    std::vector<Sticky> sticks;
     float width = 0, height = 0;  // of the document
     Color background{255, 255, 255, 255};
     std::string title;
@@ -93,8 +109,10 @@ struct FocusList {
         uintptr_t id = 0;
         bool text = false;  // typed into (text inputs, textareas)
         bool fixed = false; // box is in the viewport: it stays where it is when the page scrolls
+        int stick = -1;     // as Op::stick, in the list's sticks
     };
     std::vector<Item> items;
+    std::vector<Sticky> sticks;
     uintptr_t focused = 0;
     // Bumped when the page moved the focus itself (a click, focus(), a new document), not Page::focus().
     uint64_t page_moves = 0;

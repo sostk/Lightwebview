@@ -136,8 +136,7 @@ HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/ligh
 ## Limitations
 
 No DRM (EME), so Vimeo and other protected video don't play. WebAssembly has no vectors (SIMD) or threads.
-Also missing: `position: sticky`,
-text selection and a movable caret, `:focus` styles, italic and
+Also missing: text selection and a movable caret, `:focus` styles, italic and
 monospace fonts, icon fonts and CSS `scale` transforms. A page that changes all the time is laid out
 whole on each change, which is the main cost on large pages.
 

@@ -109,6 +109,30 @@ bool intersect(Box &a, const Box &b) {
 
 }  // namespace
 
+std::vector<Shift> sticky_shifts(const std::vector<Sticky> &sticks, const Box &view) {
+    std::vector<Shift> out;
+    out.reserve(sticks.size());
+    // Along one axis: past its inset at the start, back to its inset at the end, but never out of the limit.
+    auto along = [](float at, float size, float from, float room, std::optional<float> start, std::optional<float> end, float view, float span) {
+        float d = 0;
+        if (end) d = std::min(d, std::max(view + span - *end - (at + size), std::min(0.0f, from - at)));
+        if (start) d = std::max(d, std::min(view + *start - at, std::max(0.0f, from + room - (at + size))));
+        return d;
+    };
+    for (const Sticky &s : sticks) {
+        const Shift up = s.parent >= 0 && s.parent < static_cast<int>(out.size()) ? out[s.parent] : Shift{};
+        out.push_back({up.x + along(s.box.x + up.x, s.box.w, s.limit.x + up.x, s.limit.w, s.left, s.right, view.x, view.w),
+                       up.y + along(s.box.y + up.y, s.box.h, s.limit.y + up.y, s.limit.h, s.top, s.bottom, view.y, view.h)});
+    }
+    return out;
+}
+
+// What something drawn does not scroll with the page for: it is fixed, or in a sticky box (an index).
+struct Anchor {
+    bool fixed = false;
+    int stick = -1;
+};
+
 class View;
 
 struct Page::Impl {
@@ -173,7 +197,7 @@ struct Page::Impl {
     void publish(DisplayList dl);
     void collect_focusables(View *v, FocusList &list);
     // A frame's focusables, offset by where its document starts in the main one and kept to `clip`
-    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth, bool in_fixed);
+    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth, Anchor in);
     // The last list's focusables, each with its frame and that frame's document (and generation) then
     struct FocusNode {
         Frame *frame;
@@ -213,6 +237,13 @@ struct Page::Impl {
     std::shared_ptr<const Image> tick(Color c) {
         static const char kPath[] = "M9.2 16.6 4.9 12.3 3.5 13.7l5.7 5.7L21 7.6l-1.4-1.4z";
         return control_icon(kPath, c);
+    }
+
+    // position: sticky boxes of the last recording
+    std::vector<Sticky> sticks;
+    Shift shift_now(int stick) const {
+        if (stick < 0 || stick >= static_cast<int>(sticks.size())) return {};
+        return sticky_shifts(sticks, Box{sx.load(), sy.load(), static_cast<float>(b.opt.viewport_width), static_cast<float>(b.opt.viewport_height)})[stick];
     }
 
     // The open list of a <select>
@@ -288,13 +319,13 @@ class View : public litehtml::document_container {
 
     // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
     // Everything recorded is cut to clip: a frame's page draws nothing outside the frame's box.
-    // in_fixed: the frame is itself in something fixed.
-    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity, bool in_fixed = false) {
+    // anchor: what the frame is itself in.
+    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity, Anchor anchor = {}) {
         if (!doc_) return;
         out_ = &ops;
         origin_ = litehtml::position(x, y, 0, 0);
-        in_fixed_ = in_fixed;
-        fixed_depth_ = 0;
+        anchors_ = {anchor};
+        stick_of_.clear();
         opacity_ = {opacity};
         const auto saved = frame_clip_;
         frame_clip_ = clip;
@@ -323,8 +354,9 @@ class View : public litehtml::document_container {
                 if (ch != frame_->children.end() && ch->second->doc != nullptr) {
                     const litehtml::position p = content_box(el);
                     *child = ch->second;
-                    *lx = x - p.x;
-                    *ly = y - p.y;
+                    const Shift s = page_.shift_now(anchor(it->second).stick);
+                    *lx = x - p.x - s.x;
+                    *ly = y - p.y - s.y;
                 }
             }
             return it->second;
@@ -412,6 +444,8 @@ class View : public litehtml::document_container {
         return true;
     }
 
+    // The node's box in the document: where it is now, or with a memo where it is in the flow (anchor()
+    // then says what sticky box moves it).
     bool rect_of(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
         auto it = el_of_.find(node);
         if (it == el_of_.end()) return false;
@@ -441,11 +475,22 @@ class View : public litehtml::document_container {
                 p = litehtml::position(base.x + u.x, base.y + u.y, u.width, u.height);
             }
         }
-        out[0] = p.x;
-        out[1] = p.y;
+        const Shift s = memo == nullptr && !stick_of_.empty() ? page_.shift_now(anchor(node).stick) : Shift{};
+        out[0] = p.x + s.x;
+        out[1] = p.y + s.y;
         out[2] = p.width;
         out[3] = p.height;
         return true;
+    }
+
+    // What the node is in that does not scroll as the page does.
+    Anchor anchor(lxb_dom_node_t *node) const {
+        if (fixed(node)) return {true, -1};
+        auto it = el_of_.find(node);
+        if (stick_of_.empty() || it == el_of_.end()) return {};
+        for (auto ri = it->second->get_render_item(); ri; ri = ri->parent())
+            if (auto s = stick_of_.find(ri.get()); s != stick_of_.end()) return {false, s->second};
+        return {};
     }
 
     // Whether the node is, or is in, a box fixed to this frame's viewport: rect_of is then in the viewport.
@@ -909,15 +954,50 @@ class View : public litehtml::document_container {
 
  private:
     // Only the main document scrolls, so in a child frame a fixed box is like any other in that frame.
-    bool drawing_fixed() const { return in_fixed_ || (fixed_depth_ > 0 && frame_ == page_.b.main); }
     litehtml::position begin_fixed(litehtml::uint_ptr) override {
-        ++fixed_depth_;
+        anchors_.push_back(frame_ == page_.b.main ? Anchor{true, -1} : anchors_.front());
         return origin_;
     }
-    void end_fixed(litehtml::uint_ptr) override { --fixed_depth_; }
+    void end_fixed(litehtml::uint_ptr) override { anchors_.pop_back(); }
+    void begin_sticky(litehtml::uint_ptr, const std::shared_ptr<litehtml::render_item> &el, const litehtml::position &box,
+                      const litehtml::position &limit) override {
+        Anchor in = anchors_.back();
+        if (frame_ == page_.b.main && !in.fixed && !in_scroller(el)) {
+            const auto &css = el->src_el()->css();
+            litehtml::position vp;
+            get_viewport(vp);
+            auto inset = [&](const litehtml::css_length &v, litehtml::pixel_t of) -> std::optional<float> {
+                if (v.is_predefined()) return std::nullopt;
+                return static_cast<float>(doc_->to_pixels(v, css.get_font_metrics(), of));
+            };
+            const auto &o = css.get_offsets();
+            Sticky s{box_of(box), box_of(limit), inset(o.top, vp.height), inset(o.right, vp.width), inset(o.bottom, vp.height),
+                     inset(o.left, vp.width), in.stick};
+            if (s.top || s.right || s.bottom || s.left) {
+                in.stick = static_cast<int>(page_.sticks.size());
+                page_.sticks.push_back(s);
+                stick_of_[el.get()] = in.stick;
+            }
+        }
+        anchors_.push_back(in);
+    }
+    void end_sticky(litehtml::uint_ptr) override { anchors_.pop_back(); }
+    litehtml::position sticky_shift(const litehtml::render_item *el) override {
+        auto it = stick_of_.find(el);
+        if (it == stick_of_.end()) return {};
+        const Shift own = page_.shift_now(it->second), up = page_.shift_now(page_.sticks[it->second].parent);
+        return litehtml::position(own.x - up.x, own.y - up.y, 0, 0);
+    }
+    // In an element that scrolls (or cuts) its content, a sticky box sticks to that and not to the page;
+    // the engine does not scroll those.
+    static bool in_scroller(const std::shared_ptr<litehtml::render_item> &el) {
+        for (auto p = el->parent(); p && p->parent(); p = p->parent())  // (the root's own is the viewport's)
+            if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
+        return false;
+    }
+    std::vector<Anchor> anchors_{Anchor{}};  // while recording
+    std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
     litehtml::position origin_;  // while recording: where this frame's document starts
-    bool in_fixed_ = false;
-    int fixed_depth_ = 0;
 
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
     std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
@@ -941,7 +1021,8 @@ class View : public litehtml::document_container {
 
     void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
         if (out_ == nullptr) return;
-        op.fixed = drawing_fixed();
+        op.fixed = anchors_.back().fixed;
+        op.stick = anchors_.back().stick;
         if (op.color.a == 0 && op.kind != Op::Kind::Image && op.kind != Op::Kind::Video) return;
         bool clipped = false;
         Box c{-1e9f, -1e9f, 2e9f, 2e9f};
@@ -1037,7 +1118,7 @@ class View : public litehtml::document_container {
                 std::vector<Op> &ops = *out_;
                 const float op_opacity = opacity();
                 auto saved = opacity_;
-                child->record(ops, box.x, box.y, c, op_opacity, drawing_fixed());
+                child->record(ops, box.x, box.y, c, op_opacity, anchors_.back());
                 out_ = &ops;
                 opacity_ = saved;
                 // Everything the child drew stays inside the iframe's box.
@@ -1965,12 +2046,13 @@ static bool typed_into(lxb_dom_node_t *n) {
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
     focus_nodes.clear();
     const double all[4] = {-1e9, -1e9, 2e9, 2e9};
-    collect_in(b.main, v, 0, 0, all, dl, 0, false);
+    collect_in(b.main, v, 0, 0, all, dl, 0, {});
+    dl.sticks = sticks;
 }
 
 // Elements in frames come into the list as the main document's are: in document order, the frame's
 // in place of its <iframe>, placed where the frame shows them and only where it shows them.
-void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth, bool in_fixed) {
+void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth, Anchor in) {
     Frame *active = active_frame();
     View::Placements memo;
     for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
@@ -1991,7 +2073,7 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                     if (x1 > x0 && y1 > y0) {
                         const double inner[4] = {x0, y0, x1 - x0, y1 - y0};
                         collect_in(ch->second, cv->second.get(), box[0] + ox, box[1] + oy, inner, dl, depth + 1,
-                                   in_fixed || (f == b.main && v->fixed(n)));
+                                   f == b.main ? v->anchor(n) : in);
                     }
                 }
             } else if (focusable(n)) {
@@ -2002,9 +2084,10 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                     const double x1 = std::min(clip[0] + clip[2], r[0] + ox + r[2]);
                     const double y1 = std::min(clip[1] + clip[3], r[1] + oy + r[3]);
                     if (x1 > x0 && y1 > y0) {
+                        const Anchor at = f == b.main ? v->anchor(n) : in;
                         dl.items.push_back({Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0),
                                                 static_cast<float>(y1 - y0)},
-                                            reinterpret_cast<uintptr_t>(n), typed_into(n), in_fixed || (f == b.main && v->fixed(n))});
+                                            reinterpret_cast<uintptr_t>(n), typed_into(n), at.fixed, at.stick});
                         focus_nodes.push_back({f, n, f->doc, f->generation});
                         if (f == active && n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
                     }
@@ -2385,9 +2468,11 @@ bool Page::update() {
         dl.ops.reserve(1024);
         v->sync_focus();
         const auto t0 = std::chrono::steady_clock::now();
+        p.sticks.clear();
         v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);
         // Includes the layout of child frames, which record() lays out as it meets them.
         p.stats.record_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        dl.sticks = p.sticks;
         dl.background = v->background();
         dl.title = v->title();
     }

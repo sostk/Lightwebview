@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Sticky</title><style>
+body { margin: 0; font: 24px sans-serif; overflow-x: hidden; }
+#top { height: 100px; background: #ddd; }
+header { position: -webkit-sticky; position: sticky; top: 0; height: 60px; background: #204080; color: #fff; z-index: 5; }
+header a { color: #fff; display: inline-block; padding: 14px 40px; }
+iframe { position: absolute; left: 700px; top: 5px; width: 300px; height: 50px; border: 0; }
+section { height: 800px; background: linear-gradient(#efe, #8a8); }
+h2 { position: sticky; top: 60px; margin: 0; height: 60px; background: #802020; color: #fff; }
+#low { position: sticky; bottom: 0; height: 60px; background: #ff0; }
+#cut { position: absolute; left: 600px; top: 200px; height: 300px; overflow: hidden; } #cut div { position: sticky; top: 0; background: #0ff; }
+</style></head>
+<body>
+<div id="top">top</div>
+<header><a id="home" href="#x">Home</a><iframe src="sticky-frame.html"></iframe></header>
+<section><h2 id="one">One</h2></section><section><h2 id="two">Two</h2></section>
+<div style="height: 1px"></div><div id="low">low</div><div style="height: 900px"></div>
+<div id="cut"><div id="cutin">cut</div></div>
+<script>
+const $ = (i) => document.getElementById(i), y = (e) => Math.round(e.getBoundingClientRect().top);
+const at = () => console.log('sticky: at ' + scrollY + ': head ' + y(document.querySelector('header')) + ' one ' + y($('one')) + ' two ' + y($('two')) + ' low ' + y($('low')) + ' cut ' + y($('cutin')));
+$('home').addEventListener('click', (e) => { e.preventDefault(); console.log('sticky: click home'); });
+addEventListener('message', (e) => console.log('sticky: ' + e.data));
+setTimeout(() => { at(); for (const to of [400, 880, 1300]) { scrollTo(0, to); at(); } }, 900);
+</script></body></html>
