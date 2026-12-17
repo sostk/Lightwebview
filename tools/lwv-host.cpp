@@ -13,6 +13,9 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -96,6 +99,10 @@ Answer wait_answer(int id) {
 }  // namespace
 
 int main(int argc, char **argv) {
+#ifdef __GLIBC__
+    // One pool of memory for each of the threads that fetch would keep what a past answer took.
+    mallopt(M_ARENA_MAX, 2);
+#endif
     lwv::Options opt;
     opt.load_images = false;
     opt.timeout_ms = 25000;
