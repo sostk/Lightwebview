@@ -16,7 +16,8 @@ to find the stream URL a player page builds.
 
 - **JavaScript** by [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (ES2023, modules), with a
   browser environment written for it: DOM, events, timers, `fetch`, `XMLHttpRequest`, iframes,
-  custom elements and shadow DOM, `postMessage`, `history`, storage.
+  custom elements and shadow DOM, `postMessage` and message ports, `MutationObserver` and the other observers, `getComputedStyle`,
+  `history`, storage.
 - **WebAssembly** by an interpreter of its own (2.0 without vectors): externref and growing tables, as
   wasm-bindgen's output needs, several results, bulk memory, streaming compilation.
 - WebSocket, and `crypto.subtle` on secure pages: SHA-1/2, HMAC, AES (CBC, CTR, GCM), PBKDF2 and HKDF; no
