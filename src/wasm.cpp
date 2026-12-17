@@ -1055,13 +1055,16 @@ Block::Block(size_t n) : size(n) {
 }
 Block::~Block() { std::free(data); }
 
-Store::Store() {
+Store::Store() = default;
+Store::~Store() { std::free(stack_); }
+
+// Made for the first call: every page has a store, few run WebAssembly.
+void Store::make_stack() {
     stack_ = static_cast<uint64_t *>(std::calloc(kStackSlots, sizeof(uint64_t)));
     if (stack_ == nullptr) throw std::bad_alloc();
     end_ = stack_ + kStackSlots;
     top_ = stack_;
 }
-Store::~Store() { std::free(stack_); }
 
 uint32_t Store::add_memory(const Limits &l) {
     const size_t n = static_cast<size_t>(l.min) * kPage;
@@ -1233,7 +1236,7 @@ bool Store::memory_init(Instance &i, uint32_t seg, uint32_t d, uint32_t s, uint3
 Result Store::call(uint32_t func) {
     const bool outermost = native_base_ == nullptr;
     if (outermost) native_base_ = static_cast<const char *>(__builtin_frame_address(0));
-    const Result r = call_at(*funcs[func], top_);
+    const Result r = call_at(*funcs[func], slots());
     if (outermost) native_base_ = nullptr;
     return r;
 }

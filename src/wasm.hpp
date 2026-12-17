@@ -179,10 +179,16 @@ class Store {
 
     // Arguments in slots(), results there afterwards.
     Result call(uint32_t func);
-    uint64_t *slots() { return top_; }
-    size_t room() const { return static_cast<size_t>(end_ - top_); }
+    uint64_t *slots() {
+        if (stack_ == nullptr) make_stack();
+        return top_;
+    }
+    size_t room() { return static_cast<size_t>(end_ - slots()); }
     // The slots in use, for an embedder that counts references to its objects.
-    std::pair<const uint64_t *, const uint64_t *> used(size_t extra) const { return {stack_, std::min(top_ + extra, end_)}; }
+    std::pair<const uint64_t *, const uint64_t *> used(size_t extra) const {
+        if (stack_ == nullptr) return {nullptr, nullptr};
+        return {stack_, std::min(top_ + extra, end_)};
+    }
 
     uint32_t add_memory(const Limits &limits);  // throws std::bad_alloc
     uint32_t add_table(const TableType &type, uint64_t init);
@@ -192,6 +198,7 @@ class Store {
     static int64_t grow_table(Table &t, uint32_t by, uint64_t init);
 
  private:
+    void make_stack();
     Result run(const Func &f, uint64_t *fp);
     Result call_at(const Func &f, uint64_t *fp);
     uint64_t eval(const ConstExpr &e, const Instance &i) const;
