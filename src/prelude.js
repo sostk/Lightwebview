@@ -3797,7 +3797,7 @@
       value(this, '_body', init.body !== undefined ? init.body : base ? base._body : null);
       this.credentials = init.credentials || 'same-origin';
       this.mode = init.mode || 'cors';
-      this.cache = init.cache || 'default';
+      this.cache = init.cache || (base && base.cache) || 'default';
       this.redirect = init.redirect || 'follow';
       this.referrer = init.referrer || 'about:client';
       this.signal = init.signal || (base && base.signal) || null;
@@ -3844,7 +3844,7 @@
         done = true;
         if (!r.status) reject(new TypeError('Failed to fetch'));
         else resolve(toResponse(r, req.url));
-      });
+      }, req.cache);
     });
   }
   W('Headers', Headers); W('Response', Response); W('Request', Request); W('fetch', fetch);

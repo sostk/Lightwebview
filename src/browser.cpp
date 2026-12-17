@@ -391,7 +391,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
     switch (magic) {
         case N_REQUEST:
         case N_REQUEST_SYNC: {
-            // (method, url, headers, body, kind[, callback])
+            // (method, url, headers, body, kind[, callback[, cache mode]])
             HttpRequest req;
             req.method = arg(0);
             for (char &c : req.method) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -399,6 +399,11 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             req.headers = header_list(ctx, argc > 2 ? argv[2] : JS_UNDEFINED);
             req.body = argc > 3 ? bytes_of(ctx, argv[3]) : std::string();
             const RequestKind kind = kind_from(arg(4));
+            if (argc > 6) {  // fetch()'s cache option
+                static const std::map<std::string, CacheMode> modes{{"no-store", CacheMode::NoStore}, {"reload", CacheMode::Reload}, {"no-cache", CacheMode::NoCache},
+                                                                    {"force-cache", CacheMode::ForceCache}, {"only-if-cached", CacheMode::OnlyIfCached}};
+                if (const auto m = modes.find(arg(6)); m != modes.end()) req.cache = m->second;
+            }
             // Referer and Origin, as the page's requests would carry them.
             bool has_referer = false;
             for (const auto &[k, v] : req.headers) {
