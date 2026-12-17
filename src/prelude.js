@@ -4967,54 +4967,67 @@
     const info = shadowInfo.get(owner);
     owner._setAdoptedCss(info ? hostCss(css, info.host.localName) : css);
   };
+  // A sheet's text as the texts of its rules. Braces and semicolons inside strings, comments and url()
+  // are not the sheet's own.
   const splitRules = (text) => {
-    const rules = [];
+    const rules = [], token = /"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'|\/\*[^]*?\*\/|\burl\([^"')]*\)|[{};]/g;
     let depth = 0, start = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === '{') depth++;
-      else if (text[i] === '}' && --depth === 0) { rules.push(text.slice(start, i + 1).trim()); start = i + 1; }
+    const end = (i) => { const r = text.slice(start, i).trim(); if (r && r !== ';' && !/^@charset\b/i.test(r)) rules.push(r); start = i; };
+    for (let m; (m = token.exec(text)) !== null;) {
+      const t = m[0];
+      if (t === '{') depth++;
+      else if (t === '}') { if (depth > 0 && --depth === 0) end(token.lastIndex); }
+      else if (t === ';') { if (depth === 0) end(token.lastIndex); }
+      else if (depth === 0 && t[0] === '/' && !text.slice(start, m.index).trim()) start = token.lastIndex;
     }
-    return rules.filter(Boolean);
+    return rules;
   };
-  // CSSOM rules over a sheet's text: a rule is the text of one, found by its path of indexes (a rule
-  // inside @media is [i, j]); editing one writes the sheet's text again.
-  const insertAt = (rules, rule, index) => {
+  // CSSOM rules. A sheet's rules are read from its text once and kept; editing them writes the text
+  // again, and text written by anyone else (a <style>'s textContent) is read again when next asked for.
+  const GROUPS = { media: 4, supports: 12, container: 0, layer: 0, document: 13, scope: 0 };
+  const sheetRules = new WeakMap();  // sheet -> { text, list }
+  const rulesOf = (sheet) => {
+    const text = sheet._text;
+    let s = sheetRules.get(sheet);
+    if (!s || s.text !== text) sheetRules.set(sheet, s = { text, list: listOf(splitRules(text).map((t) => ruleOf(sheet, t, null))) });
+    return s.list;
+  };
+  const textOf = (list) => list.map((r) => r.cssText).join('\n');
+  const written = (sheet) => {
+    const s = sheetRules.get(sheet);
+    if (!s) return;
+    s.text = textOf(s.list);
+    sheet.replaceSync(s.text);
+  };
+  const insertIn = (sheet, parent, list, rule, index) => {
     index = index === undefined ? 0 : Number(index);
-    if (!(index >= 0 && index <= rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
-    rules.splice(index, 0, toStr(rule).trim());
+    if (!(index >= 0 && index <= list.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
+    list.splice(index, 0, ...splitRules(toStr(rule)).map((t) => ruleOf(sheet, t, parent)));
+    written(sheet);
     return index;
   };
-  const deleteAt = (rules, index) => {
-    if (!(index >= 0 && index < rules.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
-    rules.splice(index, 1);
+  const deleteIn = (sheet, list, index) => {
+    index = Number(index);
+    if (!(index >= 0 && index < list.length)) throw new DOMException('The index is out of range.', 'IndexSizeError');
+    list.splice(index, 1);
+    written(sheet);
   };
-  const editIn = (text, path, fn) => {
-    const rules = splitRules(text);
-    if (!path.length) { const res = fn(rules); return [rules.join('\n'), res]; }
-    const rule = rules[path[0]], open = rule.indexOf('{');
-    const [inner, res] = editIn(rule.slice(open + 1, rule.lastIndexOf('}')), path.slice(1), fn);
-    rules[path[0]] = rule.slice(0, open + 1) + inner + '}';
-    return [rules.join('\n'), res];
-  };
-  const editRules = (sheet, path, fn) => { const [text, res] = editIn(sheet._text, path, fn); sheet.replaceSync(text); return res; };
-  const GROUPS = { media: 4, supports: 12, container: 0, layer: 0, document: 13, scope: 0 };
-  const rulesOf = (sheet, texts, path, parentRule = null) => listOf(texts.map((cssText, i) => {
+  const ruleOf = (sheet, cssText, parentRule) => {
     const r = { cssText, parentStyleSheet: sheet, parentRule };
-    const at = /^@([\w-]+)\s*([^{]*)\{/.exec(cssText);
-    if (at && at[1] in GROUPS) {
-      const where = [...path, i];
+    const at = /^@([\w-]+)\s*([^{]*)/.exec(cssText);
+    if (at && at[1] in GROUPS && cssText.endsWith('}')) {
+      const open = cssText.indexOf('{');
+      let list = null;  // its own rules, read when first asked for
+      const own = () => list || (list = listOf(splitRules(cssText.slice(open + 1, -1)).map((t) => ruleOf(sheet, t, r))));
       r.type = GROUPS[at[1]];
       r.conditionText = at[2].trim();
       if (at[1] === 'media') r.media = { mediaText: r.conditionText, length: 1, item: () => r.conditionText };
-      define(r, 'cssRules', () => {
-        let t = sheet._text;  // the rule as it is now: rules inserted into it since change its text
-        for (const k of where) { const rule = splitRules(t)[k] || '{}'; t = rule.slice(rule.indexOf('{') + 1, rule.lastIndexOf('}')); }
-        return rulesOf(sheet, splitRules(t), where, r);
-      });
-      r.insertRule = (rule, index) => editRules(sheet, where, (rules) => insertAt(rules, rule, index));
-      r.deleteRule = (index) => editRules(sheet, where, (rules) => deleteAt(rules, index));
+      define(r, 'cssText', () => (list ? `${cssText.slice(0, open + 1)}${textOf(list)}}` : cssText));
+      define(r, 'cssRules', own);
+      r.insertRule = (rule, index) => insertIn(sheet, r, own(), rule, index);
+      r.deleteRule = (index) => deleteIn(sheet, own(), index);
     } else if (at) {
-      r.type = at[1] === 'keyframes' ? 7 : at[1] === 'font-face' ? 5 : at[1] === 'page' ? 6 : 0;
+      r.type = at[1] === 'keyframes' ? 7 : at[1] === 'font-face' ? 5 : at[1] === 'page' ? 6 : at[1] === 'import' ? 3 : 0;
       if (r.type === 7) r.name = at[2].trim();
     } else {
       const open = cssText.indexOf('{');
@@ -5024,7 +5037,7 @@
       r.style = { cssText: body, getPropertyValue: (n) => { const m = new RegExp('(?:^|;)\\s*' + n + '\\s*:\\s*([^;]*)').exec(body); return m ? m[1].trim() : ''; } };
     }
     return r;
-  }));
+  };
   class CSSStyleSheet {
     constructor(opts = {}) {
       Object.defineProperty(this, '_text', { value: '', writable: true });
@@ -5033,13 +5046,13 @@
       this.href = null; this.ownerNode = null; this.ownerRule = null; this.parentStyleSheet = null;
       this.title = null; this.type = 'text/css';
     }
-    get cssRules() { return rulesOf(this, splitRules(this._text), []); }
+    get cssRules() { return rulesOf(this); }
     get rules() { return this.cssRules; }
     replaceSync(text) { this._text = toStr(text); const o = sheetOwners.get(this); if (o) o.forEach(pushAdopted); }
     replace(text) { try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
-    insertRule(rule, index = 0) { return editRules(this, [], (rules) => insertAt(rules, rule, index)); }
-    deleteRule(index) { editRules(this, [], (rules) => deleteAt(rules, index)); }
-    addRule(sel, style, index) { return this.insertRule(`${sel} { ${style} }`, index === undefined ? splitRules(this._text).length : index); }
+    insertRule(rule, index = 0) { return insertIn(this, null, rulesOf(this), rule, index); }
+    deleteRule(index) { deleteIn(this, rulesOf(this), index); }
+    addRule(sel, style, index) { return this.insertRule(`${sel} { ${style} }`, index === undefined ? rulesOf(this).length : index); }
     removeRule(i) { this.deleteRule(i || 0); }
   }
   W('CSSStyleSheet', CSSStyleSheet);

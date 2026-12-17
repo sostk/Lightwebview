@@ -21,6 +21,20 @@ const failed=[]; const ok=(n,v,e)=>{ if (JSON.stringify(v)!==JSON.stringify(e)) 
   const g = st.sheet.cssRules[0]; g.insertRule('#b{font-weight:bold}', 0);
   ok('sheet', [st.sheet === st.sheet, st.sheet.cssRules.length, g.cssRules.length, g.cssRules[0].selectorText, document.styleSheets.length > 0], [true, 2, 1, '#b', true]);
   ok('sheet text', /@media all\s*\{\s*#b\{font-weight:bold\}\s*\}/.test(st.textContent), true);
+  // braces and semicolons in strings, comments and url() are not the sheet's; @import is a rule of its own
+  const tricky = document.createElement('style'); document.head.appendChild(tricky);
+  tricky.textContent = '@charset "utf-8"; @import url(a;b.css); /* } */ .q::before{content:"}{;"} @media print{.r{color:red} .s{color:blue}}';
+  const tr = tricky.sheet.cssRules;
+  ok('sheet tricky', [tr.length, tr[0].type, tr[1].selectorText, tr[2].cssRules.length], [3, 3, '.q::before', 2]);
+  tricky.sheet.insertRule('.t{}', tr.length); tricky.sheet.deleteRule(0); tr[1].deleteRule(0);
+  ok('sheet edited', [[...tricky.sheet.cssRules].map((r) => r.selectorText || r.conditionText), tricky.textContent.includes('.r{'), tr[1].cssText], [['.q::before', 'print', '.t'], false, '@media print{.s{color:blue}}']);
+  tricky.textContent = '.u{}';  // written by someone else: read again
+  ok('sheet rewritten', [tricky.sheet.cssRules.length, tricky.sheet.cssRules[0].selectorText], [1, '.u']);
+  // a library that adds its rules one at a time must not take longer for each
+  const many = document.createElement('style'); document.head.appendChild(many);
+  const began = performance.now();
+  for (let i = 0; i < 1500; i++) many.sheet.insertRule(`.n${i}{color:red;background:url("${i}.png")}`, many.sheet.cssRules.length);
+  ok('sheet speed', [many.sheet.cssRules.length, performance.now() - began < 3000], [1500, true]);
   // selectors lexbor cannot match
   document.getElementById('i').focus();
   const a = document.getElementById('a');
