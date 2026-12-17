@@ -65,7 +65,15 @@ target_include_directories(lightwebview
         PUBLIC include
         PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated" "${LWV_THIRD_PARTY}/curl/include")
 target_link_libraries(lightwebview PUBLIC qjs lexbor_static ${CMAKE_DL_LIBS})
-target_compile_definitions(lightwebview PRIVATE LEXBOR_STATIC)
+# Compiled scripts are kept on disk, and only the QuickJS that wrote one can read it.
+set(quickjs_id "")
+foreach (file quickjs.c quickjs.h quickjs-atom.h quickjs-opcode.h libregexp.c libregexp-opcode.h)
+    file(SHA256 "${LWV_THIRD_PARTY}/quickjs/${file}" sum)
+    string(APPEND quickjs_id "${sum}")
+endforeach ()
+string(SHA256 quickjs_id "${quickjs_id}")
+string(SUBSTRING "${quickjs_id}" 0 16 quickjs_id)
+target_compile_definitions(lightwebview PRIVATE LEXBOR_STATIC LWV_QUICKJS_ID="${quickjs_id}")
 target_compile_options(lightwebview PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 target_compile_features(lightwebview PUBLIC cxx_std_20)
 

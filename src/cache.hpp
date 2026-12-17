@@ -29,8 +29,15 @@ class HttpCache {
     void store(const HttpRequest &request, const HttpResponse &response);
     void clear();
 
+    // Something of the engine's own under a key (not a URL), such as a script's compiled form.
+    bool load(const std::string &key, std::string *out) const;
+    void save(const std::string &key, const std::string &data);
+
  private:
     std::string path_for(const std::string &url) const;
+    // The file's text after its magic line and checksum; false: none, or damaged.
+    static bool read_checked(const std::string &path, std::string *out);
+    void write_checked(const std::string &path, const std::string &text);
     void trim() { trim(max_bytes_, max_bytes_ * 3 / 4); }
     void trim(int64_t most, int64_t to);  // more than most: down to `to`
     std::string dir_;

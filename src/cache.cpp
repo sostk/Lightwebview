@@ -170,13 +170,21 @@ bool HttpCache::usable(const HttpRequest &request) {
     return true;
 }
 
+bool HttpCache::read_checked(const std::string &path, std::string *out) {
+    if (!read_all(path, out)) return false;
+    const size_t magic = sizeof(kMagic) - 1, nl = out->find('\n', magic);
+    if (out->compare(0, magic, kMagic) != 0 || nl == std::string::npos) return false;
+    if (out->substr(magic, nl - magic) != std::to_string(checksum(out->data() + nl + 1, out->size() - nl - 1))) return false;
+    out->erase(0, nl + 1);
+    return true;
+}
+
 // The file: the magic line; the checksum and size of what follows; URL; time stored; vary key; status; number
 // of headers and the headers, name and value a line each; the body.
 bool HttpCache::find(const HttpRequest &request, Entry *out) const {
     std::string data;
-    if (!read_all(path_for(request.url), &data)) return false;
-    size_t pos = sizeof(kMagic) - 1;
-    if (data.compare(0, pos, kMagic) != 0) return false;
+    if (!read_checked(path_for(request.url), &data)) return false;
+    size_t pos = 0;
     auto line = [&](std::string *s) {
         const size_t nl = data.find('\n', pos);
         if (nl == std::string::npos) return false;
@@ -184,9 +192,7 @@ bool HttpCache::find(const HttpRequest &request, Entry *out) const {
         pos = nl + 1;
         return true;
     };
-    std::string sum, url, stored, status, count;
-    if (!line(&sum)) return false;
-    if (sum != std::to_string(checksum(data.data() + pos, data.size() - pos))) return false;
+    std::string url, stored, status, count;
     if (!line(&url) || url != request.url || !line(&stored) || !line(&out->vary) || !line(&status) || !line(&count)) return false;
     HttpResponse &r = out->response;
     r = HttpResponse{};
@@ -226,8 +232,22 @@ void HttpCache::store(const HttpRequest &request, const HttpResponse &response) 
         list += k + "\n" + v + "\n";
         ++count;
     }
-    const std::string rest = head + std::to_string(count) + "\n" + list + response.body;
-    const std::string all = kMagic + std::to_string(checksum(rest.data(), rest.size())) + "\n" + rest;
+    write_checked(path, head + std::to_string(count) + "\n" + list + response.body);
+}
+
+// A key cannot be a URL: it has a space in front.
+bool HttpCache::load(const std::string &key, std::string *out) const {
+    if (!read_checked(path_for(" " + key), out) || out->compare(0, key.size() + 1, key + "\n") != 0) return false;
+    out->erase(0, key.size() + 1);
+    return true;
+}
+
+void HttpCache::save(const std::string &key, const std::string &data) {
+    if (clean(key) && static_cast<int64_t>(data.size()) <= max_bytes_ / 8) write_checked(path_for(" " + key), key + "\n" + data);
+}
+
+void HttpCache::write_checked(const std::string &path, const std::string &text) {
+    const std::string all = kMagic + std::to_string(checksum(text.data(), text.size())) + "\n" + text;
     if (!make_dirs(dir_)) return;
     // Written aside and renamed: another process sees the whole of it or nothing.
     std::string temp = dir_ + "/new-XXXXXX";

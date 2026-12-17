@@ -1914,6 +1914,18 @@ void Browser::Impl::start_worker(Frame *w, const std::string &url, const std::st
     run_jobs();
 }
 
+// What a script's compiled form is kept under: the form is this build of QuickJS's own, so that is in it; the
+// script's digest is too, so another script never gets it, whatever its URL.
+static std::string compiled_key(const std::string &name, const char *code, size_t size) {
+    static const char *hex = "0123456789abcdef";
+    std::string sum;
+    for (const unsigned char c : crypto::digest(crypto::Hash::Sha256, std::string(code, size))) {
+        sum += hex[c >> 4];
+        sum += hex[c & 15];
+    }
+    return "compiled " LWV_QUICKJS_ID " " + std::to_string(sizeof(void *)) + " " + sum + " " + name;
+}
+
 void Browser::Impl::end_worker(Frame *parent, int id) {
     auto it = parent->workers.find(id);
     if (it == parent->workers.end()) return;
@@ -1924,10 +1936,15 @@ void Browser::Impl::end_worker(Frame *parent, int id) {
 
 // Compiled once, then read by each document, which takes a fraction of the time. Without its source: its
 // functions are the browser's own, whose text is "function name() { [native code] }" by the standard.
-static JSValue prelude(JSContext *ctx) {
+static JSValue prelude(JSContext *ctx, HttpCache *cache) {
     static std::mutex mutex;
     static std::vector<uint8_t> compiled;
     std::lock_guard<std::mutex> lock(mutex);
+    std::string key, kept;
+    if (compiled.empty() && cache != nullptr) {
+        key = compiled_key("lwv:prelude", kPrelude, sizeof(kPrelude) - 1);
+        if (cache->load(key, &kept)) compiled.assign(kept.begin(), kept.end());
+    }
     if (compiled.empty()) {
         JSValue code = JS_Eval(ctx, kPrelude, sizeof(kPrelude) - 1, "lwv:prelude", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
         if (JS_IsException(code)) return code;
@@ -1937,6 +1954,7 @@ static JSValue prelude(JSContext *ctx) {
         if (bytes == nullptr) return JS_EXCEPTION;
         compiled.assign(bytes, bytes + size);
         js_free(ctx, bytes);
+        if (cache != nullptr) cache->save(key, std::string(compiled.begin(), compiled.end()));
     }
     JSValue code = JS_ReadObject(ctx, compiled.data(), compiled.size(), JS_READ_OBJ_BYTECODE);
     return JS_IsException(code) ? code : JS_EvalFunction(ctx, code);
@@ -1971,7 +1989,7 @@ void Browser::Impl::setup_context(Frame *f) {
     crypto::install(f->ctx, nat);
     f->wasm = wasm_begin(f->ctx, nat, [this] { return !out_of_time(); });
     install_dom(this, f, nat);
-    JSValue fn = prelude(f->ctx);
+    JSValue fn = prelude(f->ctx, cache.get());
     if (JS_IsException(fn)) {
         report_exception(f);
         JS_FreeValue(f->ctx, nat);
