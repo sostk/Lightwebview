@@ -38,6 +38,19 @@ out.push(-0 === 0 ? 1 / -0 : 0, 1.5e300, NaN, [1, , 3].length, String(Symbol.for
 try { null.x; } catch (e) { out.push(e.stack.trim().split('\\n')[0].replace(/.*\\//, '')); }
 (async () => { for await (const v of gen()) out.push(v); new Image().src = '/ran?' + encodeURIComponent(out.join(';')); })();
 """ + "// filler\n" * 2000
+# Modules, compiled and read back: every kind of import and export, one that goes round, top-level await.
+MODULES = {
+    "/a.js": """import d, { n as named, bump, late } from './b.js'; import * as all from './b.js'; export { x } from './b.js'; export * from './c.js';
+export const mine = 'a'; bump();
+const dyn = await import('./c.js?again');
+const own = (function () { /* kept \u00e9 */ return 1; }).toString();
+new Image().src = '/ran?' + encodeURIComponent([d, named, late(), Object.keys(all).join(), dyn.c, dyn.c === all.c, import.meta.url.split('/').pop(), own].join(';'));
+""",
+    "/b.js": """import { mine } from './a.js'; import { c as cc } from './c.js'; export default class Q { static toString() { return 'Q' + cc; } }
+export let n = 1; export const x = 5; export function bump() { ++n; } export const late = () => mine; export * from './c.js'; await 0; n = 7;
+""",
+    "/c.js": "export let c = 'c' + import.meta.url.split('/').pop(); export const only = null;\n",
+}
 log = []
 
 
@@ -55,6 +68,10 @@ class Server(http.server.BaseHTTPRequestHandler):
             h["Content-Type"], body = "text/javascript; charset=utf-8", SCRIPT.encode()
             if path == "/script-never.js":
                 h["Cache-Control"] = "no-store"
+        elif path in MODULES:
+            h["Content-Type"], body = "text/javascript; charset=utf-8", (MODULES[path] + "// filler\n" * 2000).encode()
+        elif path == "/modules":
+            h["Content-Type"], body = "text/html", b"<script type=module src=/a.js></script>"
         elif path in ("/kept", "/unkept"):
             h["Content-Type"], body = "text/html", b"<script src=/script%s.js></script>" % (b"-never" if path == "/unkept" else b"")
         elif path in ("/long", "/ranged"):
@@ -186,6 +203,14 @@ with tempfile.TemporaryDirectory() as cache:
     SCRIPT = SCRIPT.replace("a + b", "a - b")
     changed = ran(cache, "/kept")
     check("another script at its URL", (len(changed), changed != want), (1, True))
+    want = ran(None, "/modules")
+    check("the modules ran", len(want), 1)
+    check("modules compiled", ran(cache, "/modules"), want)
+    files = [p for m in MODULES for p in compiled(cache, m.encode())]
+    check("their compiled forms are kept", len(files), 4)  # c.js?again is another
+    stamps = [os.stat(p).st_ino for p in files]
+    check("modules read back", ran(cache, "/modules"), want)
+    check("and not written again", [os.stat(p).st_ino for p in files], stamps)
     ran(cache, "/unkept")
     check("no-store is not kept", compiled(cache, b"/script-never.js"), [])
 print("ok" if not failed else f"{failed} failed")

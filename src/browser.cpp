@@ -1532,7 +1532,8 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
         JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
         return nullptr;
     }
-    JSValue m = JS_Eval(ctx, r.body.data(), r.body.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue m = HttpCache::keepable(r) ? b->compile_kept(ctx, r.body, name, JS_EVAL_TYPE_MODULE)
+                                       : JS_Eval(ctx, r.body.data(), r.body.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(m)) return nullptr;
     set_import_meta(ctx, m, name);
     auto *def = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(m));
@@ -2469,12 +2470,11 @@ bool Browser::Impl::eval(Frame *f, const std::string &code, const std::string &f
     return true;
 }
 
-// eval() for a script from the network, kept in its compiled form too: reading that takes a tenth of the time.
-bool Browser::Impl::eval_kept(Frame *f, const std::string &code, const std::string &filename) {
+// A script or module (type) from the network, compiled or as it was kept: reading that takes a tenth of the time.
+// A module's imports are there then too.
+JSValue Browser::Impl::compile_kept(JSContext *ctx, const std::string &code, const std::string &filename, int type) {
     constexpr size_t kLeast = 16384;  // smaller ones compile in no time
-    if (!cache || code.size() < kLeast) return eval(f, code, filename);
-    active = f;
-    JSContext *ctx = f->ctx;
+    if (!cache || code.size() < kLeast) return JS_Eval(ctx, code.c_str(), code.size(), filename.c_str(), type | JS_EVAL_FLAG_COMPILE_ONLY);
     const std::string key = compiled_key(filename, code.data(), code.size());
     std::string kept;
     JSValue fn = JS_UNDEFINED;
@@ -2483,14 +2483,13 @@ bool Browser::Impl::eval_kept(Frame *f, const std::string &code, const std::stri
         if (JS_IsException(fn)) {
             JS_FreeValue(ctx, JS_GetException(ctx));
             fn = JS_UNDEFINED;
+        } else if (type == JS_EVAL_TYPE_MODULE && JS_ResolveModule(ctx, fn) < 0) {
+            return JS_EXCEPTION;
         }
     }
     if (JS_IsUndefined(fn)) {
-        fn = JS_Eval(ctx, code.c_str(), code.size(), filename.c_str(), JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
-        if (JS_IsException(fn)) {
-            report_exception(f);
-            return false;
-        }
+        fn = JS_Eval(ctx, code.c_str(), code.size(), filename.c_str(), type | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(fn)) return fn;
         size_t size = 0;
         if (uint8_t *bytes = JS_WriteObject(ctx, &size, fn, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_SOURCE_REF)) {
             cache->save(key, std::string(reinterpret_cast<const char *>(bytes), size));
@@ -2498,6 +2497,17 @@ bool Browser::Impl::eval_kept(Frame *f, const std::string &code, const std::stri
         } else {
             JS_FreeValue(ctx, JS_GetException(ctx));
         }
+    }
+    return fn;
+}
+
+bool Browser::Impl::eval_kept(Frame *f, const std::string &code, const std::string &filename) {
+    active = f;
+    JSContext *ctx = f->ctx;
+    JSValue fn = compile_kept(ctx, code, filename, JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(fn)) {
+        report_exception(f);
+        return false;
     }
     JSValue r = JS_EvalFunction(ctx, fn);
     if (JS_IsException(r)) {
@@ -2851,7 +2861,8 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
     active = f;
     if (module) {
         want_imports(f, external ? name : f->base_url, imports_of(code));
-        JSValue r = JS_Eval(f->ctx, code.data(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        JSValue r = keep ? compile_kept(f->ctx, code, name, JS_EVAL_TYPE_MODULE)
+                         : JS_Eval(f->ctx, code.data(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(r)) {
             set_import_meta(f->ctx, r, name);
             r = JS_EvalFunction(f->ctx, r);

@@ -453,6 +453,7 @@ struct Browser::Impl {
     // JavaScript.
     bool eval(Frame *frame, const std::string &code, const std::string &filename, JSValue *out = nullptr);
     bool eval_kept(Frame *frame, const std::string &code, const std::string &filename);
+    JSValue compile_kept(JSContext *ctx, const std::string &code, const std::string &filename, int type);
     void run_jobs();
     // promise: the one it rejected, when that is what went wrong
     void report_exception(Frame *f, const char *prefix = "", JSValueConst promise = JS_UNDEFINED);
