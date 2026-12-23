@@ -1,0 +1,18 @@
+<!doctype html><html><body>
+<script type="importmap">{ "imports": { "stream": "./mod.js", "lib/": "./lib/", "lib/special": "./mod.js", "nothing": null, "./renamed.js": "./mod.js" },
+  "scopes": { "./lib/": { "stream": "./lib/stream.js" } } }</script>
+<script type="importmap">{ "imports": { "stream": "./never.js", "later": "./mod.js" } }</script>
+<script type="module">
+  import { streamUrl } from 'stream';
+  import { streamUrl as renamed } from './renamed.js';
+  import { streamUrl as special } from 'lib/special';
+  import { streamUrl as later } from 'later';
+  import { which } from 'lib/uses-stream.js';
+  import data from 'data:text/javascript,export default 7';
+  const fails = async (s) => { try { await import(s); return ''; } catch (e) { return e.constructor.name; } };
+  const ok = streamUrl === renamed && special === later && which === 'scoped' && data === 7
+    && await fails('bare') === 'TypeError' && await fails('nothing') === 'TypeError' && await fails('lib/../mod.js') === 'TypeError'
+    && import.meta.resolve('stream') === new URL('mod.js', location).href && HTMLScriptElement.supports('importmap') && !HTMLScriptElement.supports('x');
+  fetch('/stream/importmap-' + (ok ? 'pass' : 'fail') + '.m3u8');
+</script>
+</body></html>

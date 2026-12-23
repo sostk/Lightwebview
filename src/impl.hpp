@@ -154,6 +154,17 @@ struct Frame {
     lxb_dom_node_t *focused = nullptr;
     // What the pointer is over, and what it pressed and has not let go of (:hover, :active).
     lxb_dom_node_t *hovered = nullptr, *pressed = nullptr;
+    // What is open above the page, the last on top: a dialog's showModal(), a popover.
+    struct Layer {
+        lxb_dom_node_t *node;
+        bool modal;
+    };
+    std::vector<Layer> layers;
+    // <script type="importmap">: what import specifiers stand for ("" : nothing, the import fails), longest first.
+    // For the modules of a scope (a URL, or all below it) before those for all.
+    using Specifiers = std::vector<std::pair<std::string, std::string>>;
+    Specifiers imports;
+    std::vector<std::pair<std::string, Specifiers>> scopes;
 
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };

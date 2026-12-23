@@ -1,0 +1,94 @@
+rem on the root element is the initial size; svh, lvh, dvh and the like, vi and vb; calc() in media queries' ranges.
+
+--- a/src/css_length.cpp
++++ b/src/css_length.cpp
+@@ -8,6 +8,18 @@
+ 
+ namespace litehtml
+ {
++    // The small, large and dynamic viewport units are the plain ones here (no toolbar comes and goes), and the
++    // inline and block ones are the horizontal and vertical ones.
++    static auto unit_index(const std::string& name)
++    {
++        auto unit = lowcase(name);
++        if(unit.size() > 2 && (unit[0] == 's' || unit[0] == 'l' || unit[0] == 'd') && unit[1] == 'v')
++        {
++            unit.erase(0, 1);
++        }
++        return css_values(css_units_strings).value_index(unit == "vi" ? "vw" : unit == "vb" ? "vh" : unit);
++    }
++
+     struct css_math_expression
+     {
+         enum operation
+@@ -211,7 +223,7 @@
+                         }
+                     } else if(token.type == DIMENSION)
+                     {
+-                        const auto unit = css_values(css_units_strings).value_index(lowcase(token.unit()));
++                        const auto unit = unit_index(token.unit());
+                         if(!unit || *unit == css_units_none || *unit == css_units_percentage)
+                         {
+                             return nullptr;
+@@ -569,7 +581,7 @@
+                 return false;
+             }
+ 
+-            auto idx = css_values(css_units_strings).value_index(lowcase(token.unit()));
++            auto idx = unit_index(token.unit());
+             // note: 1none and 1\% are invalid
+             if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
+             {
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -599,7 +599,9 @@
+                            : doc->to_pixels(css_length(value, unit), fm, parent_sz).value();
+             });
+         }
+-        font_size = doc->to_pixels(sz, fm, parent_sz);
++        // On the root element rem is the initial size: its own is what is being worked out.
++        font_size = !el_parent && !sz.is_expression() && sz.units() == css_units_rem ? doc_font_size * sz.val()
++                                                                                      : doc->to_pixels(sz, fm, parent_sz);
+     }
+ 
+     m_font_size = static_cast<float>(font_size);
+--- a/src/media_query.cpp
++++ b/src/media_query.cpp
+@@ -555,12 +555,27 @@
+                     return false;
+                 }
+                 css_length length;
+-                if(val[0].type == CV_FUNCTION || !length.from_token(val[0], f_length))
++                if(!length.from_token(val[0], f_length))
+                 {
+                     return false;
+                 }
+                 font_metrics fm;
+                 fm.x_height = fm.font_size = doc->container()->get_default_font_size();
++                if(length.is_expression())
++                {
++                    // calc() and the like: every unit as below
++                    length.resolve_units([&](float value, css_units unit) {
++                        if(unit == css_units_rem)
++                        {
++                            return value * fm.font_size.value();
++                        }
++                        css_length part(value, unit);
++                        doc->cvt_units(part, fm, 0_px);
++                        return part.val();
++                    });
++                    val[0] = css_token(NUMBER, length.calc_percent(0_px).value(), css_number_number);
++                    return true;
++                }
+                 if(length.units() == css_units_rem)
+                 {
+                     // Relative units in media queries use their initial values. The root element's
+@@ -763,7 +778,7 @@
+         const css_token& b = at(tokens, index + 1);
+         const css_token& c = at(tokens, index + 2);
+ 
+-        if(!is_one_of(a.type, NUMBER, DIMENSION, IDENT))
++        if(!is_one_of(a.type, NUMBER, DIMENSION, IDENT, CV_FUNCTION))
+         {
+             return false;
+         }

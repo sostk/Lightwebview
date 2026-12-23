@@ -91,6 +91,12 @@ bool runnable_type(lxb_dom_node_t *script, bool *module) {
            type == "text/jscript" || type == "text/livescript";
 }
 
+bool import_map(lxb_dom_node_t *script) {
+    std::string type = attr(script, "type");
+    for (char &c : type) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return type == "importmap" && !has_attr(script, "src");
+}
+
 RequestKind media_kind(const std::string &tag) {
     if (tag == "img") return RequestKind::Image;
     if (tag == "video" || tag == "audio" || tag == "source" || tag == "track" || tag == "embed" || tag == "object") {
@@ -245,7 +251,7 @@ enum Native {
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
-    N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED,
+    N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
@@ -1187,6 +1193,18 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             for (uint32_t i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, r[i]));
             return a;
         }
+        case N_SET_LAYER: {  // (element, 0 none, 1 modal dialog, 2 popover)
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            int32_t kind = 0;
+            if (argc > 1) JS_ToInt32(ctx, &kind, argv[1]);
+            if (of == nullptr) return JS_UNDEFINED;
+            std::erase_if(of->layers, [n](const Frame::Layer &l) { return l.node == n; });
+            if (kind != 0) of->layers.push_back({n, kind == 1});
+            b->attr_changed(of, n, "lwv-layer");
+            if (n->parent != nullptr) b->children_changed(of, n->parent);  // the backdrop beside it
+            return JS_UNDEFINED;
+        }
         case N_WHEEL_LISTENED: b->wheel_listened = true; return JS_UNDEFINED;
         case N_SCROLL_TO: {
             double x = 0, y = 0;
@@ -1290,13 +1308,98 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("scrollIntoView", 3, native, N_SCROLL_INTO_VIEW),
     JS_CFUNC_MAGIC_DEF("visibleBox", 2, native, N_VISIBLE_BOX),
     JS_CFUNC_MAGIC_DEF("wheelListened", 0, native, N_WHEEL_LISTENED),
+    JS_CFUNC_MAGIC_DEF("setLayer", 2, native, N_SET_LAYER),
 };
 
 // Modules: import specifiers resolve against the importing module's URL and load through the network.
+// A specifier that is a URL: absolute, or relative with its /, ./ or ../; "" for a bare name ("react").
+std::string url_specifier(const std::string &name, const std::string &base) {
+    if (name.rfind("/", 0) == 0 || name.rfind("./", 0) == 0 || name.rfind("../", 0) == 0) return resolve_url(name, base);
+    return resolve_url(name, "");
+}
+
+// What an import means, by the page's import maps; false, with why, when it means nothing.
+bool resolve_module(Frame *f, const std::string &name, const std::string &base, std::string *out) {
+    const std::string url = url_specifier(name, base), &key = url.empty() ? name : url;
+    enum class Found { No, Yes, Blocked };
+    auto look = [&](const Frame::Specifiers &map) {
+        for (const auto &[from, to] : map) {
+            const bool below = !from.empty() && from.back() == '/' && key.rfind(from, 0) == 0;
+            if (from != key && !below) continue;
+            if (to.empty()) return Found::Blocked;
+            *out = from == key ? to : resolve_url(key.substr(from.size()), to);
+            if (from != key && out->rfind(to, 0) != 0) return Found::Blocked;  // out of it by ../
+            return out->empty() ? Found::Blocked : Found::Yes;
+        }
+        return Found::No;
+    };
+    for (const auto &[scope, map] : f->scopes) {
+        if (scope != base && !(scope.back() == '/' && base.rfind(scope, 0) == 0)) continue;
+        if (const Found r = look(map); r != Found::No) return r == Found::Yes;
+    }
+    if (const Found r = look(f->imports); r != Found::No) return r == Found::Yes;
+    *out = url;
+    return !url.empty();
+}
+
+// An import map's text into the frame's. Maps add up; the first to name something keeps it.
+void add_import_map(Frame *f, const std::string &text) {
+    JSContext *ctx = f->ctx;
+    JSValue map = JS_ParseJSON(ctx, text.c_str(), text.size(), "importmap");
+    if (JS_IsException(map)) {
+        f->browser->report_exception(f);
+        return;
+    }
+    auto each = [&](JSValueConst of, auto fn) {  // fn(name, value)
+        JSPropertyEnum *names = nullptr;
+        uint32_t n = 0;
+        if (!JS_IsObject(of) || JS_GetOwnPropertyNames(ctx, &names, &n, of, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) != 0) return;
+        for (uint32_t i = 0; i < n; ++i) {
+            const char *name = JS_AtomToCString(ctx, names[i].atom);
+            JSValue v = JS_GetProperty(ctx, of, names[i].atom);
+            if (name != nullptr) fn(std::string(name), v);
+            JS_FreeValue(ctx, v);
+            JS_FreeCString(ctx, name);
+        }
+        JS_FreePropertyEnum(ctx, names, n);
+    };
+    auto longest_first = [](const auto &a, const auto &b) { return a.first.size() > b.first.size(); };
+    auto read = [&](JSValueConst from, Frame::Specifiers &into) {
+        each(from, [&](const std::string &name, JSValueConst v) {
+            const std::string url = url_specifier(name, f->base_url), &key = url.empty() ? name : url;
+            if (key.empty() || std::any_of(into.begin(), into.end(), [&](const auto &e) { return e.first == key; })) return;
+            std::string to;
+            if (const char *s = JS_IsString(v) ? JS_ToCString(ctx, v) : nullptr) {
+                to = url_specifier(s, f->base_url);
+                JS_FreeCString(ctx, s);
+            }
+            if (key.back() == '/' && !to.empty() && to.back() != '/') to.clear();
+            into.emplace_back(key, std::move(to));
+        });
+        std::stable_sort(into.begin(), into.end(), longest_first);
+    };
+    JSValue imports = JS_GetPropertyStr(ctx, map, "imports"), scopes = JS_GetPropertyStr(ctx, map, "scopes");
+    read(imports, f->imports);
+    each(scopes, [&](const std::string &name, JSValueConst v) {
+        const std::string scope = resolve_url(name, f->base_url);
+        if (scope.empty()) return;
+        auto it = std::find_if(f->scopes.begin(), f->scopes.end(), [&](const auto &s) { return s.first == scope; });
+        if (it == f->scopes.end()) it = f->scopes.insert(f->scopes.end(), {scope, {}});
+        read(v, it->second);
+    });
+    std::stable_sort(f->scopes.begin(), f->scopes.end(), longest_first);
+    JS_FreeValue(ctx, imports);
+    JS_FreeValue(ctx, scopes);
+    JS_FreeValue(ctx, map);
+}
+
 char *module_normalize(JSContext *ctx, const char *base, const char *name, void *) {
     Frame *f = frame_of_ctx(ctx);
-    std::string r = resolve_url(name, base != nullptr && std::strchr(base, ':') ? base : f->base_url);
-    if (r.empty()) r = name;
+    std::string r;
+    if (!resolve_module(f, name, base != nullptr && std::strchr(base, ':') ? base : f->base_url, &r)) {
+        JS_ThrowTypeError(ctx, "Failed to resolve module specifier '%s'", name);
+        return nullptr;
+    }
     return js_strdup(ctx, r.c_str());
 }
 
@@ -1304,7 +1407,8 @@ char *module_normalize(JSContext *ctx, const char *base, const char *name, void 
 JSValue import_meta_resolve(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int, JSValueConst *data) {
     const char *spec = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
     const char *base = JS_ToCString(ctx, data[0]);
-    std::string r = spec != nullptr && base != nullptr ? resolve_url(spec, base) : std::string();
+    std::string r;
+    if (spec != nullptr && base != nullptr && !resolve_module(frame_of_ctx(ctx), spec, base, &r)) r.clear();
     if (spec != nullptr) JS_FreeCString(ctx, spec);
     if (base != nullptr) JS_FreeCString(ctx, base);
     if (r.empty()) return JS_ThrowTypeError(ctx, "Failed to resolve module specifier");
@@ -1328,7 +1432,9 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     HttpRequest req;
     req.url = name;
     if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
-    HttpResponse r = f->browser->fetch(f, RequestKind::Script, req);
+    HttpResponse r;
+    if (req.url.rfind("data:", 0) == 0) r.status = 200, r.body = data_url_bytes(req.url);
+    else r = f->browser->fetch(f, RequestKind::Script, req);
     if (r.status < 200 || r.status >= 300) {
         JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
         return nullptr;
@@ -1698,6 +1804,9 @@ void Browser::Impl::teardown(Frame *f) {
     f->media_ids.clear();
     f->values.clear();
     f->focused = f->hovered = f->pressed = nullptr;
+    f->layers.clear();
+    f->imports.clear();
+    f->scopes.clear();
     ++dom_version;
     forget_shadow_roots(f);
     for (auto &[id, s] : f->sockets) {
@@ -2382,6 +2491,10 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
 void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
     f->started_scripts.insert(script);
     bool module = false;
+    if (!f->no_scripts && import_map(script)) {
+        add_import_map(f, text_content(script));
+        return;
+    }
     if (f->no_scripts || !runnable_type(script, &module)) return;
     std::string code, name;
     bool keep = false;
@@ -2434,6 +2547,7 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
 void Browser::Impl::start_script(Frame *f, lxb_dom_node_t *n, bool now) {
     f->started_scripts.insert(n);
     bool module = false;
+    if (!f->no_scripts && import_map(n)) add_import_map(f, text_content(n));
     if (f->no_scripts || !runnable_type(n, &module)) return;
     const bool external = has_attr(n, "src");
     if (!external && !module && now) {
@@ -3055,6 +3169,18 @@ bool Browser::back() { return impl_->go_back(); }
 bool Browser::can_go_back() const { return !impl_->history.empty() && impl_->main != nullptr; }
 
 bool Browser::Impl::go_back() {
+    // Back closes what is open above the page first.
+    if (main != nullptr && main->ctx != nullptr && !main->layers.empty()) {
+        active = main;
+        JSValue fn = JS_GetPropertyStr(main->ctx, main->hooks, "closeTop");
+        JSValue r = JS_Call(main->ctx, fn, JS_UNDEFINED, 0, nullptr);
+        const bool closed = JS_IsBool(r) && JS_ToBool(main->ctx, r);
+        if (JS_IsException(r)) report_exception(main);
+        JS_FreeValue(main->ctx, r);
+        JS_FreeValue(main->ctx, fn);
+        run_jobs();
+        if (closed) return true;
+    }
     if (history.empty() || main == nullptr) return false;
     const HistoryEntry e = history.back();
     history.pop_back();
