@@ -107,6 +107,7 @@ RequestKind media_kind(const std::string &tag) {
 
 // --- origins and kept data ---------------------------------------------------------------------------
 
+}  // namespace
 // scheme://host[:port] of an absolute URL; "null" for those with no origin (about:, data:, blob:).
 std::string url_origin(const std::string &u) {
     const size_t s = u.find("://");
@@ -116,6 +117,7 @@ std::string url_origin(const std::string &u) {
     for (char &c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return o;
 }
+namespace {
 
 // A frame's origin: about:blank and srcdoc documents have their parent's, a blob: document its maker's.
 // "null" for one equal to no other.
@@ -250,7 +252,7 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
@@ -459,9 +461,9 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                 int w = 0, h = 0;
                 const bool known = image_dimensions(bytes, &w, &h);
                 b->post(f, [deliver, ok = !bytes.empty(), known, w, h] { deliver(ok, known ? w : 0, known ? h : 0); });
-            } else if (url.rfind("http", 0) != 0) {
+            } else if (url.rfind("http", 0) != 0 && !b->image_loads.count(url)) {
                 b->post(f, [deliver] { deliver(false, 0, 0); });  // blob: and others: not loaded
-            } else if (!b->opt.load_images) {
+            } else if (!b->opt.load_images && url.rfind("http", 0) == 0) {
                 const bool allowed = b->allow(f, RequestKind::Image, "GET", url);  // reported, not made
                 b->post(f, [deliver, allowed] { deliver(allowed, 0, 0); });
             } else {
@@ -471,6 +473,31 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
                     deliver(bytes != nullptr, known ? w : 0, known ? h : 0);
                 });
             }
+            return JS_UNDEFINED;
+        }
+        case N_KEEP_IMAGE: {  // (url, bytes): what a blob: URL stands for, for its <img>
+            size_t offset = 0, size = 0, each = 0, whole = 0;
+            JSValue buffer = argc > 1 ? JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &size, &each) : JS_EXCEPTION;
+            if (JS_IsException(buffer)) return JS_EXCEPTION;
+            const uint8_t *data = JS_GetArrayBuffer(ctx, &whole, buffer);
+            JS_FreeValue(ctx, buffer);
+            if (data != nullptr && offset + size <= whole) b->keep_image(arg(0), std::string(reinterpret_cast<const char *>(data) + offset, size), frame_origin(f));
+            return JS_UNDEFINED;
+        }
+        case N_IMAGE_CLEAN: {  // (url, asked with CORS): whether scripts may read its pixels
+            const std::string url = arg(0);
+            if (url.rfind("data:", 0) == 0) return JS_TRUE;
+            const auto it = b->image_loads.find(url);
+            if (it == b->image_loads.end() || !it->second.done) return JS_FALSE;
+            const std::string own = frame_origin(f);
+            const auto &e = it->second;
+            if (own != "null" && (url.rfind("blob:", 0) == 0 || url_origin(url) == own) && e.origin == own) return JS_TRUE;
+            return JS_NewBool(ctx, argc > 1 && JS_ToBool(ctx, argv[1]) > 0 && (e.shared_with == "*" || e.shared_with == own));
+        }
+        case N_SET_CANVAS: {  // (element, context): what it shows
+            lxb_dom_node_t *n = argc > 1 ? node_of(b, argv[0]) : nullptr;
+            const auto shown = argc > 1 ? canvas_of(argv[1]) : nullptr;
+            if (n != nullptr && shown) f->canvases[n] = shown;
             return JS_UNDEFINED;
         }
         // --- MediaSource (MediaHost::mse_*): the element's buffers, by index -------------------------
@@ -1288,6 +1315,9 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("activeWindow", 0, native, N_ACTIVE_WINDOW),
     JS_CFUNC_MAGIC_DEF("mediaCommand", 4, native, N_MEDIA_COMMAND),
     JS_CFUNC_MAGIC_DEF("loadImage", 2, native, N_LOAD_IMAGE),
+    JS_CFUNC_MAGIC_DEF("keepImage", 2, native, N_KEEP_IMAGE),
+    JS_CFUNC_MAGIC_DEF("imageClean", 2, native, N_IMAGE_CLEAN),
+    JS_CFUNC_MAGIC_DEF("setCanvas", 2, native, N_SET_CANVAS),
     JS_CFUNC_MAGIC_DEF("mseSupported", 1, native, N_MSE_SUPPORTED),
     JS_CFUNC_MAGIC_DEF("mseOpen", 1, native, N_MSE_OPEN),
     JS_CFUNC_MAGIC_DEF("mseAdd", 2, native, N_MSE_ADD),
@@ -1802,6 +1832,7 @@ void Browser::Impl::teardown(Frame *f) {
         mse.erase(id);
     }
     f->media_ids.clear();
+    f->canvases.clear();
     f->values.clear();
     f->focused = f->hovered = f->pressed = nullptr;
     f->layers.clear();
@@ -2155,6 +2186,16 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyStr(f->ctx, nat, "domStorage", JS_NewBool(f->ctx, opt.dom_storage));
     crypto::install(f->ctx, nat);
     f->wasm = wasm_begin(f->ctx, nat, [this] { return !out_of_time(); });
+    {
+        auto host = std::make_shared<CanvasHost>();
+        if (canvas_text)
+            host->text = [this, f](const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs) {
+                return canvas_text ? canvas_text(f, font, text, scale, glyphs) : canvas::TextSize{};
+            };
+        host->color = [this](const std::string &css, canvas::Rgba *out) { return css_color && css_color(css, out); };
+        host->image = [this](const std::string &url) { return canvas_image ? canvas_image(url) : nullptr; };
+        canvas_begin(f->ctx, nat, std::move(host));
+    }
     install_dom(this, f, nat);
     JSValue fn = prelude(f->ctx, cache.get());
     if (JS_IsException(fn)) {

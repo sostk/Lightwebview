@@ -872,7 +872,13 @@
   html('HTMLImageElement', ['img'], (p) => {
     reflect(p, 'src', 'src', 'url'); reflect(p, 'alt'); reflect(p, 'srcset'); reflect(p, 'sizes'); reflect(p, 'crossOrigin', 'crossorigin');
     reflect(p, 'loading'); reflect(p, 'decoding'); reflect(p, 'referrerPolicy', 'referrerpolicy');
-    reflect(p, 'width', 'width', 'int'); reflect(p, 'height', 'height', 'int');
+    // The attribute, else the size it is drawn at, else its own.
+    for (const [name, box, own] of [['width', 'offsetWidth', 'w'], ['height', 'offsetHeight', 'h']]) {
+      define(p, name, function () {
+        const n = parseInt(this.getAttribute(name), 10);
+        return n >= 0 ? n : (native.drawn && this.isConnected && this[box]) || imageState(this)[own];
+      }, function (v) { this.setAttribute(name, toStr(v)); });
+    }
     // Load state (imageInfo, below): complete, the natural size, the URL loaded; decode() waits for it.
     define(p, 'complete', function () { return imageState(this).complete; });
     define(p, 'naturalWidth', function () { return imageState(this).w; });
@@ -1101,12 +1107,6 @@
   html('HTMLHeadingElement', ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
   html('HTMLBRElement', ['br']); html('HTMLHRElement', ['hr']); html('HTMLPreElement', ['pre']);
   html('HTMLTemplateElement', ['template']);
-  html('HTMLCanvasElement', ['canvas'], (p) => {
-    reflect(p, 'width', 'width', 'int'); reflect(p, 'height', 'height', 'int');
-    value(p, 'getContext', function (type) { return type === '2d' ? canvas2d(this) : null; });
-    value(p, 'toDataURL', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
-    value(p, 'toBlob', function (cb) { cb(new Blob([], { type: 'image/png' })); });
-  });
   html('HTMLSourceElement', ['source'], (p) => { reflect(p, 'src', 'src', 'url'); reflect(p, 'type'); reflect(p, 'srcset'); reflect(p, 'media'); });
   html('HTMLTrackElement', ['track'], (p) => {
     reflect(p, 'src', 'src', 'url'); reflect(p, 'kind'); reflect(p, 'label'); reflect(p, 'srclang');
@@ -1312,16 +1312,333 @@
   const HTMLUnknownElement = sub('HTMLUnknownElement', HTMLElement);
   const SVGElement = sub('SVGElement', Element);
 
-  function canvas2d(canvas) {
-    const noop = () => {};
-    return new Proxy({ canvas, fillStyle: '#000', strokeStyle: '#000', font: '10px sans-serif', globalAlpha: 1, lineWidth: 1,
-      textBaseline: 'alphabetic', textAlign: 'start',
-      measureText: (t) => ({ width: String(t).length * 6, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 }),
-      getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }),
-      createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }),
-      createLinearGradient: () => ({ addColorStop: noop }), createRadialGradient: () => ({ addColorStop: noop }),
-      createPattern: () => ({}), isPointInPath: () => false, getLineDash: () => [] },
-    { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
+  // --- <canvas>: the 2D context. Its drawing is native (canvas.hpp); here are the canvases, the images drawn
+  // on them and what may be read back. No WebGL: getContext gives null for it, as where there is none.
+  const canvasProto = native.canvas.contextProto, canvasRaw = {};
+  for (const [from, names] of [[canvasProto, '_roundRect _setTransform _getTransform _measure _setDash _draw _get _put _pattern _size _png'],
+    [native.canvas.pathProto, '_addPath'], [native.canvas.patternProto, '_setTransform']]) {
+    for (const k of names.split(' ')) { canvasRaw[from === canvasProto ? k : 'path' + k] = from[k]; delete from[k]; }
+  }
+  delete native.canvas.pathProto._roundRect;
+  const canvasClass = (name, proto, make) => {
+    const C = { [name]: function (...args) { if (!new.target || !make) throw new TypeError(new.target ? 'Illegal constructor' : `Failed to construct '${name}': Please use the 'new' operator.`); return make(...args); } }[name];
+    C.prototype = proto;
+    value(proto, 'constructor', C);
+    Object.defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+    return C;
+  };
+  const CanvasRenderingContext2D = canvasClass('CanvasRenderingContext2D', canvasProto);
+  const CanvasGradient = canvasClass('CanvasGradient', native.canvas.gradientProto);
+  const CanvasPattern = canvasClass('CanvasPattern', native.canvas.patternProto);
+  const Path2D = canvasClass('Path2D', native.canvas.pathProto, (d) => native.canvas.path(d));
+  class TextMetrics {}
+  class DOMPoint {
+    constructor(x = 0, y = 0, z = 0, w = 1) { this.x = +x; this.y = +y; this.z = +z; this.w = +w; }
+    static fromPoint(p = {}) { return new DOMPoint(p.x, p.y, p.z, p.w); }
+    matrixTransform(m) { return DOMMatrix.fromMatrix(m).transformPoint(this); }
+    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
+  }
+  // Two dimensions only.
+  class DOMMatrix {
+    constructor(init) {
+      let v = [1, 0, 0, 1, 0, 0];
+      if (typeof init === 'string') {
+        const m = /^\s*matrix\(([^)]*)\)\s*$/.exec(init);
+        if (m) v = m[1].split(',').map(Number);
+        else if (init.trim() && init.trim() !== 'none') throw new DOMException(`Failed to parse '${init}'.`, 'SyntaxError');
+      } else if (init && typeof init[Symbol.iterator] === 'function') {
+        v = Array.from(init, Number);
+        if (v.length === 16) v = [v[0], v[1], v[4], v[5], v[12], v[13]];
+        if (v.length !== 6) throw new TypeError("Failed to construct 'DOMMatrix': The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.");
+      }
+      [this.a, this.b, this.c, this.d, this.e, this.f] = v;
+    }
+    static fromMatrix(m = {}) {
+      return new DOMMatrix([m.a ?? m.m11 ?? 1, m.b ?? m.m12 ?? 0, m.c ?? m.m21 ?? 0, m.d ?? m.m22 ?? 1, m.e ?? m.m41 ?? 0, m.f ?? m.m42 ?? 0]);
+    }
+    static fromFloat32Array(a) { return new DOMMatrix(a); }
+    static fromFloat64Array(a) { return new DOMMatrix(a); }
+    get is2D() { return true; }
+    get isIdentity() { return this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0; }
+    multiplySelf(o) {
+      const { a, b, c, d, e, f } = this; o = DOMMatrix.fromMatrix(o);
+      this.a = a * o.a + c * o.b; this.b = b * o.a + d * o.b; this.c = a * o.c + c * o.d; this.d = b * o.c + d * o.d;
+      this.e = a * o.e + c * o.f + e; this.f = b * o.e + d * o.f + f;
+      return this;
+    }
+    preMultiplySelf(o) { const m = DOMMatrix.fromMatrix(o).multiplySelf(this); return Object.assign(this, m); }
+    translateSelf(x = 0, y = 0) { return this.multiplySelf({ e: +x, f: +y }); }
+    scaleSelf(x = 1, y = x, z = 1, ox = 0, oy = 0) { return this.translateSelf(ox, oy).multiplySelf({ a: +x, d: +y }).translateSelf(-ox, -oy); }
+    rotateSelf(deg = 0, y, z) { const r = (z ?? deg) * Math.PI / 180, s = Math.sin(r), k = Math.cos(r); return this.multiplySelf({ a: k, b: s, c: -s, d: k }); }
+    skewXSelf(deg = 0) { return this.multiplySelf({ c: Math.tan(deg * Math.PI / 180) }); }
+    skewYSelf(deg = 0) { return this.multiplySelf({ b: Math.tan(deg * Math.PI / 180) }); }
+    invertSelf() {
+      const { a, b, c, d, e, f } = this, k = a * d - b * c;
+      if (!k) { this.a = this.b = this.c = this.d = this.e = this.f = NaN; return this; }
+      this.a = d / k; this.b = -b / k; this.c = -c / k; this.d = a / k; this.e = (c * f - d * e) / k; this.f = (b * e - a * f) / k;
+      return this;
+    }
+    transformPoint(p = {}) { const x = p.x ?? 0, y = p.y ?? 0; return new DOMPoint(this.a * x + this.c * y + this.e, this.b * x + this.d * y + this.f); }
+    toFloat32Array() { return new Float32Array(this._all()); }
+    toFloat64Array() { return new Float64Array(this._all()); }
+    toString() { return `matrix(${this.a}, ${this.b}, ${this.c}, ${this.d}, ${this.e}, ${this.f})`; }
+  }
+  value(DOMMatrix.prototype, '_all', function () { return [this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]; });
+  for (const [k, self] of [['multiply', 'multiplySelf'], ['translate', 'translateSelf'], ['scale', 'scaleSelf'], ['rotate', 'rotateSelf'], ['skewX', 'skewXSelf'], ['skewY', 'skewYSelf'], ['inverse', 'invertSelf']]) {
+    value(DOMMatrix.prototype, k, function (...args) { return DOMMatrix.fromMatrix(this)[self](...args); });
+  }
+  [['m11', 'a'], ['m12', 'b'], ['m21', 'c'], ['m22', 'd'], ['m41', 'e'], ['m42', 'f']].forEach(([k, as]) => define(DOMMatrix.prototype, k, function () { return this[as]; }, function (v) { this[as] = +v; }));
+  class ImageData {
+    constructor(a, b, c) {
+      if (arguments.length < 2) throw new TypeError(`Failed to construct 'ImageData': 2 arguments required, but only ${arguments.length} present.`);
+      const given = typeof a === 'object' && a !== null;
+      const width = (given ? b : a) >>> 0;
+      let height = (given ? c : b) >>> 0;
+      if (!width || (!given && !height)) throw new DOMException("Failed to construct 'ImageData': The source width or height is zero or not a number.", 'IndexSizeError');
+      if (given) {
+        if (a.length % (4 * width)) throw new DOMException("Failed to construct 'ImageData': The input data length is not a multiple of (4 * width).", 'IndexSizeError');
+        if (c !== undefined && height * width * 4 !== a.length) throw new DOMException("Failed to construct 'ImageData': The input data length is not equal to (4 * width * height).", 'IndexSizeError');
+        height = a.length / (4 * width);
+      }
+      const data = given ? a : new Uint8ClampedArray(width * height * 4);
+      for (const [k, v] of [['width', width], ['height', height], ['data', data], ['colorSpace', 'srgb']]) Object.defineProperty(this, k, { value: v, enumerable: true });
+    }
+  }
+
+  const surfaces = new WeakMap();  // a <canvas>, OffscreenCanvas or ImageBitmap -> its context
+  const contextInfo = new WeakMap();  // a context -> { canvas, tainted, settings }
+  const canvasSize = (el, name, other) => {
+    if (!(el instanceof HTMLElement)) return el['_' + name];
+    const m = /^\s*\+?(\d+)/.exec(el.getAttribute(name) ?? '');
+    return m && +m[1] <= 0x7fffffff ? +m[1] : other;
+  };
+  const canvasWidth = (el) => canvasSize(el, 'width', 300), canvasHeight = (el) => canvasSize(el, 'height', 150);
+  function contextFor(el, options) {
+    let c = surfaces.get(el);
+    if (c) return c;
+    c = native.canvas.context(canvasWidth(el), canvasHeight(el), options?.alpha === false);
+    surfaces.set(el, c);
+    if (el instanceof HTMLElement) native.setCanvas(el, c);
+    contextInfo.set(c, { canvas: el, tainted: false, settings: { alpha: options?.alpha !== false, colorSpace: 'srgb', desynchronized: false, willReadFrequently: !!options?.willReadFrequently } });
+    return c;
+  }
+  // Its size was set, also to what it was: it is empty again, and its state new.
+  const canvasSized = (el) => {
+    const c = surfaces.get(el);
+    if (!c) return;
+    canvasRaw._size.call(c, canvasWidth(el), canvasHeight(el));
+    contextInfo.get(c).tainted = false;
+  };
+  const checkClean = (c, what) => { if (c && contextInfo.get(c).tainted) throw new DOMException(`Failed to execute '${what}': ${/get/.test(what) ? 'The canvas has been tainted by cross-origin data.' : 'Tainted canvases may not be exported.'}`, 'SecurityError'); };
+  const canvasPng = (el, what) => {
+    checkClean(surfaces.get(el), what);
+    return canvasWidth(el) && canvasHeight(el) ? new Uint8Array(canvasRaw._png.call(contextFor(el))) : null;
+  };
+  html('HTMLCanvasElement', ['canvas'], (p) => {
+    for (const [name, size] of [['width', canvasWidth], ['height', canvasHeight]]) {
+      define(p, name, function () { return size(this); }, function (v) {
+        const s = String(v >>> 0);
+        if (this.getAttribute(name) === s) canvasSized(this);  // many pages clear theirs so: nothing to lay out again
+        else this.setAttribute(name, s);
+      });
+    }
+    value(p, 'getContext', function (type, options) {
+      if (type !== '2d' || this._offscreen) return null;
+      return contextFor(this, options);
+    });
+    value(p, 'toDataURL', function () {
+      const png = canvasPng(this, "toDataURL' on 'HTMLCanvasElement");
+      return png ? 'data:image/png;base64,' + base64Of(png) : 'data:,';
+    });
+    value(p, 'toBlob', function (done) {
+      if (typeof done !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'.");
+      const png = canvasPng(this, "toBlob' on 'HTMLCanvasElement");
+      G.setTimeout(() => done(png && new Blob([png], { type: 'image/png' })), 0);
+    });
+    value(p, 'transferControlToOffscreen', function () {
+      if (surfaces.has(this)) throw new DOMException("Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas that has a rendering context.", 'InvalidStateError');
+      const off = new OffscreenCanvas(canvasWidth(this), canvasHeight(this));
+      const c = contextFor(off);
+      surfaces.set(this, c); value(this, '_offscreen', true);
+      native.setCanvas(this, c);
+      return off;
+    });
+  });
+  const base64Of = (bytes) => {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return native.btoa(s);
+  };
+  class OffscreenCanvas extends EventTarget {
+    constructor(width, height) { super(); value(this, '_width', width >>> 0); value(this, '_height', height >>> 0); }
+    get width() { return this._width; }
+    set width(v) { this._width = v >>> 0; canvasSized(this); }
+    get height() { return this._height; }
+    set height(v) { this._height = v >>> 0; canvasSized(this); }
+    getContext(type, options) { return type === '2d' ? contextFor(this, options) : null; }
+    convertToBlob() {
+      try {
+        const png = canvasPng(this, "convertToBlob' on 'OffscreenCanvas");
+        return png ? Promise.resolve(new Blob([png], { type: 'image/png' })) : Promise.reject(new DOMException('The size of the canvas is zero.', 'IndexSizeError'));
+      } catch (e) { return Promise.reject(e); }
+    }
+    transferToImageBitmap() {
+      const b = bitmapOf(this, 0, 0, this._width, this._height);
+      canvasRaw._size.call(contextFor(this), this._width, this._height);
+      return b;
+    }
+  }
+  class ImageBitmap {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get width() { return this._width; }
+    get height() { return this._height; }
+    close() { this._width = this._height = 0; surfaces.delete(this); }
+  }
+  // What an image draws: { from (a context or an address), w, h, clean }; null: nothing yet.
+  function drawable(img, what) {
+    if (img instanceof HTMLImageElement) {
+      const st = imageState(img);
+      if (!st.complete || !st.url) return null;
+      if (!st.ok) throw new DOMException(`Failed to execute '${what}': The HTMLImageElement provided is in the 'broken' state.`, 'InvalidStateError');
+      return st.w && st.h ? { from: st.url, w: st.w, h: st.h, clean: st.clean } : null;
+    }
+    if (img instanceof HTMLCanvasElement || img instanceof OffscreenCanvas) {
+      const w = canvasWidth(img), h = canvasHeight(img);
+      if (!w || !h) throw new DOMException(`Failed to execute '${what}': The image argument is a canvas element with a width or height of 0.`, 'InvalidStateError');
+      const from = surfaces.get(img);
+      return from ? { from, w, h, clean: !contextInfo.get(from).tainted } : null;
+    }
+    if (img instanceof ImageBitmap) {
+      const from = surfaces.get(img);
+      if (!from) throw new DOMException(`Failed to execute '${what}': The image source is detached.`, 'InvalidStateError');
+      return { from, w: img.width, h: img.height, clean: !contextInfo.get(from).tainted };
+    }
+    if (img instanceof HTMLVideoElement) return null;  // its pictures are the player's: they do not come through here
+    throw new TypeError(`Failed to execute '${what}': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
+  }
+  const drawFrom = (c, s, sx, sy, sw, sh, dx, dy, dw, dh) => {
+    if (canvasRaw._draw.call(c, s.from, s.w, sx, sy, sw, sh, dx, dy, dw, dh) && !s.clean) contextInfo.get(c).tainted = true;
+  };
+  function bitmapOf(source, x, y, w, h, options = {}) {
+    const what = "createImageBitmap' on 'Window";
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    const b = Object.create(ImageBitmap.prototype);
+    value(b, '_width', options.resizeWidth || (options.resizeHeight ? Math.round(w * options.resizeHeight / h) : w));
+    value(b, '_height', options.resizeHeight || (options.resizeWidth ? Math.round(h * options.resizeWidth / w) : h));
+    const c = native.canvas.context(b._width, b._height);
+    surfaces.set(b, c);
+    contextInfo.set(c, { canvas: null, tainted: false, settings: {} });
+    if (options.imageOrientation === 'flipY') { c.translate(0, b._height); c.scale(1, -1); }
+    const s = drawable(source, what);
+    if (s) drawFrom(c, s, x, y, w, h, 0, 0, b._width, b._height);
+    if (options.imageOrientation === 'flipY') canvasRaw._setTransform.call(c);
+    return b;
+  }
+  async function createImageBitmap(source, ...rest) {
+    if (!source || typeof source !== 'object') throw new TypeError("Failed to execute 'createImageBitmap' on 'Window': The provided value is not an image.");
+    const part = typeof rest[0] === 'number' ? rest.splice(0, 4) : null, options = rest[0] || {};
+    if (part && (!part[2] || !part[3])) throw new RangeError("Failed to execute 'createImageBitmap' on 'Window': The crop rect width or height is 0.");
+    if (source instanceof ImageData) {
+      const c = new OffscreenCanvas(source.width, source.height);
+      c.getContext('2d').putImageData(source, 0, 0);
+      source = c;
+    } else if (source instanceof Blob) {
+      const url = 'data:' + (source.type || 'application/octet-stream') + ';base64,' + base64Of(source._bytes);
+      const loaded = await new Promise((done) => native.loadImage(url, (ok, w, h) => done(ok && w && h ? { url, w, h } : null)));
+      if (!loaded) throw new DOMException('The source image could not be decoded.', 'InvalidStateError');
+      const c = new OffscreenCanvas(loaded.w, loaded.h);
+      drawFrom(c.getContext('2d'), { from: url, w: loaded.w, h: loaded.h, clean: true }, 0, 0, loaded.w, loaded.h, 0, 0, loaded.w, loaded.h);
+      source = c;
+    }
+    const s = drawable(source, "createImageBitmap' on 'Window");
+    if (!s) throw new DOMException('The source image could not be decoded.', 'InvalidStateError');
+    return bitmapOf(source, ...(part || [0, 0, s.w, s.h]), options);
+  }
+
+  define(canvasProto, 'canvas', function () { return contextInfo.get(this)?.canvas ?? null; });
+  const matrixArgs = (m) => { m = DOMMatrix.fromMatrix(m); return [m.a, m.b, m.c, m.d, m.e, m.f]; };
+  const canvasMethods = {
+    getContextAttributes() { return { ...contextInfo.get(this).settings }; },
+    isContextLost() { return false; },
+    drawFocusIfNeeded() {},
+    setTransform(...m) { canvasRaw._setTransform.apply(this, m.length === 1 ? matrixArgs(m[0]) : m); },
+    getTransform() { return new DOMMatrix(canvasRaw._getTransform.call(this)); },
+    resetTransform() { canvasRaw._setTransform.call(this); },
+    setLineDash(list) {
+      if (!list || typeof list !== 'object') throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.");
+      canvasRaw._setDash.apply(this, Array.from(list));
+    },
+    measureText(text) {
+      need(arguments, 1, 'measureText');
+      text = String(text);
+      // without fonts (nothing is drawn): about what letters take
+      const m = canvasRaw._measure.call(this, text) || ((px) => [text.length * px / 2, 0, text.length * px / 2, px * 0.7, px * 0.2, px * 0.9, px * 0.2])(parseFloat(/([\d.]+)px/.exec(this.font)[1]));
+      const out = Object.create(TextMetrics.prototype);
+      ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent'].forEach((k, i) => { out[k] = m[i]; });
+      return out;
+    },
+    drawImage(img, ...a) {
+      if (a.length < 2 || (a.length > 2 && a.length < 4) || (a.length > 4 && a.length < 8)) throw new TypeError("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but " + arguments.length + ' arguments provided.');
+      const s = drawable(img, "drawImage' on 'CanvasRenderingContext2D");
+      if (!s) return;
+      if (a.length >= 8) drawFrom(this, s, ...a.slice(0, 8));
+      else drawFrom(this, s, 0, 0, s.w, s.h, a[0], a[1], a.length >= 4 ? a[2] : s.w, a.length >= 4 ? a[3] : s.h);
+    },
+    createPattern(img, repeat) {
+      const kind = repeat === null || repeat === '' ? 'repeat' : String(repeat);
+      if (!/^(repeat|repeat-x|repeat-y|no-repeat)$/.test(kind)) throw new DOMException(`Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided type ('${kind}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.`, 'SyntaxError');
+      const s = drawable(img, "createPattern' on 'CanvasRenderingContext2D");
+      if (!s) return null;
+      let from = s.from;
+      if (typeof from === 'string') {  // at its own size, whatever its picture's is
+        from = native.canvas.context(s.w, s.h);
+        contextInfo.set(from, { canvas: null, tainted: false, settings: {} });
+        drawFrom(from, s, 0, 0, s.w, s.h, 0, 0, s.w, s.h);
+      }
+      const p = canvasRaw._pattern.call(this, from, kind);
+      if (p && !s.clean) taintedPaints.add(p);
+      return p;
+    },
+    createImageData(w, h) {
+      if (w instanceof ImageData) return new ImageData(w.width, w.height);
+      if (!(w | 0) || !(h | 0)) throw new DOMException("Failed to execute 'createImageData' on 'CanvasRenderingContext2D': The source width or height is zero.", 'IndexSizeError');
+      return new ImageData(Math.abs(w | 0), Math.abs(h | 0));
+    },
+    getImageData(x, y, w, h) {
+      if (arguments.length < 4) throw tooFew("execute 'getImageData' on 'CanvasRenderingContext2D'", 4, arguments.length);
+      checkClean(this, "getImageData' on 'CanvasRenderingContext2D");
+      x |= 0; y |= 0; w |= 0; h |= 0;
+      if (!w || !h) throw new DOMException(`Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The source ${w ? 'height' : 'width'} is 0.`, 'IndexSizeError');
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      return new ImageData(new Uint8ClampedArray(canvasRaw._get.call(this, x, y, w, h)), w, h);
+    },
+    putImageData(data, x, y, dx = 0, dy = 0, dw = data.width, dh = data.height) {
+      if (!(data instanceof ImageData)) throw new TypeError("Failed to execute 'putImageData' on 'CanvasRenderingContext2D': parameter 1 is not of type 'ImageData'.");
+      canvasRaw._put.call(this, data.data, data.width, data.height, x | 0, y | 0, dx | 0, dy | 0, dw | 0, dh | 0);
+    },
+  };
+  for (const k in canvasMethods) value(canvasProto, k, canvasMethods[k]);
+  // One to four radii (numbers or points), from the top left, clockwise.
+  const roundRect = function roundRect(x, y, w, h, radii = 0) {
+    let r = (typeof radii === 'object' && radii !== null && typeof radii[Symbol.iterator] === 'function' ? Array.from(radii) : [radii]).map((v) => (typeof v === 'object' && v ? [+(v.x ?? 0), +(v.y ?? 0)] : [+v, +v]));
+    if (r.length < 1 || r.length > 4) throw new RangeError(`Failed to execute 'roundRect': ${r.length} radii provided. Between one and four radii are necessary.`);
+    r = r.length === 1 ? [r[0], r[0], r[0], r[0]] : r.length === 2 ? [r[0], r[1], r[0], r[1]] : r.length === 3 ? [r[0], r[1], r[2], r[1]] : r;
+    canvasRaw._roundRect.call(this, x, y, w, h, ...r.flat());
+  };
+  value(canvasProto, 'roundRect', roundRect);
+  value(Path2D.prototype, 'roundRect', roundRect);
+  value(Path2D.prototype, 'addPath', function (path, m) { canvasRaw.path_addPath.call(this, path, ...(m ? matrixArgs(m) : [])); });
+  value(CanvasPattern.prototype, 'setTransform', function (m) { canvasRaw.path_setTransform.call(this, ...matrixArgs(m)); });
+  // Drawing with a pattern of another site's picture taints as drawing the picture does.
+  const taintedPaints = new WeakSet();
+  for (const k of ['fillStyle', 'strokeStyle']) {
+    const d = Object.getOwnPropertyDescriptor(canvasProto, k);
+    define(canvasProto, k, d.get, function (v) {
+      if (typeof v === 'object' && v !== null && taintedPaints.has(v)) contextInfo.get(this).tainted = true;
+      d.set.call(this, v);
+    });
   }
 
   // Document
@@ -3787,6 +4104,9 @@
     forEach(cb, self) { this._list.forEach(([k, v]) => cb.call(self, v, k, this)); }
     [Symbol.iterator]() { return this.entries(); }
   }
+  W('CanvasRenderingContext2D', CanvasRenderingContext2D); W('CanvasGradient', CanvasGradient); W('CanvasPattern', CanvasPattern); W('Path2D', Path2D);
+  W('TextMetrics', TextMetrics); W('ImageData', ImageData); W('ImageBitmap', ImageBitmap); W('OffscreenCanvas', OffscreenCanvas); W('createImageBitmap', createImageBitmap);
+  W('DOMMatrix', DOMMatrix); W('DOMMatrixReadOnly', DOMMatrix); W('DOMPoint', DOMPoint); W('DOMPointReadOnly', DOMPoint);
   W('Blob', Blob); W('File', File); W('FileReader', FileReader); W('FormData', FormData);
 
   // Request bodies as native.request takes them, with the content type they imply.
@@ -5587,9 +5907,11 @@
       return;
     }
     st.complete = false; st.ok = false;
+    if (url.startsWith('blob:') && blobs.has(url)) native.keepImage(url, blobs.get(url)._bytes);
     native.loadImage(url, (ok, w, h) => {
       if (st.url !== url) return;  // the source changed meanwhile
       st.w = w; st.h = h;
+      st.clean = ok && native.imageClean(url, el.hasAttribute('crossorigin'));
       settle(ok);
     });
   };
@@ -5639,6 +5961,7 @@
     const set = EP.setAttribute, remove = EP.removeAttribute;
     const watch = (el, name) => {
       if (el instanceof HTMLImageElement && /^(src|srcset)$/i.test(String(name))) updateImage(el);
+      if (el instanceof HTMLCanvasElement && /^(width|height)$/i.test(String(name))) canvasSized(el);
     };
     value(EP, 'setAttribute', function (name, v) { const r = set.call(this, name, v); watch(this, name); return r; });
     value(EP, 'removeAttribute', function (name) { const r = remove.call(this, name); watch(this, name); return r; });

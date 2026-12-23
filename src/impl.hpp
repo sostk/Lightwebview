@@ -24,6 +24,7 @@
 #include "crypto.hpp"
 #include "mse.hpp"
 #include "net.hpp"
+#include "canvas_js.hpp"
 #include "wasm_js.hpp"
 #include "websocket.hpp"
 
@@ -76,6 +77,8 @@ struct ScriptLoad {
     HttpResponse response;
 };
 
+std::string url_origin(const std::string &url);  // scheme://host[:port], or "null"
+
 struct Frame {
     Browser::Impl *browser = nullptr;
     Frame *parent = nullptr;
@@ -94,6 +97,7 @@ struct Frame {
     lxb_html_document_t *doc = nullptr;
     JSContext *ctx = nullptr;
     std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
+    std::map<lxb_dom_node_t *, std::shared_ptr<canvas::Canvas>> canvases;  // <canvas> with a 2D context -> what it shows
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
     JSValue hooks = JS_UNDEFINED;       // what the prelude returns: fire, error, proto, ...
     bool parsing = false;               // the initial, in-order script run
@@ -305,6 +309,10 @@ struct Browser::Impl {
     std::function<FrameView(Frame *)> frame_view;
     // The page was laid out anew or scrolled: its documents are told (resize, scroll, the observers).
     std::function<void()> laid_out;
+    // <canvas>: text in the page's fonts, colours only the layout knows, an image that has loaded.
+    std::function<canvas::TextSize(Frame *, const canvas::Font &, const std::string &, float, std::vector<canvas::Glyph> *)> canvas_text;
+    std::function<bool(const std::string &, canvas::Rgba *)> css_color;
+    std::function<std::shared_ptr<const canvas::Bitmap>(const std::string &)> canvas_image;
     // A <select>'s list opens (a click or the remote's OK on it): its options and group labels in order.
     // The prelude's hook choose(index) answers: the option chosen, or -1 when the list closes.
     struct ListRow {
@@ -329,10 +337,13 @@ struct Browser::Impl {
     // to kImageCacheBytes) for later users. done runs as a task of frame; bytes are null if the load failed.
     using ImageDone = std::function<void(std::shared_ptr<const std::string>)>;
     void image_bytes(Frame *frame, const std::string &url, ImageDone done);
+    void count_image(const std::string &url, size_t size);
+    void keep_image(const std::string &url, std::string bytes, const std::string &origin);  // a blob: URL's
     struct ImageLoad {
         Frame *frame = nullptr;
         uint64_t generation = 0;
         bool done = false;
+        std::string origin, shared_with;  // whose it is (after redirects), and its Access-Control-Allow-Origin
         std::shared_ptr<const std::string> bytes;
         std::vector<ImageDone> waiters;
     };

@@ -161,6 +161,28 @@ bool image_dimensions(const std::string &bytes, int *width, int *height) {
     return true;
 }
 
+// One more is kept: the oldest make room.
+void Browser::Impl::count_image(const std::string &url, size_t size) {
+    image_cache_bytes += size;
+    image_order.push_back(url);
+    while (image_cache_bytes > kImageCacheBytes && image_order.size() > 1) {
+        auto old = image_loads.find(image_order.front());
+        image_order.pop_front();
+        if (old == image_loads.end() || !old->second.done) continue;
+        image_cache_bytes -= old->second.bytes ? old->second.bytes->size() : 0;
+        image_loads.erase(old);
+    }
+}
+
+void Browser::Impl::keep_image(const std::string &url, std::string bytes, const std::string &origin) {
+    if (url.rfind("blob:", 0) != 0 || bytes.empty() || image_loads.count(url)) return;
+    ImageLoad &e = image_loads[url];
+    e.done = true;
+    e.origin = origin;
+    e.bytes = std::make_shared<const std::string>(std::move(bytes));
+    count_image(url, e.bytes->size());
+}
+
 void Browser::Impl::image_bytes(Frame *f, const std::string &url, ImageDone done) {
     auto it = image_loads.find(url);
     if (it != image_loads.end()) {
@@ -196,15 +218,9 @@ void Browser::Impl::image_bytes(Frame *f, const std::string &url, ImageDone done
         if (bytes) {
             e.done = true;
             e.bytes = bytes;
-            image_cache_bytes += bytes->size();
-            image_order.push_back(url);
-            while (image_cache_bytes > kImageCacheBytes && image_order.size() > 1) {
-                auto old = image_loads.find(image_order.front());
-                image_order.pop_front();
-                if (old == image_loads.end() || !old->second.done) continue;
-                image_cache_bytes -= old->second.bytes ? old->second.bytes->size() : 0;
-                image_loads.erase(old);
-            }
+            e.origin = url_origin(r.url.empty() ? url : r.url);
+            e.shared_with = r.header("access-control-allow-origin");
+            count_image(url, bytes->size());
         } else {
             image_loads.erase(it);  // a failure is not kept: a later use tries again
         }

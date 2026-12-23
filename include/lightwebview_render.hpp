@@ -8,7 +8,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,6 +37,7 @@ struct Image {
 
 struct FontInfo {
     float ascent = 0, descent = 0, height = 0, x_height = 0;
+    float em_ascent = 0;  // how much of the size is above the baseline, for a canvas's textBaseline (0: about 3/4)
 };
 
 // Provided by the app; called on the engine thread.
@@ -53,6 +56,11 @@ class Fonts {
     // As open(), for a font added.
     virtual int open_added(int /*face*/, float /*size*/, FontInfo *) { return 0; }
     virtual bool covers(int /*font*/, char32_t) { return true; }
+    // For <canvas>: each character's place along the text, as width() has it, and its picture at `scale` times
+    // the font's size (alpha, w * h; left and top: from its place on the baseline). Without this, canvases have
+    // no text.
+    using Letter = std::function<void(float pen, int w, int h, int left, int top, std::shared_ptr<const std::vector<uint8_t>> alpha)>;
+    virtual void letters(int /*font*/, std::string_view /*utf8*/, float /*scale*/, const Letter &) {}
 };
 // The names in a font-family list, in lower case and without quotes.
 std::vector<std::string> family_names(const std::string &list);
@@ -62,6 +70,26 @@ class ImageDecoder {
  public:
     virtual ~ImageDecoder() = default;
     virtual std::shared_ptr<const Image> decode(const std::string &bytes) = 0;  // null if it cannot
+};
+
+// The picture of a <canvas>, which changes while a display list shows it. Its version grows as it does.
+class LiveImage {
+ public:
+    std::shared_ptr<const Image> get(uint64_t *version) const {  // any thread; null: nothing on it
+        std::lock_guard<std::mutex> lock(mutex_);
+        *version = version_;
+        return image_;
+    }
+    void set(std::shared_ptr<const Image> image, uint64_t version) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        image_ = std::move(image);
+        version_ = version;
+    }
+
+ private:
+    mutable std::mutex mutex_;
+    std::shared_ptr<const Image> image_;
+    uint64_t version_ = 0;
 };
 
 struct Op {
@@ -80,6 +108,7 @@ struct Op {
     int font = 0;
     std::string text;
     std::shared_ptr<const Image> image;
+    std::shared_ptr<const LiveImage> live;  // Image: a <canvas>, in place of image
     Box uv{0, 0, 1, 1};    // the part of the image shown, in fractions of it
     int media = 0;
     bool clipped = false;  // draw only inside clip
@@ -152,6 +181,9 @@ class Page {
     // True when a new display list was made.
     bool update();
     std::shared_ptr<const DisplayList> display_list() const;
+    // Engine thread: the canvases shown get what scripts drew on them since. True when one changed: the same
+    // display list is to be drawn again. Quick when nothing did, so it may be called more often than update().
+    bool update_canvases();
 
     // Engine thread: work done by update() since the Page was made (for profiling).
     struct Stats {

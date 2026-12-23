@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <litehtml.h>
+#include <litehtml/css_parser.h>
 #include <litehtml/el_image.h>
 #include <litehtml/el_space.h>
 #include <litehtml/el_text.h>
@@ -188,8 +189,10 @@ struct Page::Impl {
 
     // Images (and media and frame boxes), by litehtml image id = index + 1.
     struct ImageEntry {
-        enum class Kind { Url, Media, Frame } kind = Kind::Url;
+        enum class Kind { Url, Media, Frame, Canvas } kind = Kind::Url;
         std::string url;
+        lxb_dom_node_t *canvas = nullptr;
+        float width = 0, height = 0;  // a canvas's own size
         bool loading = false;
         std::shared_ptr<const Image> image;
         int media = 0;
@@ -197,6 +200,19 @@ struct Page::Impl {
     };
     std::vector<ImageEntry> images;
     std::map<std::string, size_t> image_index;
+    // What <canvas> elements show.
+    struct Shown {
+        std::shared_ptr<LiveImage> live;
+        std::weak_ptr<const canvas::Canvas> of;
+        uint64_t version = 0;
+    };
+    std::map<std::pair<Frame *, lxb_dom_node_t *>, Shown> canvases;
+    std::shared_ptr<const LiveImage> show_canvas(Frame *f, lxb_dom_node_t *node);
+    bool refresh(Shown &s, const std::shared_ptr<const canvas::Canvas> &c);
+    // For drawing on them: images by address, the last used last.
+    std::vector<std::pair<std::string, std::shared_ptr<const canvas::Bitmap>>> canvas_images;
+    std::shared_ptr<const canvas::Bitmap> canvas_image(const std::string &url);
+    canvas::TextSize canvas_text(Frame *f, const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs);
     // Mask images coloured for a masked fill (an icon: a box of colour cut out by mask-image), by the
     // mask image and the colour; the source is kept so its address is not reused.
     struct Tinted {
@@ -218,6 +234,7 @@ struct Page::Impl {
     struct FontEntry {
         int handle;
         FontInfo info;
+        float up = 0, down = 0;  // its ascent and descent, without the line gap
         int decoration;
         float size;
         std::vector<FontPart> parts;
@@ -993,6 +1010,8 @@ class View : public litehtml::document_container {
                     first = false;
                 }
             }
+            e.up = e.info.ascent;
+            e.down = e.info.descent;
             // The line gap goes half above and half below, so that fonts with different ones share a baseline.
             const float gap = e.info.height - e.info.ascent - e.info.descent;
             e.info.ascent += std::floor(gap / 2);
@@ -1014,6 +1033,17 @@ class View : public litehtml::document_container {
             fm->super_shift = d.size / 3;
         }
         return index + 1;
+    }
+    // The same for a canvas: 1 more than its place in the page's fonts.
+    size_t font_for(const std::string &families, float size, int weight, bool italic) {
+        litehtml::font_description d;
+        d.family = families;
+        d.size = size;
+        d.weight = weight;
+        d.style = italic ? litehtml::font_style_italic : litehtml::font_style_normal;
+        d.decoration_line = 0;
+        litehtml::font_metrics fm;
+        return create_font(d, nullptr, &fm);
     }
     void delete_font(litehtml::uint_ptr) override {}
     litehtml::pixel_t text_width(const char *text, litehtml::uint_ptr font) override {
@@ -1136,6 +1166,7 @@ class View : public litehtml::document_container {
                 return;
             }
             case Page::Impl::ImageEntry::Kind::Frame: sz = {kDefaultReplacedW, kDefaultReplacedH}; return;
+            case Page::Impl::ImageEntry::Kind::Canvas: sz = {e.width, e.height}; return;
         }
     }
     // Inline <svg>: parsed once per distinct markup (ids are shared by the page's frames and builds).
@@ -1555,7 +1586,7 @@ class View : public litehtml::document_container {
     litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &,
                                           const std::shared_ptr<litehtml::document> &doc) override {
         if (!std::strcmp(tag, "video") || !std::strcmp(tag, "audio") || !std::strcmp(tag, "iframe") || !std::strcmp(tag, "frame") ||
-            !std::strcmp(tag, "embed")) {
+            !std::strcmp(tag, "embed") || !std::strcmp(tag, "canvas")) {
             return std::make_shared<litehtml::el_image>(doc);
         }
         return nullptr;
@@ -1705,6 +1736,11 @@ class View : public litehtml::document_container {
                 if (!e.image) return;
                 op.kind = Op::Kind::Image;
                 op.image = e.image;
+                push(op, clip, extra);
+                return;
+            case Page::Impl::ImageEntry::Kind::Canvas:
+                op.kind = Op::Kind::Image;
+                op.live = page_.show_canvas(frame_, e.canvas);
                 push(op, clip, extra);
                 return;
             case Page::Impl::ImageEntry::Kind::Media: {
@@ -2658,6 +2694,20 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             char key[48];
             std::snprintf(key, sizeof key, "lwv-frame:%p", it != frame_->children.end() ? static_cast<void *>(it->second) : nullptr);
             attrs["src"] = key;
+        } else if (tag == "canvas") {
+            // Its attributes are the size of its picture, not of its box (which has it when CSS says nothing)
+            auto size = [&](const char *name, int other) {
+                const auto a = attrs.find(name);
+                if (a == attrs.end()) return other;
+                char *end = nullptr;
+                const long v = std::strtol(a->second.c_str(), &end, 10);
+                attrs.erase(a);
+                return end != a->second.c_str() && v >= 0 ? static_cast<int>(std::min(v, 65535L)) : other;
+            };
+            const int w = size("width", 300), h = size("height", 150);
+            char key[80];
+            std::snprintf(key, sizeof key, "lwv-canvas:%p:%dx%d", static_cast<void *>(c), w, h);
+            attrs["src"] = key;
         } else if (tag == "embed" || tag == "object") {
             attrs.erase("src");
         } else if (tag == "img" && attrs.count("src") == 0 && attrs.count("srcset") != 0) {
@@ -2726,6 +2776,12 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
         e.kind = ImageEntry::Kind::Media;
         e.media = std::atoi(src.c_str() + 10);
         key = src;
+    } else if (src.rfind("lwv-canvas:", 0) == 0) {
+        e.kind = ImageEntry::Kind::Canvas;
+        void *p = nullptr;
+        std::sscanf(src.c_str() + 11, "%p:%fx%f", &p, &e.width, &e.height);
+        e.canvas = static_cast<lxb_dom_node_t *>(p);
+        key = src;
     } else if (src.rfind("lwv-frame:", 0) == 0) {
         e.kind = ImageEntry::Kind::Frame;
         void *p = nullptr;
@@ -2784,6 +2840,115 @@ std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
                            Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, kSvgDensity);
     }
     return decoder.decode(bytes);
+}
+
+// --- <canvas> ------------------------------------------------------------------------------------------
+
+std::shared_ptr<const LiveImage> Page::Impl::show_canvas(Frame *f, lxb_dom_node_t *node) {
+    Shown &s = canvases[{f, node}];
+    if (!s.live) s.live = std::make_shared<LiveImage>();
+    const auto it = f->canvases.find(node);
+    refresh(s, it != f->canvases.end() ? it->second : nullptr);
+    return s.live;
+}
+
+// Where nothing is drawn the colour is black, which would show around light shapes when the picture is drawn at
+// another size: next to a shape it is the shape's.
+static void spread_colors(Image &img) {
+    const auto w = static_cast<size_t>(img.width), h = static_cast<size_t>(img.height);
+    uint8_t *px = img.rgba.data();
+    for (size_t y = 0; y < h; ++y) {
+        uint8_t *row = px + y * w * 4;
+        for (size_t x = 0; x < w; ++x) {
+            uint8_t *p = row + x * 4;
+            if (p[3] != 0) continue;
+            const uint8_t *from = x > 0 && p[-1] != 0 ? p - 4 : x + 1 < w && p[7] != 0 ? p + 4 : y > 0 && (p - w * 4)[3] != 0 ? p - w * 4 : y + 1 < h && p[3 + w * 4] != 0 ? p + w * 4 : nullptr;
+            if (from != nullptr) std::copy_n(from, 3, p);
+        }
+    }
+}
+
+bool Page::Impl::refresh(Shown &s, const std::shared_ptr<const canvas::Canvas> &c) {
+    if (s.of.lock() == c && s.version == (c ? c->version() : 0)) return false;
+    s.of = c;
+    s.version = c ? c->version() : 0;
+    std::shared_ptr<Image> img;
+    if (c && c->width() > 0 && c->height() > 0) {
+        img = std::make_shared<Image>();
+        img->width = c->width();
+        img->height = c->height();
+        img->rgba = c->get(0, 0, c->width(), c->height());
+        spread_colors(*img);
+    }
+    uint64_t before = 0;
+    s.live->get(&before);
+    s.live->set(std::move(img), before + 1);
+    return true;
+}
+
+bool Page::update_canvases() {
+    Impl &p = *impl_;
+    bool changed = false;
+    for (auto it = p.canvases.begin(); it != p.canvases.end();) {
+        auto &[key, s] = *it;
+        if (s.live.use_count() == 1) {  // on no display list any more
+            it = p.canvases.erase(it);
+            continue;
+        }
+        if (p.live(key.first)) {
+            const auto c = key.first->canvases.find(key.second);
+            changed = p.refresh(s, c != key.first->canvases.end() ? c->second : nullptr) || changed;
+        }
+        ++it;
+    }
+    return changed;
+}
+
+std::shared_ptr<const canvas::Bitmap> Page::Impl::canvas_image(const std::string &url) {
+    for (size_t i = canvas_images.size(); i-- > 0;) {
+        if (canvas_images[i].first != url) continue;
+        std::rotate(canvas_images.begin() + static_cast<std::ptrdiff_t>(i), canvas_images.begin() + static_cast<std::ptrdiff_t>(i) + 1, canvas_images.end());
+        return canvas_images.back().second;
+    }
+    std::shared_ptr<const Image> img;
+    if (const auto known = image_index.find(url); known != image_index.end()) img = images[known->second].image;
+    if (!img) {
+        if (url.rfind("data:", 0) == 0) {
+            img = decode(data_url_bytes(url));
+        } else if (const auto it = b.image_loads.find(url); it != b.image_loads.end() && it->second.done && it->second.bytes) {
+            img = decode(*it->second.bytes);
+        }
+    }
+    if (!img || img->width <= 0 || img->height <= 0) return nullptr;
+    canvas_images.emplace_back(url, canvas::premultiplied(img->rgba.data(), img->width, img->height));
+    size_t bytes = 0;
+    for (const auto &[u, i] : canvas_images) bytes += i->rgba.size();
+    while (canvas_images.size() > 1 && (bytes > (48u << 20) || canvas_images.size() > 256)) {
+        bytes -= canvas_images.front().second->rgba.size();
+        canvas_images.erase(canvas_images.begin());
+    }
+    return canvas_images.back().second;
+}
+
+canvas::TextSize Page::Impl::canvas_text(Frame *f, const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs) {
+    canvas::TextSize out;
+    View *v = view(f);
+    if (v == nullptr) return out;
+    const size_t index = v->font_for(font.families, font.size, font.weight, font.italic);
+    if (index == 0) return out;
+    FontEntry &e = font_entries[index - 1];
+    out.ascent = e.up;
+    out.descent = e.down;
+    out.em_ascent = e.info.em_ascent > 0 ? e.info.em_ascent : font.size * 0.77f;
+    each_run(e, text, [&](int part, std::string_view piece) {
+        const int handle = part >= 0 ? e.parts[static_cast<size_t>(part)].handle : e.handle;
+        if (glyphs != nullptr)
+            fonts.letters(handle, piece, scale, [&](float pen, int w, int h, int left, int top, std::shared_ptr<const std::vector<uint8_t>> alpha) {
+                glyphs->push_back({out.width + pen, w, h, static_cast<float>(left), static_cast<float>(top), std::move(alpha)});
+            });
+        out.width += fonts.width(handle, piece);
+    });
+    return out;
 }
 
 // --- the pages' fonts ----------------------------------------------------------------------------------
@@ -3429,6 +3594,18 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         v.seen_h = std::max(0.0, std::min(vh - y, v.h) - v.y);
         return v;
     };
+    p->b.canvas_text = [p](Frame *f, const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs) {
+        return p->canvas_text(f, font, text, scale, glyphs);
+    };
+    p->b.canvas_image = [p](const std::string &url) { return p->canvas_image(url); };
+    p->b.css_color = [p](const std::string &css, canvas::Rgba *out) {
+        View *names = p->b.main != nullptr ? p->view(p->b.main) : nullptr;
+        litehtml::web_color c;
+        const auto tokens = litehtml::normalize(css, litehtml::f_componentize | litehtml::f_remove_whitespace);
+        if (tokens.size() != 1 || !litehtml::parse_color(tokens[0], c, names)) return false;
+        *out = c.is_current_color ? canvas::Rgba{0, 0, 0, 255} : canvas::Rgba{c.red, c.green, c.blue, c.alpha};
+        return true;
+    };
     p->b.laid_out = [p] {
         const float x = p->sx.load(), y = p->sy.load();
         const bool scrolled = x != p->told_x || y != p->told_y;
@@ -3525,6 +3702,9 @@ Page::~Page() {
     impl_->b.computed_style = nullptr;
     impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
+    impl_->b.canvas_text = nullptr;
+    impl_->b.canvas_image = nullptr;
+    impl_->b.css_color = nullptr;
     impl_->b.scroll_to = nullptr;
     impl_->b.node_gone = nullptr;
     impl_->b.scroll_position = nullptr;

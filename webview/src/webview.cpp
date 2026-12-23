@@ -42,12 +42,17 @@ constexpr const char *kCat = "view";
 
 // CSS sizes are em sizes; the kit's fonts are sized by pixel height (ascent - descent, stb_truetype's
 // ScaleForPixelHeight). The ratio comes from the font's head and hhea tables. read(at, n): bytes of the file.
+struct EmSize {
+    float ratio = 1.2f;
+    float up = 0.77f;  // of an em, what is above the baseline (its typographic ascent and descent, in OS/2)
+};
 template <class Read>
-float em_ratio(Read read) {
+EmSize em_ratio(Read read) {
     auto u16 = [](const std::vector<uint8_t> &d, size_t o) { return static_cast<unsigned>((d[o] << 8) | d[o + 1]); };
     const unsigned tables = std::min(u16(read(0, 12), 4), 64u);
     unsigned upem = 0;
     int asc = 0, desc = 0;
+    EmSize out;
     const auto dir = read(12, tables * 16);
     for (unsigned i = 0; i < tables; ++i) {
         const std::string tag(reinterpret_cast<const char *>(&dir[i * 16]), 4);
@@ -58,10 +63,16 @@ float em_ratio(Read read) {
             asc = static_cast<int16_t>(u16(h, 4));
             desc = static_cast<int16_t>(u16(h, 6));
         }
+        if (tag == "OS/2") {
+            const auto h = read(off, 72);
+            const int up = static_cast<int16_t>(u16(h, 68)), down = static_cast<int16_t>(u16(h, 70));
+            if (up > 0 && down <= 0) out.up = static_cast<float>(up) / static_cast<float>(up - down);
+        }
     }
-    return upem > 0 && asc - desc > 0 ? static_cast<float>(asc - desc) / upem : 1.2f;
+    if (upem > 0 && asc - desc > 0) out.ratio = static_cast<float>(asc - desc) / upem;
+    return out;
 }
-float file_em_ratio(const std::string &path) {
+EmSize file_em_ratio(const std::string &path) {
     std::ifstream in(path, std::ios::binary);
     return em_ratio([&](size_t at, size_t n) {
         std::vector<uint8_t> d(n);
@@ -88,7 +99,7 @@ class KitFonts : public render::Fonts {
             std::string err;
             faces_[i].face = wnk::render::FontFace::from_file(path, &err);
             if (faces_[i].face) faces_[i].id = r.load_font_file(path, &err);
-            faces_[i].ratio = file_em_ratio(path);
+            faces_[i].em = file_em_ratio(path);
             if (faces_[i].face && faces_[i].id != wnk::render::kNoFont) continue;
             WNK_LOGE(kCat, "font %s: %s", path.c_str(), err.c_str());
             if (i == 0) return false;
@@ -119,7 +130,7 @@ class KitFonts : public render::Fonts {
         std::string err;
         f.face = wnk::render::FontFace::from_bytes(*ttf, &err);
         if (!f.face) return 0;
-        f.ratio = em_ratio([&](size_t at, size_t n) {
+        f.em = em_ratio([&](size_t at, size_t n) {
             std::vector<uint8_t> d(n);
             for (size_t i = 0; i < n && at + i < ttf->size(); ++i) d[i] = (*ttf)[at + i];
             return d;
@@ -147,13 +158,14 @@ class KitFonts : public render::Fonts {
         return n == "serif" || n == "times" || n == "times new roman" || n == "liberation serif" || n == "ui-serif" ? kSerif : -1;
     }
     int opened(int face, float size, render::FontInfo *info) {
-        const float px = size * faces_[face].ratio;
+        const float px = size * faces_[face].em.ratio;
         const auto m = faces_[face].face->metrics(px);
         if (info != nullptr) {  // whole pixels, as browsers have them: lines come out the same height
             info->ascent = std::round(m.ascent);
             info->descent = std::round(m.descent);
             info->height = info->ascent + info->descent + std::round(m.line_gap);
-            const auto x = faces_[face].face->rasterize(faces_[face].face->glyph_index('x'), 100 * faces_[face].ratio);
+            const auto x = faces_[face].face->rasterize(faces_[face].face->glyph_index('x'), 100 * faces_[face].em.ratio);
+            info->em_ascent = size * faces_[face].em.up;
             info->x_height = size * static_cast<float>(-x.y_offset) / 100;
         }
         std::lock_guard<std::mutex> lock(mutex_);
@@ -170,6 +182,29 @@ class KitFonts : public render::Fonts {
             h = handles_[font - 1];
         }
         return walk(*faces_[h.face].face, h, utf8, [](std::string_view, float) {});
+    }
+
+    // Engine thread. A character's picture is kept: canvases are drawn again and again.
+    void letters(int font, std::string_view utf8, float scale, const Letter &fn) override {
+        Handle h;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (font <= 0 || font > static_cast<int>(handles_.size())) return;
+            h = handles_[font - 1];
+        }
+        const wnk::render::FontFace &face = *faces_[h.face].face;
+        const float px = h.px * scale;
+        walk(face, h, utf8, [&](std::string_view one, float pen) {
+            const auto cps = wnk::render::decode_utf8(one);
+            const int g = face.glyph_index(cps.empty() ? 0xFFFD : cps[0]);
+            Cut &c = cuts_[{h.face, g, static_cast<int>(std::lround(px * 16))}];
+            if (!c.alpha) {
+                auto b = face.rasterize(g, px);
+                c = {b.width, b.height, b.x_offset, b.y_offset, std::make_shared<const std::vector<uint8_t>>(std::move(b.alpha))};
+            }
+            fn(pen, c.w, c.h, c.left, c.top, c.alpha);
+        });
+        if (cuts_.size() > 2000) cuts_.clear();
     }
 
     // UI thread: each character of a text and how far along it goes, as width() has it. The kit draws at whole
@@ -206,7 +241,7 @@ class KitFonts : public render::Fonts {
     struct Face {
         std::unique_ptr<wnk::render::FontFace> face;
         wnk::render::FontId id = wnk::render::kNoFont;
-        float ratio = 1.2f;
+        EmSize em;
         std::shared_ptr<const std::vector<uint8_t>> bytes;  // a page's, until the renderer has it
     };
     struct Handle {
@@ -236,6 +271,11 @@ class KitFonts : public render::Fonts {
         }
         return pen;
     }
+    struct Cut {
+        int w = 0, h = 0, left = 0, top = 0;
+        std::shared_ptr<const std::vector<uint8_t>> alpha;
+    };
+    std::map<std::tuple<int, int, int>, Cut> cuts_;  // (face, glyph, size in sixteenths); engine thread
     std::deque<Face> faces_{kFaces};  // the bundled ones, then the pages'
     std::mutex mutex_;
     std::vector<Handle> handles_;
@@ -332,6 +372,7 @@ class Engine {
  private:
     void loop() {
         auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        auto drawn = last;
         std::chrono::milliseconds gap(30);
         const bool prof = std::getenv("LWV_PROF") != nullptr;  // LWV_PROF=1: where the engine's time goes
         auto prof_at = std::chrono::steady_clock::now();
@@ -366,6 +407,10 @@ class Engine {
             browser_->run_for(8);
             const auto now = std::chrono::steady_clock::now();
             script_ms += std::chrono::duration<double, std::milli>(now - t0).count();
+            if (now - drawn >= std::chrono::milliseconds(15)) {  // canvases: no layout, so as often as the screen
+                drawn = now;
+                if (page_->update_canvases()) ctx_.dispatcher().post([] {});
+            }
             if (now - last >= gap) {
                 last = now;
                 if (page_->update()) {
@@ -474,6 +519,32 @@ struct WebView::Impl {
         return id;
     }
 
+    // A <canvas>: one texture, given its new pixels as it is drawn on.
+    struct LiveTex {
+        std::weak_ptr<const render::LiveImage> image;
+        wnk::render::TextureId id = wnk::render::kNoTexture;
+        uint64_t version = 0;
+        int width = 0, height = 0;
+    };
+    std::unordered_map<const render::LiveImage *, LiveTex> live_textures;
+    wnk::render::TextureId texture_for(wnk::render::Renderer &r, const std::shared_ptr<const render::LiveImage> &live) {
+        LiveTex &t = live_textures[live.get()];
+        uint64_t version = 0;
+        const auto img = live->get(&version);
+        if (t.image.expired()) t.version = 0;
+        t.image = live;
+        if (!img) return wnk::render::kNoTexture;
+        if (t.id != wnk::render::kNoTexture && t.version == version) return t.id;
+        if (t.id == wnk::render::kNoTexture || t.width != img->width || t.height != img->height || !r.update_texture(t.id, img->width, img->height, img->rgba.data())) {
+            if (t.id != wnk::render::kNoTexture) r.destroy_texture(t.id);
+            t.id = r.create_texture(img->width, img->height, img->rgba.data());
+        }
+        t.version = version;
+        t.width = img->width;
+        t.height = img->height;
+        return t.id;
+    }
+
     // CSS pixels of the page per logical unit of the canvas.
     // Remote focus within the page: the focused FocusList item (0: none). The page may move it too (a
     // click, focus()): then the list's focused element wins.
@@ -533,8 +604,13 @@ void WebView::stop() {
             (void)k;
             impl_->renderer->destroy_texture(t.id);
         }
+        for (auto &[k, t] : impl_->live_textures) {
+            (void)k;
+            if (t.id != wnk::render::kNoTexture) impl_->renderer->destroy_texture(t.id);
+        }
     }
     impl_->textures.clear();
+    impl_->live_textures.clear();
 }
 
 void WebView::load(const std::string &url) {
@@ -808,6 +884,10 @@ void WebView::draw(wnk::ui::Ui &ui) {
                 break;
             }
             case render::Op::Kind::Image:
+                if (op.live) {
+                    if (const auto id = impl_->texture_for(r, op.live); id != wnk::render::kNoTexture) r.draw_image(id, to_screen(op.box), kit_color(op.color));
+                    break;
+                }
                 if (op.image && op.image->width > 0) r.draw_image(impl_->texture_for(r, op.image), to_screen(op.box), kit_color(op.color), wnk::Rect{op.uv.x, op.uv.y, op.uv.w, op.uv.h});
                 break;
             case render::Op::Kind::Video: impl_->media->present(op.media, to_screen(op.box), r); break;
@@ -855,6 +935,12 @@ void WebView::draw(wnk::ui::Ui &ui) {
             ++it;
         }
     }
+    std::erase_if(impl_->live_textures, [&r](const auto &entry) {
+        const auto &t = entry.second;
+        if (!t.image.expired()) return false;
+        if (t.id != wnk::render::kNoTexture) r.destroy_texture(t.id);
+        return true;
+    });
 }
 
 // Moves as they are, one at a time; and the button going down when it does: the kit tells of a click once
