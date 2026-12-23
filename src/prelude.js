@@ -1347,6 +1347,7 @@
   html('HTMLLabelElement', ['label'], (p) => reflect(p, 'htmlFor', 'for'));
   html('HTMLUListElement', ['ul']); html('HTMLOListElement', ['ol']); html('HTMLLIElement', ['li']);
   html('HTMLTableElement', ['table']); html('HTMLTableRowElement', ['tr']); html('HTMLTableCellElement', ['td', 'th']);
+  html('HTMLTableSectionElement', ['thead', 'tbody', 'tfoot']); html('HTMLTableCaptionElement', ['caption']); html('HTMLTableColElement', ['col', 'colgroup'], (p) => define(p, 'span', function () { const v = parseInt(this.getAttribute('span'), 10); return v > 0 ? v : 1; }, function (v) { this.setAttribute('span', toStr(v)); }));
   html('HTMLHeadingElement', ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
   html('HTMLBRElement', ['br']); html('HTMLHRElement', ['hr']); html('HTMLPreElement', ['pre']);
   html('HTMLTemplateElement', ['template']);
@@ -1586,9 +1587,31 @@
     constructor(init) {
       let v = [1, 0, 0, 1, 0, 0];
       if (typeof init === 'string') {
-        const m = /^\s*matrix\(([^)]*)\)\s*$/.exec(init);
-        if (m) v = m[1].split(',').map(Number);
-        else if (init.trim() && init.trim() !== 'none') throw new DOMException(`Failed to parse '${init}'.`, 'SyntaxError');
+        const bad = () => { throw new DOMException(`Failed to construct 'DOMMatrix': Failed to parse '${init}'.`, 'SyntaxError'); };
+        const angle = (s) => { const u = /^([-+.\de]+)(deg|rad|grad|turn)?$/.exec(s); if (!u || (!u[2] && +u[1])) bad(); return u[1] * { deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 }[u[2] || 'deg']; };
+        const length = (s) => { const u = /^([-+.\de]+)(px)?$/.exec(s); if (!u || (!u[2] && +u[1])) bad(); return +u[1]; };
+        const all = init.trim(), did = new DOMMatrix();
+        if (all && all !== 'none' && all.replace(/([\w]+)\(([^)]*)\)/g, (_, name, args) => {
+          const a = args.trim().split(/\s*,\s*|\s+/);
+          switch (name) {
+            case 'matrix': if (a.length !== 6 || a.some((x) => x === '' || isNaN(x))) bad(); did.multiplySelf(new DOMMatrix(a)); break;
+            case 'matrix3d': if (a.length !== 16 || a.some((x) => x === '' || isNaN(x))) bad(); did.multiplySelf(new DOMMatrix(a)); break;
+            case 'translate': case 'translate3d': did.translateSelf(length(a[0]), a[1] ? length(a[1]) : 0); break;
+            case 'translateX': did.translateSelf(length(a[0]), 0); break;
+            case 'translateY': did.translateSelf(0, length(a[0])); break;
+            case 'scale': case 'scale3d': did.scaleSelf(+a[0], +(a[1] ?? a[0])); break;
+            case 'scaleX': did.scaleSelf(+a[0], 1); break;
+            case 'scaleY': did.scaleSelf(1, +a[0]); break;
+            case 'rotate': case 'rotateZ': did.rotateSelf(angle(a[0])); break;
+            case 'skew': did.multiplySelf({ b: a[1] ? Math.tan(angle(a[1]) * Math.PI / 180) : 0, c: Math.tan(angle(a[0]) * Math.PI / 180) }); break;
+            case 'skewX': did.skewXSelf(angle(a[0])); break;
+            case 'skewY': did.skewYSelf(angle(a[0])); break;
+            case 'translateZ': case 'scaleZ': case 'perspective': break;
+            default: bad();
+          }
+          return '';
+        }).trim()) bad();
+        v = [did.a, did.b, did.c, did.d, did.e, did.f];
       } else if (init && typeof init[Symbol.iterator] === 'function') {
         v = Array.from(init, Number);
         if (v.length === 16) v = [v[0], v[1], v[4], v[5], v[12], v[13]];
@@ -2337,7 +2360,7 @@
     hasFeature: () => true,
     createHTMLDocument: (title) => detachedDocument(title === undefined ? '<head></head><body></body>'
       : `<head><title>${String(title).replace(/[&<]/g, (c) => (c === '&' ? '&amp;' : '&lt;'))}</title></head><body></body>`),
-    createDocument: () => detachedDocument('', 'application/xml'),
+    createDocument: (ns, name, doctype) => { const d = new XmlDocument('application/xml'); if (name) d.appendChild(d.createElementNS(ns, name)); return d; },
     createDocumentType: (name) => ({ nodeType: 10, name, publicId: '', systemId: '' }),
   };
   define(D, 'implementation', () => implementation);
@@ -4954,16 +4977,48 @@
   W('ResizeObserver', ResizeObserver);
   W('PerformanceObserver', class { constructor() {} observe() {} disconnect() {} static get supportedEntryTypes() { return []; } });
 
+  // The page's own marks and measures, and the entry of its navigation.
   const marks = [];
+  class PerformanceEntry { constructor() { illegal(); } toJSON() { return { ...this }; } }
+  class PerformanceMark extends PerformanceEntry {}
+  class PerformanceMeasure extends PerformanceEntry {}
+  class PerformanceNavigationTiming extends PerformanceEntry {}
+  const entry = (C, o) => { const e = Object.create(C.prototype); for (const k in o) Object.defineProperty(e, k, { value: o[k], enumerable: true }); return e; };
+  const loaded = Date.now(), timeline = { fetchStart: 0, domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+  const navigationEntry = () => entry(PerformanceNavigationTiming, { name: G.location ? G.location.href : '', entryType: 'navigation', startTime: 0, duration: timeline.loadEventEnd, initiatorType: 'navigation', type: 'navigate', redirectCount: 0, ...timeline });
+  const entries = () => [navigationEntry(), ...marks].sort((a, b) => a.startTime - b.startTime);
+  const timeOf = (at, other) => {
+    if (typeof at === 'number') return at;
+    if (at === undefined) return other;
+    const m = marks.filter((x) => x.entryType === 'mark' && x.name === String(at)).pop();
+    if (m) return m.startTime;
+    if (at in timeline || at === 'navigationStart') return timeline[at] || 0;
+    throw new DOMException(`Failed to execute 'measure' on 'Performance': The mark '${at}' does not exist.`, 'SyntaxError');
+  };
+  const clearOf = (type) => (name) => { for (let i = marks.length; i--;) if (marks[i].entryType === type && (name === undefined || marks[i].name === String(name))) marks.splice(i, 1); };
+  W('PerformanceEntry', PerformanceEntry); W('PerformanceMark', PerformanceMark); W('PerformanceMeasure', PerformanceMeasure); W('PerformanceNavigationTiming', PerformanceNavigationTiming);
   W('performance', {
     now: () => native.now(), timeOrigin: Date.now() - native.now(),
-    timing: (() => { const t = Date.now(); return { navigationStart: t, fetchStart: t, domLoading: t, domInteractive: t, domContentLoadedEventEnd: t, loadEventEnd: t }; })(),
+    timing: { navigationStart: loaded, get fetchStart() { return loaded; }, domLoading: loaded, unloadEventStart: 0, unloadEventEnd: 0, redirectStart: 0, redirectEnd: 0, connectStart: loaded, connectEnd: loaded, domainLookupStart: loaded, domainLookupEnd: loaded, requestStart: loaded, responseStart: loaded, responseEnd: loaded,
+      ...Object.fromEntries(['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'].map((k) => [k, loaded])) },
     navigation: { type: 0, redirectCount: 0 },
-    mark: (name) => { marks.push({ name, entryType: 'mark', startTime: native.now(), duration: 0 }); },
-    measure() {}, clearMarks() {}, clearMeasures() {}, clearResourceTimings() {}, setResourceTimingBufferSize() {},
-    getEntries: () => marks.slice(), getEntriesByType: (t) => marks.filter((m) => m.entryType === t), getEntriesByName: (n) => marks.filter((m) => m.name === n),
+    mark(name, o = {}) {
+      const m = entry(PerformanceMark, { name: String(name), entryType: 'mark', startTime: o.startTime ?? native.now(), duration: 0, detail: o.detail ?? null });
+      marks.push(m);
+      return m;
+    },
+    measure(name, from, to) {
+      const o = from && typeof from === 'object' ? from : { start: from, end: to };
+      const end = o.end !== undefined ? timeOf(o.end) : o.duration !== undefined && o.start !== undefined ? timeOf(o.start) + o.duration : native.now();
+      const start = o.start !== undefined ? timeOf(o.start) : o.duration !== undefined ? end - o.duration : 0;
+      const m = entry(PerformanceMeasure, { name: String(name), entryType: 'measure', startTime: start, duration: end - start, detail: o.detail ?? null });
+      marks.push(m);
+      return m;
+    },
+    clearMarks: clearOf('mark'), clearMeasures: clearOf('measure'), clearResourceTimings() {}, setResourceTimingBufferSize() {},
+    getEntries: entries, getEntriesByType: (t) => entries().filter((m) => m.entryType === t), getEntriesByName: (n, t) => entries().filter((m) => m.name === n && (t === undefined || m.entryType === t)),
     memory: { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 20000000, usedJSHeapSize: 15000000 },
-    toJSON() { return {}; },
+    toJSON() { return { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation }; },
   });
 
   // Constructors that make elements.
@@ -5402,7 +5457,15 @@
     }
   });
   W('XMLSerializer', class XMLSerializer {
-    serializeToString(n) { return n instanceof XmlNode ? xmlSerialize(n) : n.outerHTML || ''; }
+    serializeToString(n) {
+      if (n instanceof XmlNode) return xmlSerialize(n);
+      if (n.nodeType === 9) return n.documentElement ? this.serializeToString(n.documentElement) : '';
+      if (n.nodeType === 11) return Array.from(n.childNodes, (c) => this.serializeToString(c)).join('');
+      if (n.nodeType === 3) return xmlEscape(n.data);
+      if (n.nodeType === 8) return `<!--${n.data}-->`;
+      const out = n.outerHTML || '';  // its elements' namespace is written on the outermost
+      return n.nodeType === 1 && !n.hasAttribute('xmlns') ? out.replace(/^<[^\s/>]+/, (tag) => `${tag} xmlns="${n.namespaceURI}"`) : out;
+    }
   });
   const cssProperties = new Set((
     'align-content align-items align-self appearance background background-attachment background-clip background-color background-image background-origin ' +
@@ -5769,8 +5832,59 @@
     list.splice(index, 1);
     written(sheet);
   };
+  // A rule's declarations; told of a change, the sheet is written again.
+  const ruleStyle = (rule, body, changed) => {
+    const all = new Map();  // name -> [value, 'important' or '']
+    const parse = (css) => {
+      all.clear();
+      for (const m of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([-\w]+)\s*:((?:[^;"'()]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()"']|"[^"]*"|'[^']*'|\([^()]*\))*\))*)/g)) {
+        const v = m[2].trim(), hard = /\s*!\s*important$/i.exec(v), name = m[1].startsWith('--') ? m[1] : m[1].toLowerCase();
+        all.delete(name);
+        if (v) all.set(name, hard ? [v.slice(0, hard.index), 'important'] : [v, '']);
+      }
+    };
+    parse(body);
+    const text = () => [...all].map(([k, [v, i]]) => `${k}: ${v}${i ? ' !important' : ''};`).join(' ');
+    const base = {
+      getPropertyValue: (n) => (all.get(String(n)) || [''])[0], getPropertyPriority: (n) => (all.get(String(n)) || ['', ''])[1], item: (i) => [...all.keys()][i] || '',
+      setProperty(n, v, i = '') { v = toStr(v).trim(); if (!v) { base.removeProperty(n); return; } all.set(String(n), [v, i ? 'important' : '']); changed(text()); },
+      removeProperty(n) { const old = base.getPropertyValue(n); if (all.delete(String(n))) changed(text()); return old; },
+    };
+    const style = new Proxy(Object.create(CSSStyleDeclaration.prototype), {
+      get(o, k) {
+        if (typeof k !== 'string') return k === Symbol.iterator ? () => all.keys() : o[k];
+        if (base[k]) return base[k];
+        if (k === 'cssText') return text();
+        if (k === 'length') return all.size;
+        if (k === 'parentRule') return rule;
+        if (/^\d+$/.test(k)) return [...all.keys()][k];
+        return base.getPropertyValue(k === 'cssFloat' ? 'float' : cssName(k));
+      },
+      set(o, k, v) { if (k === 'cssText') { parse(toStr(v)); changed(text()); } else base.setProperty(k === 'cssFloat' ? 'float' : cssName(String(k)), v); return true; },
+      has: (o, k) => k in o || k in base || (typeof k === 'string' && cssProperties.has(cssName(k))),
+    });
+    define(rule, 'style', () => style, (v) => { style.cssText = v; });
+  };
+  class CSSRule { constructor() { illegal(); } }
+  ['STYLE', 'CHARSET', 'IMPORT', 'MEDIA', 'FONT_FACE', 'PAGE', 'KEYFRAMES', 'KEYFRAME', '', 'NAMESPACE', 'COUNTER_STYLE', 'SUPPORTS'].forEach((k, i) => {
+    if (k) for (const o of [CSSRule, CSSRule.prototype]) Object.defineProperty(o, k + '_RULE', { value: i + 1, enumerable: true });
+  });
+  class CSSGroupingRule extends CSSRule {}
+  class CSSConditionRule extends CSSGroupingRule {}
+  class CSSStyleRule extends CSSRule {}
+  class CSSMediaRule extends CSSConditionRule {}
+  class CSSSupportsRule extends CSSConditionRule {}
+  class CSSContainerRule extends CSSConditionRule {}
+  class CSSLayerBlockRule extends CSSGroupingRule {}
+  class CSSKeyframesRule extends CSSRule {}
+  class CSSFontFaceRule extends CSSRule {}
+  class CSSPageRule extends CSSRule {}
+  class CSSImportRule extends CSSRule {}
+  const ruleKinds = { media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule, layer: CSSLayerBlockRule, keyframes: CSSKeyframesRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, import: CSSImportRule };
+  for (const C of [CSSRule, CSSGroupingRule, CSSConditionRule, CSSStyleRule, ...Object.values(ruleKinds)]) W(C.name, C);
   const ruleOf = (sheet, cssText, parentRule) => {
-    const r = { cssText, parentStyleSheet: sheet, parentRule };
+    const kind = /^@([\w-]+)/.exec(cssText);
+    const r = Object.assign(Object.create((kind ? ruleKinds[kind[1]] || CSSRule : CSSStyleRule).prototype), { cssText, parentStyleSheet: sheet, parentRule });
     const at = /^@([\w-]+)\s*([^{]*)/.exec(cssText);
     if (at && at[1] in GROUPS && cssText.endsWith('}')) {
       const open = cssText.indexOf('{');
@@ -5791,7 +5905,8 @@
       r.type = 1;
       r.selectorText = cssText.slice(0, open).trim();
       const body = cssText.slice(open + 1, cssText.lastIndexOf('}')).trim();
-      r.style = { cssText: body, getPropertyValue: (n) => { const m = new RegExp('(?:^|;)\\s*' + n + '\\s*:\\s*([^;]*)').exec(body); return m ? m[1].trim() : ''; } };
+      ruleStyle(r, body, (css) => { cssText = `${r.selectorText} { ${css} }`; if (sheetRules.get(sheet)) written(sheet); });
+      define(r, 'cssText', () => cssText);
     }
     return r;
   };
@@ -5970,7 +6085,7 @@
     detach() {}
   }
   W('NodeIterator', NodeIterator);
-  value(D, 'createNodeIterator', (root, whatToShow, filter) => makeWalker(NodeIterator, root, whatToShow, filter));
+  value(D, 'createNodeIterator', (root, whatToShow, filter) => { const w = makeWalker(NodeIterator, root, whatToShow, filter); value(w, '_before', true); return w; });
 
   // <template>: one contents fragment per template, kept by the engine.
   // What is in one is asleep: its custom elements are upgraded once they are in the page, or imported into it.
@@ -6283,6 +6398,459 @@
       Object.defineProperty(o, name, { ...d, value: strict });
     }
   };
+  // --- more of the DOM: tables, attributes as nodes, XPath and smaller things ------------------------
+  {
+    const proto = (name) => G[name] && G[name].prototype;
+    const kids = (el, ...names) => Array.from(el.children).filter((c) => names.includes(c.localName));
+    const make = (el, name) => el.ownerDocument.createElement(name);
+    const at = (list, i, what) => {  // where a new one goes: -1 and the length are the end
+      i = Math.trunc(Number(i)) || 0;
+      if (i < -1 || i > list.length) throw new DOMException(`Failed to execute '${what}': The index provided (${i}) is outside the range [-1, ${list.length}].`, 'IndexSizeError');
+      return i === -1 ? list.length : i;
+    };
+    const drop = (list, i, what) => {
+      i = Math.trunc(Number(i)) || 0;
+      if (i < -1 || i >= list.length) throw new DOMException(`Failed to execute '${what}': The index provided (${i}) is outside the range [0, ${list.length}).`, 'IndexSizeError');
+      const el = i === -1 ? list[list.length - 1] : list[i];
+      if (el) el.remove();
+    };
+    const table = proto('HTMLTableElement'), section = proto('HTMLTableSectionElement'), row = proto('HTMLTableRowElement'), cell = proto('HTMLTableCellElement');
+    // The table's rows: those of <thead>, then its own and those of <tbody>, then those of <tfoot>.
+    const rowsOf = (t) => {
+      const some = (n) => kids(t, n).flatMap((s) => kids(s, 'tr'));
+      return some('thead').concat(Array.from(t.children).flatMap((c) => (c.localName === 'tr' ? [c] : c.localName === 'tbody' ? kids(c, 'tr') : [])), some('tfoot'));
+    };
+    define(table, 'rows', function () { return listOf(rowsOf(this)); });
+    define(table, 'tBodies', function () { return listOf(kids(this, 'tbody')); });
+    const part = (prop, name, made, gone, place) => {
+      const put = (t, el) => { const old = kids(t, name)[0]; if (old) old.remove(); if (el) t.insertBefore(el, place(t)); return el; };
+      define(table, prop, function () { return kids(this, name)[0] || null; }, function (el) { put(this, el); });
+      value(table, made, function () { return kids(this, name)[0] || put(this, make(this, name)); });
+      value(table, gone, function () { const el = kids(this, name)[0]; if (el) el.remove(); });
+    };
+    part('caption', 'caption', 'createCaption', 'deleteCaption', (t) => t.firstChild);
+    part('tHead', 'thead', 'createTHead', 'deleteTHead', (t) => Array.from(t.children).find((c) => c.localName !== 'caption' && c.localName !== 'colgroup') || null);
+    part('tFoot', 'tfoot', 'createTFoot', 'deleteTFoot', () => null);
+    value(table, 'createTBody', function () { const b = make(this, 'tbody'), last = kids(this, 'tbody').pop(); this.insertBefore(b, last ? last.nextSibling : null); return b; });
+    value(table, 'insertRow', function insertRow(i = -1) {
+      const all = rowsOf(this), n = at(all, i, "insertRow' on 'HTMLTableElement"), tr = make(this, 'tr');
+      if (!all.length) (kids(this, 'tbody').pop() || this.appendChild(make(this, 'tbody'))).appendChild(tr);
+      else if (n === all.length) all[n - 1].parentNode.appendChild(tr);
+      else all[n].parentNode.insertBefore(tr, all[n]);
+      return tr;
+    });
+    value(table, 'deleteRow', function deleteRow(i) { drop(rowsOf(this), i, "deleteRow' on 'HTMLTableElement"); });
+    if (section) {
+      define(section, 'rows', function () { return listOf(kids(this, 'tr')); });
+      value(section, 'insertRow', function insertRow(i = -1) { const all = kids(this, 'tr'), n = at(all, i, "insertRow' on 'HTMLTableSectionElement"); return this.insertBefore(make(this, 'tr'), all[n] || null); });
+      value(section, 'deleteRow', function deleteRow(i) { drop(kids(this, 'tr'), i, "deleteRow' on 'HTMLTableSectionElement"); });
+    }
+    const cells = (tr) => kids(tr, 'td', 'th');
+    define(row, 'cells', function () { return listOf(cells(this)); });
+    define(row, 'rowIndex', function () { const t = this.closest('table'); return t ? rowsOf(t).indexOf(this) : -1; });
+    define(row, 'sectionRowIndex', function () { return this.parentNode && this.parentNode.nodeType === 1 ? kids(this.parentNode, 'tr').indexOf(this) : -1; });
+    value(row, 'insertCell', function insertCell(i = -1) { const all = cells(this), n = at(all, i, "insertCell' on 'HTMLTableRowElement"); return this.insertBefore(make(this, 'td'), all[n] || null); });
+    value(row, 'deleteCell', function deleteCell(i) { drop(cells(this), i, "deleteCell' on 'HTMLTableRowElement"); });
+    define(cell, 'cellIndex', function () { return this.parentNode && this.parentNode.localName === 'tr' ? cells(this.parentNode).indexOf(this) : -1; });
+    for (const [k, most] of [['colSpan', 1000], ['rowSpan', 65534]]) {
+      define(cell, k, function () { const v = parseInt(this.getAttribute(k), 10); return v > 0 || (v === 0 && k === 'rowSpan') ? Math.min(v, most) : 1; }, function (v) { this.setAttribute(k.toLowerCase(), String(v >>> 0)); });
+    }
+    for (const k of ['headers', 'scope', 'abbr']) reflect(cell, k);
+
+    define(proto('HTMLLabelElement'), 'control', function () {
+      const labelable = 'button,input:not([type=hidden]),meter,output,progress,select,textarea';
+      if (!this.hasAttribute('for')) return this.querySelector(labelable);
+      const el = this.getRootNode().getElementById?.(this.getAttribute('for'));
+      return el && el.matches(labelable) ? el : null;
+    });
+    define(proto('HTMLLabelElement'), 'form', function () { const c = this.control; return c ? c.form : null; });
+    const dated = { date: /^\d{4,}-\d\d-\d\d$/, month: /^\d{4,}-\d\d$/, time: /^\d\d:\d\d(:\d\d(\.\d+)?)?$/ };
+    define(proto('HTMLInputElement'), 'valueAsDate', function () {
+      const v = this.value;
+      if (!dated[this.type] || !dated[this.type].test(v)) return null;
+      const d = new Date(this.type === 'time' ? `1970-01-01T${v}Z` : this.type === 'month' ? v + '-01' : v);
+      return isNaN(d) ? null : d;
+    }, function (d) {
+      if (!dated[this.type]) throw new DOMException("Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.", 'InvalidStateError');
+      const s = d === null || isNaN(d) ? '' : d.toISOString();
+      this.value = this.type === 'time' ? s.slice(11, 16) : s.slice(0, this.type === 'month' ? 7 : 10);
+    });
+    for (const [k, i] of [['x', 0], ['y', 1]]) define(proto('HTMLImageElement'), k, function () { const r = this.getBoundingClientRect(); return Math.round(i ? r.top + G.scrollY : r.left + G.scrollX); });
+
+    // Attributes as nodes. One of an element says and changes what the element has.
+    class Attr extends Node {
+      constructor() { illegal(); }
+      get value() { return this._el ? toStr(this._el.getAttribute(this.name)) : this._v; }
+      set value(v) { if (this._el) this._el.setAttribute(this.name, toStr(v)); else this._v = toStr(v); }
+      get ownerElement() { return this._el; }
+      get nodeType() { return 2; }
+      get nodeName() { return this.name; }
+      get nodeValue() { return this.value; }
+      set nodeValue(v) { this.value = v; }
+      get textContent() { return this.value; }
+      set textContent(v) { this.value = v; }
+      get specified() { return true; }
+      get ownerDocument() { return document; }
+      get parentNode() { return null; }
+      get parentElement() { return null; }
+      get isConnected() { return !!this._el && this._el.isConnected; }
+      cloneNode() { return attr(this.name, null, this.value); }
+    }
+    const attr = (name, el, v = '') => {
+      const a = Object.create(Attr.prototype), colon = name.indexOf(':');
+      const fixed = { name, localName: name.slice(colon + 1), prefix: colon > 0 ? name.slice(0, colon) : null, namespaceURI: null };
+      for (const k in fixed) Object.defineProperty(a, k, { value: fixed[k], enumerable: true });
+      value(a, '_el', el);
+      value(a, '_v', v);
+      return a;
+    };
+    const attrs = new WeakMap();  // element -> the nodes given out, by name
+    const attrOf = (el, name) => {
+      let all = attrs.get(el);
+      if (!all) attrs.set(el, all = new Map());
+      if (!all.has(name)) all.set(name, attr(name, el));
+      return all.get(name);
+    };
+    const forget = (el, name) => {
+      const a = attrOf(el, name), v = el.getAttribute(name);
+      el.removeAttribute(name);
+      attrs.get(el).delete(name);
+      a._v = toStr(v);
+      a._el = null;
+      return a;
+    };
+    W('Attr', Attr);
+    class NamedNodeMap { constructor() { illegal(); } }
+    Object.defineProperty(NamedNodeMap, Symbol.hasInstance, { value: (o) => !!(o && o[MAP]) });
+    const MAP = Symbol('lwv.attributes');
+    W('NamedNodeMap', NamedNodeMap);
+    define(E, 'attributes', function () {
+      const el = this, list = listOf(el.getAttributeNames().map((n) => attrOf(el, n)));
+      for (const a of list) if (!(a.name in list)) value(list, a.name, a);
+      value(list, MAP, true);
+      value(list, 'getNamedItem', (n) => el.getAttributeNode(n));
+      value(list, 'getNamedItemNS', (ns, n) => el.getAttributeNode(n));
+      value(list, 'setNamedItem', (a) => el.setAttributeNode(a));
+      value(list, 'removeNamedItem', (n) => {
+        if (!el.hasAttribute(n)) throw new DOMException(`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '${n}' was found.`, 'NotFoundError');
+        return forget(el, String(n).toLowerCase());
+      });
+      return list;
+    });
+    value(E, 'getAttributeNode', function (n) { return this.hasAttribute(n) ? attrOf(this, String(n).toLowerCase()) : null; });
+    value(E, 'getAttributeNodeNS', function (ns, n) { return this.getAttributeNode(n); });
+    value(E, 'setAttributeNode', function (a) {
+      if (a._el && a._el !== this) throw new DOMException("Failed to execute 'setAttributeNode' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.", 'InUseAttributeError');
+      if (a._el === this) return a;
+      const v = a.value, old = this.hasAttribute(a.name) ? forget(this, a.name) : null;
+      this.setAttribute(a.name, v);
+      let all = attrs.get(this);
+      if (!all) attrs.set(this, all = new Map());
+      all.set(a.name, a);
+      a._el = this;
+      return old;
+    });
+    value(E, 'setAttributeNodeNS', function (a) { return this.setAttributeNode(a); });
+    value(E, 'removeAttributeNode', function (a) {
+      if (!a || !this.hasAttribute(a.name)) throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
+      return forget(this, a.name);
+    });
+    value(D, 'createAttribute', function (n) {
+      n = String(n);
+      if (!/^[^\s"'<>/=\0]+$/.test(n)) throw new DOMException(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`, 'InvalidCharacterError');
+      return attr(n.toLowerCase(), null);
+    });
+    value(D, 'createAttributeNS', function (ns, n) { return attr(String(n), null); });
+
+    value(D, 'getElementsByTagNameNS', function (ns, name) {
+      const all = Array.from(this.getElementsByTagName(name === '*' ? '*' : String(name)));
+      return listOf(ns === '*' ? all : all.filter((e) => e.namespaceURI === (ns || null)));
+    });
+    value(E, 'getElementsByTagNameNS', D.getElementsByTagNameNS);
+    value(D, 'createCDATASection', () => { throw new DOMException("Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.", 'NotSupportedError'); });
+
+    for (const [k, name] of [['ariaLabel', 'aria-label'], ['ariaHidden', 'aria-hidden'], ['ariaExpanded', 'aria-expanded'], ['ariaDisabled', 'aria-disabled'], ['ariaChecked', 'aria-checked'], ['ariaSelected', 'aria-selected'],
+      ['ariaPressed', 'aria-pressed'], ['ariaCurrent', 'aria-current'], ['ariaBusy', 'aria-busy'], ['ariaLive', 'aria-live'], ['ariaAtomic', 'aria-atomic'], ['ariaModal', 'aria-modal'], ['ariaHasPopup', 'aria-haspopup'],
+      ['ariaInvalid', 'aria-invalid'], ['ariaLevel', 'aria-level'], ['ariaOrientation', 'aria-orientation'], ['ariaReadOnly', 'aria-readonly'], ['ariaRequired', 'aria-required'], ['ariaRoleDescription', 'aria-roledescription'],
+      ['ariaDescription', 'aria-description'], ['ariaPlaceholder', 'aria-placeholder'], ['ariaValueMin', 'aria-valuemin'], ['ariaValueMax', 'aria-valuemax'], ['ariaValueNow', 'aria-valuenow'], ['ariaValueText', 'aria-valuetext'],
+      ['ariaColCount', 'aria-colcount'], ['ariaColIndex', 'aria-colindex'], ['ariaColSpan', 'aria-colspan'], ['ariaRowCount', 'aria-rowcount'], ['ariaRowIndex', 'aria-rowindex'], ['ariaRowSpan', 'aria-rowspan'],
+      ['ariaPosInSet', 'aria-posinset'], ['ariaSetSize', 'aria-setsize'], ['ariaSort', 'aria-sort'], ['ariaAutoComplete', 'aria-autocomplete'], ['ariaMultiLine', 'aria-multiline'], ['ariaMultiSelectable', 'aria-multiselectable'],
+      ['ariaKeyShortcuts', 'aria-keyshortcuts'], ['role', 'role']]) {
+      define(E, k, function () { return this.getAttribute(name); }, function (v) { if (v === null || v === undefined) this.removeAttribute(name); else this.setAttribute(name, String(v)); });
+    }
+    const tokens = (p, k, name) => { if (p) define(p, k, function () { return new DOMTokenList(this, name); }, function (v) { this.setAttribute(name, toStr(v)); }); };
+    tokens(E, 'part', 'part');
+    for (const n of ['HTMLAnchorElement', 'HTMLAreaElement', 'HTMLLinkElement', 'HTMLFormElement']) tokens(proto(n), 'relList', 'rel');
+    for (const k of ['entries', 'keys', 'values']) value(DOMTokenList.prototype, k, function () { return this._get()[k](); });
+    value(DOMTokenList.prototype, 'supports', function (t) {
+      if (this._attr !== 'rel') throw new TypeError("Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.");
+      return this._el.localName === 'link' ? /^(stylesheet|preload|modulepreload|icon)$/i.test(t) : /^(noopener|noreferrer|opener)$/i.test(t);
+    });
+    value(E, 'checkVisibility', function (o = {}) {
+      if (!this.isConnected) return false;
+      for (let e = this; e; e = e.parentElement) {
+        const c = G.getComputedStyle(e);
+        if (c.display === 'none' || ((o.opacityProperty || o.checkOpacity) && c.opacity === '0')) return false;
+        if (e === this && (o.visibilityProperty || o.checkVisibilityCSS) && c.visibility !== 'visible') return false;
+      }
+      return true;
+    });
+    value(E, 'getHTML', function (o = {}) {
+      const roots = (el) => o.serializableShadowRoots || (o.shadowRoots || []).includes(el.shadowRoot);
+      return this.shadowRoot && roots(this) ? `<template shadowrootmode="${this.shadowRoot.mode}">${this.shadowRoot.innerHTML}</template>${this.innerHTML}` : this.innerHTML;
+    });
+    value(E, 'setHTMLUnsafe', function (html) { this.innerHTML = toStr(html); });
+    value(E, 'scrollIntoViewIfNeeded', function (center = true) {
+      const r = this.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) this.scrollIntoView({ block: center ? 'center' : 'nearest', inline: center ? 'center' : 'nearest' });
+    });
+    if (!E.getAnimations) { value(E, 'getAnimations', () => []); value(D, 'getAnimations', () => []); }
+    if (D.caretRangeFromPoint) {
+      class CaretPosition { constructor() { illegal(); } getClientRect() { const r = document.createRange(); r.setStart(this.offsetNode, this.offset); return r.getBoundingClientRect(); } }
+      W('CaretPosition', CaretPosition);
+      value(D, 'caretPositionFromPoint', function (x, y) {
+        const r = this.caretRangeFromPoint(x, y);
+        return r ? Object.assign(Object.create(CaretPosition.prototype), { offsetNode: r.startContainer, offset: r.startOffset }) : null;
+      });
+    }
+    // Called once per picture that is new since the last call, as far as the element's time tells.
+    const video = proto('HTMLVideoElement');
+    if (video) {
+      const waiting = new Map();
+      let id = 0;
+      value(video, 'requestVideoFrameCallback', function requestVideoFrameCallback(fn) {
+        const me = ++id, el = this, since = el.currentTime;
+        const look = () => {
+          if (!waiting.has(me)) return;
+          if (el.currentTime === since || el.readyState < 2) { waiting.set(me, G.requestAnimationFrame(look)); return; }
+          waiting.delete(me);
+          const now = native.now(), q = el.getVideoPlaybackQuality ? el.getVideoPlaybackQuality().totalVideoFrames : 0;
+          fn(now, { presentationTime: now, expectedDisplayTime: now, width: el.videoWidth, height: el.videoHeight, mediaTime: el.currentTime, presentedFrames: q });
+        };
+        waiting.set(me, G.requestAnimationFrame(look));
+        return me;
+      });
+      value(video, 'cancelVideoFrameCallback', function cancelVideoFrameCallback(me) { if (waiting.has(me)) { G.cancelAnimationFrame(waiting.get(me)); waiting.delete(me); } });
+    }
+
+    // scheduler: tasks by priority, one per turn of the event loop
+    const queues = { 'user-blocking': [], 'user-visible': [], background: [] };
+    const next = () => { for (const k in queues) if (queues[k].length) return queues[k].shift(); return null; };
+    class Scheduler {
+      constructor() { illegal(); }
+      postTask(fn, o = {}) {
+        return new Promise((done, failed) => {
+          const signal = o.signal, abort = () => failed(signal.reason);
+          if (signal && signal.aborted) { abort(); return; }
+          const task = () => { if (signal && signal.aborted) return; try { done(fn()); } catch (e) { failed(e); } };
+          if (signal) signal.addEventListener('abort', abort);
+          G.setTimeout(() => { (queues[o.priority] || queues['user-visible']).push(task); G.setTimeout(() => { const t = next(); if (t) t(); }, 0); }, +o.delay || 0);
+        });
+      }
+      yield() { return this.postTask(() => {}, { priority: 'user-blocking' }); }
+    }
+    W('Scheduler', Scheduler); W('scheduler', Object.create(Scheduler.prototype));
+
+    // navigator.locks among this page's own scripts
+    const held = new Map(), queued = [];
+    class LockManager {
+      constructor() { illegal(); }
+      request(name, o, fn) {
+        if (typeof o === 'function') { fn = o; o = {}; }
+        name = String(name);
+        const mode = o.mode || 'exclusive', free = () => { const h = held.get(name); return !h || !h.length || (mode === 'shared' && h.every((l) => l.mode === 'shared')); };
+        return new Promise((done, failed) => {
+          const want = { name, mode, free, start: async () => {
+            const lock = { name, mode };
+            held.set(name, (held.get(name) || []).concat(lock));
+            try { done(await fn(lock)); } catch (e) { failed(e); }
+            held.set(name, held.get(name).filter((l) => l !== lock));
+            for (let i = 0; i < queued.length;) {
+              if (queued[i].free() && !queued.slice(0, i).some((q) => q.name === queued[i].name)) queued.splice(i, 1)[0].start(); else ++i;
+            }
+          } };
+          if (o.signal) {
+            if (o.signal.aborted) { failed(o.signal.reason); return; }
+            o.signal.addEventListener('abort', () => { const i = queued.indexOf(want); if (i >= 0) { queued.splice(i, 1); failed(o.signal.reason); } });
+          }
+          if (free() && !queued.some((q) => q.name === name)) want.start();
+          else if (o.ifAvailable) Promise.resolve().then(() => fn(null)).then(done, failed);
+          else queued.push(want);
+        });
+      }
+      query() { return Promise.resolve({ held: [...held.values()].flat().map((l) => ({ ...l })), pending: queued.map((q) => ({ name: q.name, mode: q.mode })) }); }
+    }
+    W('LockManager', LockManager);
+    if (!navigator.locks) navigator.locks = Object.create(LockManager.prototype);
+    if (G.crossOriginIsolated === undefined) W('crossOriginIsolated', false);
+
+    define(E, 'namespaceURI', function () {
+      return this instanceof G.SVGElement ? 'http://www.w3.org/2000/svg' : this.localName === 'math' || (this.closest && this.closest('math')) ? 'http://www.w3.org/1998/Math/MathML' : 'http://www.w3.org/1999/xhtml';
+    });
+
+    // XPath 1.0
+    class XPathResult {
+      constructor() { illegal(); }
+      get snapshotLength() { return this._nodes(6, 7).length; }
+      snapshotItem(i) { return this._nodes(6, 7)[i] || null; }
+      iterateNext() { const l = this._nodes(4, 5); return l[this._at++] || null; }
+      get singleNodeValue() { return this._nodes(8, 9)[0] || null; }
+      get numberValue() { return this._value(1); }
+      get stringValue() { return this._value(2); }
+      get booleanValue() { return this._value(3); }
+      get invalidIteratorState() { return false; }
+      _nodes(a, b) { if (this.resultType !== a && this.resultType !== b) throw new TypeError('The result type is not a node set of that kind.'); return this._v; }
+      _value(t) { if (this.resultType !== t) throw new TypeError('The result type is another.'); return this._v; }
+    }
+    ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE', 'UNORDERED_NODE_SNAPSHOT_TYPE', 'ORDERED_NODE_SNAPSHOT_TYPE', 'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE']
+      .forEach((k, i) => { for (const o of [XPathResult, XPathResult.prototype]) Object.defineProperty(o, k, { value: i, enumerable: true }); });
+    const bad = (s) => new DOMException(`Failed to execute 'evaluate' on 'Document': The string '${s}' is not a valid XPath expression.`, 'SyntaxError');
+    const text = (n) => (n.nodeType === 2 ? n.value : n.nodeType === 9 ? n.documentElement.textContent : toStr(n.textContent));
+    const str = (v) => (Array.isArray(v) ? (v.length ? text(v[0]) : '') : typeof v === 'number' && Object.is(v, -0) ? '0' : String(v));
+    const num = (v) => { if (typeof v === 'number') return v; if (typeof v === 'boolean') return +v; const s = str(v).trim(); return /^-?(\d+(\.\d*)?|\.\d+)$/.test(s) ? Number(s) : NaN; };
+    const bool = (v) => (Array.isArray(v) ? v.length > 0 : !!v);
+    const inOrder = (l) => { const u = [...new Set(l)]; return u.length < 2 ? u : u.sort((a, b) => { const x = a._el || a, y = b._el || b; if (x === y) return a === x ? -1 : b === y ? 1 : 0; return x.compareDocumentPosition(y) & 4 ? -1 : 1; }); };
+    const under = (n, out) => { for (let c = n.firstChild; c; c = c.nextSibling) { out.push(c); under(c, out); } return out; };
+    const up = (n) => n._el || n.parentNode;
+    const following = (n) => { const out = []; for (let p = n._el || n; p; p = p.parentNode) for (let s = p.nextSibling; s; s = s.nextSibling) { out.push(s); under(s, out); } return out; };
+    const preceding = (n) => { const out = []; for (let p = n._el || n; p; p = p.parentNode) for (let s = p.previousSibling; s; s = s.previousSibling) out.push(...under(s, [s]).reverse()); return out; };
+    const axes = {
+      child: (n) => Array.from(n.childNodes || []), descendant: (n) => under(n, []), 'descendant-or-self': (n) => under(n, [n]), self: (n) => [n], parent: (n) => (up(n) ? [up(n)] : []),
+      ancestor: (n) => { const out = []; for (let p = up(n); p; p = p.parentNode) out.push(p); return out; }, 'ancestor-or-self': (n) => [n].concat(axes.ancestor(n)),
+      'following-sibling': (n) => { const out = []; for (let s = n._el ? null : n.nextSibling; s; s = s.nextSibling) out.push(s); return out; },
+      'preceding-sibling': (n) => { const out = []; for (let s = n._el ? null : n.previousSibling; s; s = s.previousSibling) out.push(s); return out; },
+      following, preceding, attribute: (n) => (n.nodeType === 1 ? Array.from(n.attributes) : []), namespace: () => [],
+    };
+    const calls = {
+      last: (c) => c.size, position: (c) => c.pos, count: (c, l) => l.length, id: (c, v) => (Array.isArray(v) ? v.map(text) : [str(v)]).join(' ').split(/\s+/).map((i) => i && c.doc.getElementById(i)).filter(Boolean),
+      'local-name': (c, l = [c.node]) => (l[0] ? l[0].localName || '' : ''), name: (c, l = [c.node]) => (l[0] && l[0].nodeType < 3 ? l[0].localName || l[0].name : ''), 'namespace-uri': (c, l = [c.node]) => (l[0] && l[0].namespaceURI) || '',
+      string: (c, v = [c.node]) => str(v), concat: (c, ...a) => a.map(str).join(''), 'starts-with': (c, a, b) => str(a).startsWith(str(b)), contains: (c, a, b) => str(a).includes(str(b)),
+      'substring-before': (c, a, b) => { const i = str(a).indexOf(str(b)); return i < 0 ? '' : str(a).slice(0, i); }, 'substring-after': (c, a, b) => { const i = str(a).indexOf(str(b)); return i < 0 ? '' : str(a).slice(i + str(b).length); },
+      substring: (c, s, from, n) => { const a = Math.round(num(from)), z = n === undefined ? Infinity : a + Math.round(num(n)); return [...str(s)].filter((x, i) => i + 1 >= a && i + 1 < z).join(''); },
+      'string-length': (c, v = [c.node]) => [...str(v)].length, 'normalize-space': (c, v = [c.node]) => str(v).replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, ''),
+      translate: (c, s, a, b) => { const x = [...str(a)], y = [...str(b)]; return [...str(s)].map((k) => { const i = x.indexOf(k); return i < 0 ? k : y[i] || ''; }).join(''); },
+      boolean: (c, v) => bool(v), not: (c, v) => !bool(v), true: () => true, false: () => false, lang: () => false, number: (c, v = [c.node]) => num(v), sum: (c, l) => l.reduce((a, n) => a + num([n]), 0),
+      floor: (c, v) => Math.floor(num(v)), ceiling: (c, v) => Math.ceil(num(v)), round: (c, v) => Math.round(num(v)),
+    };
+    const compare = (op, a, b) => {
+      const one = (x, y) => { switch (op) { case '=': return x === y; case '!=': return x !== y; case '<': return num(x) < num(y); case '<=': return num(x) <= num(y); case '>': return num(x) > num(y); default: return num(x) >= num(y); } };
+      const A = Array.isArray(a), B = Array.isArray(b);
+      if (typeof a === 'boolean' || typeof b === 'boolean') return one(bool(a), bool(b));
+      if (A && B) { const all = b.map(text); return a.some((x) => all.some((y) => one(text(x), y))); }
+      if (A) return a.some((x) => one(typeof b === 'number' ? num([x]) : text(x), b));
+      if (B) return b.some((y) => one(a, typeof a === 'number' ? num([y]) : text(y)));
+      return typeof a === 'number' || typeof b === 'number' ? one(num(a), num(b)) : one(a, b);
+    };
+    // An expression as a function of its context: { node, pos, size, doc }.
+    const compile = (src, resolver) => {
+      const toks = [], re = /\s*(?:(\/\/|::|\.\.|!=|<=|>=|[/()[\]@,|+=<>*$-]|\.(?!\d))|(\d+(?:\.\d*)?|\.\d+)|"([^"]*)"|'([^']*)'|([\p{L}_][\p{L}\p{N}_.-]*(?::(?!:)(?:\*|[\p{L}_][\p{L}\p{N}_.-]*))?))\s*/uy;
+      for (re.lastIndex = 0; re.lastIndex < src.length;) {
+        const m = re.exec(src);
+        if (!m) throw bad(src);
+        toks.push(m[1] ? { t: m[1] } : m[2] ? { n: Number(m[2]) } : m[5] ? { w: m[5] } : { s: m[3] ?? m[4] });
+      }
+      let i = 0;
+      const is = (t) => toks[i] && toks[i].t === t, take = (t) => (is(t) ? (++i, true) : false), need = (t) => { if (!take(t)) throw bad(src); };
+      const word = (...w) => toks[i] && w.includes(toks[i].w) && toks[i++].w;
+      const left = (sub, ops) => () => { let a = sub(); for (let op; (op = ops()) !== undefined;) { const l = a, r = sub(), f = op; a = (c) => f(l, r, c); } return a; };
+      const sign = (map) => () => { const k = toks[i] && toks[i].t; if (k && map[k]) { ++i; return map[k]; } return undefined; };
+      const named = (map) => () => { const k = toks[i] && toks[i].w; if (k && map[k]) { ++i; return map[k]; } return toks[i] && toks[i].t === '*' && map['*'] ? (++i, map['*']) : undefined; };
+      const cmp = (op) => (l, r, c) => compare(op, l(c), r(c));
+      const test = () => {
+        if (take('*')) return (n, axis) => (axis === 'attribute' ? n.nodeType === 2 : n.nodeType === 1);
+        const w = toks[i] && toks[i].w;
+        if (!w) throw bad(src);
+        ++i;
+        if (is('(') && /^(node|text|comment|processing-instruction)$/.test(w)) {
+          ++i;
+          if (toks[i] && toks[i].s !== undefined) ++i;
+          need(')');
+          const type = { text: 3, comment: 8, 'processing-instruction': 7 }[w];
+          return (n) => !type || n.nodeType === type || (type === 3 && n.nodeType === 4);
+        }
+        const colon = w.indexOf(':'), prefix = colon < 0 ? null : w.slice(0, colon), local = w.slice(colon + 1);
+        const ns = prefix === null ? null : resolver ? (typeof resolver === 'function' ? resolver(prefix) : resolver.lookupNamespaceURI(prefix)) : null;
+        if (prefix !== null && !ns) throw new DOMException(`The prefix '${prefix}' is not known.`, 'NamespaceError');
+        return (n, axis) => {
+          if (n.nodeType !== (axis === 'attribute' ? 2 : 1)) return false;
+          const html = !(n instanceof XmlNode) && prefix === null;
+          return (local === '*' || (html ? n.localName.toLowerCase() === local.toLowerCase() : n.localName === local)) && (prefix === null || n.namespaceURI === ns);
+        };
+      };
+      const predicates = () => { const out = []; while (take('[')) { out.push(expr()); need(']'); } return out; };
+      const filter = (list, preds, c) => preds.reduce((l, p) => l.filter((node, k) => { const v = p({ node, pos: k + 1, size: l.length, doc: c.doc }); return typeof v === 'number' ? v === k + 1 : bool(v); }), list);
+      const step = () => {
+        if (take('..')) return { axis: 'parent', test: () => true, preds: [] };
+        if (take('.')) return { axis: 'self', test: () => true, preds: [] };
+        let axis = 'child';
+        if (take('@')) axis = 'attribute';
+        else if (toks[i + 1] && toks[i + 1].t === '::') { axis = toks[i].w; i += 2; if (!axes[axis]) throw bad(src); }
+        return { axis, test: test(), preds: predicates() };
+      };
+      const any = { axis: 'descendant-or-self', test: () => true, preds: [] };
+      const steps = (list) => { list.push(step()); while (is('/') || is('//')) { if (toks[i++].t === '//') list.push(any); list.push(step()); } return list; };
+      const walk = (from, list, c) => list.reduce((nodes, s) => {
+        const out = nodes.flatMap((n) => filter(axes[s.axis](n).filter((x) => s.test(x, s.axis)), s.preds, c));
+        return nodes.length > 1 || /^(anc|pre)/.test(s.axis) ? inOrder(out) : out;
+      }, from);
+      const starts = () => toks[i] && (toks[i].w !== undefined || ['.', '..', '@', '*'].includes(toks[i].t));
+      const path = () => {
+        const t = toks[i];
+        if (!t) throw bad(src);
+        if (is('/') || is('//')) {
+          const deep = toks[i++].t === '//', list = deep ? steps([any]) : starts() ? steps([]) : [];
+          return (c) => walk([c.node.nodeType === 9 ? c.node : (c.node._el || c.node).getRootNode()], list, c);
+        }
+        let first = null;
+        if (take('(')) { first = expr(); need(')'); }
+        else if (t.s !== undefined) { ++i; first = () => t.s; }
+        else if (t.n !== undefined) { ++i; first = () => t.n; }
+        else if (t.w && toks[i + 1] && toks[i + 1].t === '(' && !/^(node|text|comment|processing-instruction)$/.test(t.w)) {
+          const f = calls[t.w], args = [];
+          if (!f) throw bad(src);
+          i += 2;
+          if (!is(')')) do args.push(expr()); while (take(','));
+          need(')');
+          first = (c) => f(c, ...args.map((a) => a(c)));
+        }
+        if (!first) { const list = steps([]); return (c) => walk([c.node], list, c); }
+        const preds = predicates(), rest = is('/') || is('//') ? (toks[i++].t === '//' ? steps([any]) : steps([])) : [];
+        if (!preds.length && !rest.length) return first;
+        return (c) => walk(filter(first(c), preds, c), rest, c);
+      };
+      const union = left(path, sign({ '|': (l, r, c) => inOrder(l(c).concat(r(c))) }));
+      const unary = () => { let neg = false, some = false; while (take('-')) { neg = !neg; some = true; } const e = union(); return some ? (c) => (neg ? -num(e(c)) : num(e(c))) : e; };
+      const times = left(unary, named({ '*': (l, r, c) => num(l(c)) * num(r(c)), div: (l, r, c) => num(l(c)) / num(r(c)), mod: (l, r, c) => num(l(c)) % num(r(c)) }));
+      const plus = left(times, sign({ '+': (l, r, c) => num(l(c)) + num(r(c)), '-': (l, r, c) => num(l(c)) - num(r(c)) }));
+      const order = left(plus, sign({ '<': cmp('<'), '<=': cmp('<='), '>': cmp('>'), '>=': cmp('>=') }));
+      const equal = left(order, sign({ '=': cmp('='), '!=': cmp('!=') }));
+      const and = left(equal, () => (word('and') ? (l, r, c) => bool(l(c)) && bool(r(c)) : undefined));
+      const or = left(and, () => (word('or') ? (l, r, c) => bool(l(c)) || bool(r(c)) : undefined));
+      const expr = () => or();
+      const e = expr();
+      if (i < toks.length) throw bad(src);
+      return e;
+    };
+    const evaluate = (e, node, type) => {
+      const v = e({ node, pos: 1, size: 1, doc: node.nodeType === 9 ? node : node.ownerDocument || document }), r = Object.create(XPathResult.prototype);
+      type = type || (Array.isArray(v) ? 4 : typeof v === 'number' ? 1 : typeof v === 'string' ? 2 : 3);
+      if (type > 3 && !Array.isArray(v)) throw new TypeError("Failed to execute 'evaluate' on 'Document': The result is not a node set, and therefore cannot be converted to the desired type.");
+      value(r, '_v', type === 1 ? num(v) : type === 2 ? str(v) : type === 3 ? bool(v) : v);
+      value(r, '_at', 0);
+      Object.defineProperty(r, 'resultType', { value: type, enumerable: true });
+      return r;
+    };
+    class XPathExpression { constructor() { illegal(); } evaluate(node, type = 0) { return evaluate(this._e, node, type); } }
+    const evaluator = {
+      createExpression(src, resolver = null) { const x = Object.create(XPathExpression.prototype); value(x, '_e', compile(String(src), resolver)); return x; },
+      createNSResolver: (node) => node,
+      evaluate: (src, node, resolver = null, type = 0) => evaluate(compile(String(src), resolver), node, type),
+    };
+    class XPathEvaluator {}
+    for (const k in evaluator) for (const o of [D, XPathEvaluator.prototype, XmlDocument.prototype]) value(o, k, evaluator[k]);
+    W('XPathResult', XPathResult); W('XPathExpression', XPathExpression); W('XPathEvaluator', XPathEvaluator);
+  }
+
   arity('EventTarget', EventTarget.prototype, 'addEventListener:2 removeEventListener:2 dispatchEvent:1');
   arity('Window', G, 'postMessage:1 setTimeout:1 setInterval:1 requestAnimationFrame:1 cancelAnimationFrame:1 requestIdleCallback:1 cancelIdleCallback:1 atob:1 btoa:1 queueMicrotask:1 structuredClone:1 getComputedStyle:1 matchMedia:1 clearTimeout:0 clearInterval:0 getSelection:0 scrollTo:0 scroll:0 scrollBy:0');
   arity('Element', E, 'getAttribute:1 setAttribute:2 removeAttribute:1 hasAttribute:1 getAttributeNS:2 setAttributeNS:3 removeAttributeNS:2 hasAttributeNS:2 toggleAttribute:1 querySelector:1 querySelectorAll:1 matches:1 closest:1 insertAdjacentHTML:2 insertAdjacentElement:2 insertAdjacentText:2 getElementsByTagName:1 getElementsByTagNameNS:2 getElementsByClassName:1 animate:1 attachShadow:1 setPointerCapture:1 releasePointerCapture:1 hasPointerCapture:1 getBoundingClientRect:0 getClientRects:0 hasAttributes:0 getAttributeNames:0');
@@ -6557,6 +7125,8 @@
     },
     ready(state) {
       readyState = state;
+      const now = native.now(), names = state === 'interactive' ? ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd'] : state === 'complete' ? ['domComplete', 'loadEventStart', 'loadEventEnd'] : [];
+      for (const k of names) { timeline[k] = now; performance.timing[k] = Math.round(performance.timeOrigin + now); }
       dispatch(document, new Event('readystatechange'));
       if (state === 'interactive') {
         dispatch(document, new Event('DOMContentLoaded', { bubbles: true }));

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<title>more of the DOM</title>
+<!-- Every line as Chrome writes it (run_viewer.py has them) -->
+<table id="t"><caption>c</caption><tfoot><tr><td>f</tfoot><thead><tr><th>h</thead><tr><td>1<td colspan=2>2<tr><td>3</table>
+<table id="u"></table><label id="l" for="i">x</label><label id="l2"><b>y</b><select id="s"></select></label><input id="i" type="date" value="2024-02-03">
+<p id="p" class="a b" data-n="7">one <b>two</b> three<!--c--></p><ul id="ul"><li>1<li class="on">2<li>3</ul><a id="a" rel="noopener x" href="/">a</a>
+<svg id="g"><path/></svg>
+<script>
+const q = (s) => document.getElementById(s), say = (name, f) => { let r; try { r = f(); } catch (e) { r = e.name; } console.log(name + ': ' + (Array.isArray(r) ? r.join() : r)); };
+const txt = (l) => Array.from(l, (x) => x.textContent.trim());
+say('table', () => { const t = q('t'); return [txt(t.rows), t.tBodies.length, t.tHead.rows[0].rowIndex, t.rows[2].sectionRowIndex, t.rows[1].cells[1].colSpan, t.rows[1].cells[1].cellIndex, t.caption.textContent]; });
+say('made', () => { const u = q('u'); u.insertRow().insertCell().textContent = 'x'; u.insertRow(0).insertCell(-1).textContent = 'y'; u.createTHead().insertRow(); u.createCaption(); u.createTFoot(); return u.innerHTML; });
+say('gone', () => { const u = q('u'); u.deleteRow(-1); u.deleteTHead(); u.deleteCaption(); u.deleteTFoot(); u.rows[0].deleteCell(0); return u.innerHTML; });
+say('range', () => q('u').insertRow(9));
+say('label', () => [q('l').control === q('i'), q('l2').control === q('s'), q('i').valueAsDate.getTime()]);
+say('attributes', () => { const a = q('p').attributes, n = a.getNamedItem('class'); q('p').className = 'z'; return [a.length, a[0].name, a['data-n'].value, n.value, n.ownerElement.id, n instanceof Attr, n.nodeType, a instanceof NamedNodeMap, n === q('p').getAttributeNode('CLASS')]; });
+say('attribute moved', () => { const n = document.createAttribute('Title'); n.value = 'hey'; q('p').setAttributeNode(n); n.value = 'ho'; const s = q('p').title, r = q('p').removeAttributeNode(n); return [s, r === n, n.value, n.ownerElement, q('p').hasAttribute('title')]; });
+say('attribute of another', () => q('a').setAttributeNode(q('p').getAttributeNode('id')));
+const xp = (e, n = document) => { const r = document.evaluate(e, n, null, 0, null); if (r.resultType < 4) return r[['', 'numberValue', 'stringValue', 'booleanValue'][r.resultType]]; const out = []; for (let x; (x = r.iterateNext());) out.push(x.nodeType === 2 ? '@' + x.name : x.nodeType === 3 ? JSON.stringify(x.data) : x.localName || x.nodeName); return out.join(' '); };
+for (const e of ['//table[@id="t"]/tbody/tr[2]/td', 'count(//li)', '//li[last()]/preceding-sibling::*[1]/@class', "//p[contains(., 'two')]/b", '//p/text()', "string(//li[@class='on'])", '//li[position() > 1 and not(@class)]', "normalize-space('  a  b ')", '//b/ancestor::*[last() - 1]', '//p/@*', '(//b | //caption)[1]', "id('p')/b", '3 + 4 * 2 - -1', '10 div 4 mod 2', "translate('bar', 'abc', 'AB')", "substring('12345', 2, 3)", '//ul/li[2]/following-sibling::li = 3', '//*[name() = "ul"]', '/html/body/table[1]/thead//th', "concat('a', 1 = 1, 2.50)", '//comment()', './/td[. > 1]', "string-length('abc')"])
+  say(e, () => xp(e));
+say('snapshot', () => { const r = document.evaluate('//li', q('ul'), null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); return [r.snapshotLength, r.snapshotItem(2).textContent.trim()]; });
+say('relative', () => xp('li[2]', q('ul')));
+say('not XPath', () => xp('//['));
+say('iterator', () => { const it = document.createNodeIterator(q('p'), NodeFilter.SHOW_ELEMENT), out = []; for (let n; (n = it.nextNode());) out.push(n.localName); return [out, it.previousNode().localName]; });
+say('marks', () => { const a = performance.mark('a', { startTime: 5, detail: 1 }); performance.mark('b', { startTime: 9 }); const m = performance.measure('m', 'a', 'b'); const n = performance.getEntriesByName('a').length; performance.clearMarks('a'); return [a.startTime, a.detail, m.duration, n, performance.getEntriesByType('mark').length, performance.getEntriesByType('navigation').length, performance.measure('w', { start: 2, duration: 3 }).startTime]; });
+say('no such mark', () => performance.measure('x', 'nope'));
+say('matrix', () => [new DOMMatrix('translate(3px, 4px) scale(2)').toString(), new DOMMatrix('rotate(90deg)').b, new DOMMatrix('matrix(1, 2, 3, 4, 5, 6)').inverse().e]);
+say('not a matrix', () => new DOMMatrix('translate(3em)'));
+say('xml', () => { const d = document.implementation.createDocument('urn:x', 'r', null); d.documentElement.appendChild(d.createElementNS('urn:x', 'c')).setAttribute('k', '<'); return new XMLSerializer().serializeToString(d.documentElement.firstChild).includes('k="&lt;"'); });
+say('namespaces', () => [q('g').namespaceURI, q('g').firstChild.namespaceURI, q('p').namespaceURI, document.getElementsByTagNameNS('http://www.w3.org/2000/svg', '*').length, new XMLSerializer().serializeToString(q('l'))]);
+say('rules', () => {
+  const y = document.head.appendChild(document.createElement('style')); y.textContent = '#a { color: rgb(1, 2, 3); background: url("a;b") !important } @media screen { #a { margin-left: 4px } }';
+  const [r, m] = y.sheet.cssRules; const was = [r.style.color, r.style.getPropertyPriority('background'), r instanceof CSSStyleRule, m instanceof CSSMediaRule, m.type === CSSRule.MEDIA_RULE, m.cssRules[0].style.marginLeft];
+  r.style.color = 'rgb(9, 8, 7)'; return [...was, getComputedStyle(q('a')).color, r.style.color];
+});
+say('tokens', () => [q('a').relList.contains('noopener'), [...q('a').relList.values()], q('p').part.length]);
+say('aria', () => { q('p').ariaLabel = 'n'; const s = q('p').getAttribute('aria-label'); q('p').ariaLabel = null; return [s, q('p').hasAttribute('aria-label'), q('p').role]; });
+say('visible', () => { q('ul').style.display = 'none'; return [q('p').checkVisibility(), q('ul').firstElementChild.checkVisibility()]; });
+(async () => {
+  const out = [], put = (x) => () => out.push(x);
+  await Promise.all([scheduler.postTask(put('low'), { priority: 'background' }), scheduler.postTask(put('mid')), scheduler.postTask(put('high'), { priority: 'user-blocking' })]);
+  const stop = new AbortController(); setTimeout(() => stop.abort(), 5);
+  console.log('tasks: ' + out + ' ' + await scheduler.postTask(put('never'), { delay: 60, signal: stop.signal }).catch((e) => e.name));
+  const seen = [], hold = (n, o = {}) => navigator.locks.request('k', o, async (l) => { seen.push(n + (l ? '+' : '-')); if (!l) return; await new Promise((r) => setTimeout(r, 20)); seen.push(n); });
+  await Promise.all([hold(1), hold(2), hold(3, { ifAvailable: true }), hold(4, { mode: 'shared' }), hold(5, { mode: 'shared' })]);
+  console.log('locks: ' + seen);
+  console.log('all said');
+})();
+</script>

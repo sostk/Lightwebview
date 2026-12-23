@@ -91,6 +91,58 @@ def lines_of(name, word="typing: "):
         return [re.escape(word + l) + r"\n" for l in f.read().splitlines()]
 
 
+# What dom-more.html logs in Chrome.
+DOM_MORE = [
+    'table: h,12,3,f,1,0,1,2,1,c',
+    'made: <caption></caption><thead><tr></tr></thead><tbody><tr><td>y</td></tr><tr><td>x</td></tr></tbody><tfoot></tfoot>',
+    'gone: <tbody><tr></tr></tbody>',
+    'range: IndexSizeError',
+    'label: true,true,1706918400000',
+    'attributes: 3,id,7,z,p,true,2,true,true',
+    'attribute moved: ho,true,ho,,false',
+    'attribute of another: InUseAttributeError',
+    '//table[@id="t"]/tbody/tr[2]/td: td',
+    'count(//li): 3',
+    '//li[last()]/preceding-sibling::*[1]/@class: @class',
+    "//p[contains(., 'two')]/b: b",
+    '//p/text(): "one " " three"',
+    "string(//li[@class='on']): 2",
+    '//li[position() > 1 and not(@class)]: li',
+    "normalize-space('  a  b '): a b",
+    '//b/ancestor::*[last() - 1]: body',
+    '//p/@*: @id @class @data-n',
+    '(//b | //caption)[1]: caption',
+    "id('p')/b: b",
+    '3 + 4 * 2 - -1: 12',
+    '10 div 4 mod 2: 0.5',
+    "translate('bar', 'abc', 'AB'): BAr",
+    "substring('12345', 2, 3): 234",
+    '//ul/li[2]/following-sibling::li = 3: true',
+    '//*[name() = "ul"]: ul',
+    '/html/body/table[1]/thead//th: th',
+    "concat('a', 1 = 1, 2.50): atrue2.5",
+    '//comment(): #comment #comment',
+    './/td[. > 1]: td td',
+    "string-length('abc'): 3",
+    'snapshot: 3,3',
+    'relative: li',
+    'not XPath: SyntaxError',
+    'iterator: p,b,b',
+    'marks: 5,1,4,1,1,1,2',
+    'no such mark: SyntaxError',
+    'matrix: matrix(2, 0, 0, 2, 3, 4),1,1',
+    'not a matrix: SyntaxError',
+    'xml: true',
+    'namespaces: http://www.w3.org/2000/svg,http://www.w3.org/2000/svg,http://www.w3.org/1999/xhtml,2,<label xmlns="http://www.w3.org/1999/xhtml" id="l" for="i">x</label>',
+    'rules: rgb(1, 2, 3),important,true,true,true,4px,rgb(9, 8, 7),rgb(9, 8, 7)',
+    'tokens: true,noopener,x,0',
+    'aria: n,false,',
+    'visible: true,false',
+    'tasks: high,mid,low AbortError',
+    'locks: 1+,3-,1,2+,2,4+,5+,4,5',
+    'all said',
+]
+
 CASES = [
     # Typing: keys, the caret, values, what forms check and send, a page that tracks values as React does, a list of
     # suggestions; then the same list by the remote alone, and what is said beside a field left empty.
@@ -275,6 +327,7 @@ CASES = [
     ("svg-alpha.html", "wait@800,F13", []),
     ("class-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wide 60 60px done\n"]),
     ("sibling-change.html", "wait@1000,wait@1000,F13", [r"changed\n"]),
+    ("dom-more.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in DOM_MORE]),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),
