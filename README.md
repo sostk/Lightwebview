@@ -32,7 +32,7 @@ to find the stream URL a player page builds.
   - **Remote control:** the arrows move a focus ring between links, buttons and fields (in iframes too, such as an embedded player's play button), and scroll
     when there is nothing to move to. OK clicks the focused element; a `<select>` opens its list, a text field LG's
     on-screen keyboard. Back goes back.
-  - **Pointer:** clicks, `wheel` events; elements with `overflow` scroll under the wheel and
+  - **Pointer:** clicks, `:hover` and `:active` styles, `wheel` events; elements with `overflow` scroll under the wheel and
     the remote.
   - **Page events:** load started and finished, URL changed, title changed, and a hook to cancel
     navigations the page asks for.

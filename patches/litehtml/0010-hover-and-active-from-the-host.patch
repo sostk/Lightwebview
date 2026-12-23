@@ -1,0 +1,62 @@
+A host that does its own hit testing says what the pointer is over and what it holds down: :hover and :active on those and what they are in.
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -103,6 +103,7 @@
+         std::shared_ptr<element>      m_over_element;
+         std::shared_ptr<element>      m_active_element;
+         std::weak_ptr<element>        m_focused_element;
++        std::vector<std::weak_ptr<element>> m_hovered, m_pressed; // set_pointer()'s, with what they are in
+         media_query_list_list::vector m_media_lists;
+         media_features                m_media;
+         std::string                   m_lang;
+@@ -207,6 +208,11 @@
+         // redraw_box is called for the areas that need to be repainted.
+         bool set_focus(const std::shared_ptr<element>& el, bool focus_visible,
+                        const std::function<void(const position&)>& redraw_box);
++        // The pointer is over `over` (nullptr: nowhere) and holds `pressed` down (nullptr: none): :hover and
++        // :active hold on them and what they are in. Like on_mouse_over() and on_lbutton_down(), for a host that
++        // does its own hit testing. Returns true when styles changed; redraw_box as for set_focus.
++        bool set_pointer(const std::shared_ptr<element>& over, const std::shared_ptr<element>& pressed,
++                         const std::function<void(const position&)>& redraw_box);
+         // Applies a control state change to the focused element and repaints its box. Returns true
+         // when there is a focused element that accepted the update.
+         bool update_focused(const control_data& data, const std::function<void(const position&)>& redraw_box);
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1484,6 +1484,35 @@
+         return true;
+     }
+ 
++    bool document::set_pointer(const element::ptr& over, const element::ptr& pressed,
++                               const std::function<void(const position&)>& redraw_box)
++    {
++        bool       changed = false;
++        const auto hold    = [&changed](std::vector<std::weak_ptr<element>>& held, element::ptr el, string_id cls) {
++            std::vector<element::ptr> now;
++            for(; el; el = el->parent())
++            {
++                now.push_back(el);
++            }
++            for(const auto& weak : held)
++            {
++                const auto was = weak.lock();
++                if(was && std::find(now.begin(), now.end(), was) == now.end())
++                {
++                    changed = was->set_pseudo_class(cls, false) || changed;
++                }
++            }
++            for(const auto& e : now)
++            {
++                changed = e->set_pseudo_class(cls, true) || changed;
++            }
++            held.assign(now.begin(), now.end());
++        };
++        hold(m_hovered, over, _hover_);
++        hold(m_pressed, pressed, _active_);
++        return changed && update_styles(redraw_box);
++    }
++
+     bool document::is_focusable(const element::ptr& el) const
+     {
+         if(!el->can_be_focused())

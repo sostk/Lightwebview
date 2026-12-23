@@ -1697,7 +1697,7 @@ void Browser::Impl::teardown(Frame *f) {
     }
     f->media_ids.clear();
     f->values.clear();
-    f->focused = nullptr;
+    f->focused = f->hovered = f->pressed = nullptr;
     ++dom_version;
     forget_shadow_roots(f);
     for (auto &[id, s] : f->sockets) {

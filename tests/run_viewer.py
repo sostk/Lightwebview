@@ -135,6 +135,10 @@ CASES = [
     ("focus-styles.html", "wait@2600,wait@10",
      [r"none: a 200x40 b 200x40 menu false", r": a: a 300x40 b 200x40 menu false", r": b: a 200x40 b 200x60 menu false",
       r": m: a 200x40 b 200x40 menu true", r": i: a 200x40 b 200x40 menu true", r"blur: a 200x40 b 200x40 menu false"]),
+    ("hover.html", "wait@1200,move@150:30,wait@300,click@150:30,wait@500,move@500:30,wait@300,move@500:150,wait@300,click@500:150,wait@300,move@950:30,wait@300,move@1500:900,wait@300,F13",
+     [r"a 200x50 menu 0x0 two rgba\(0, 0, 0, 0\) frame 200x100 in 200x50\n", r"in the event 220x50\n", r"hover: a 220x50 menu 0x0", r"pressed 220x60\n", r"click a\n",
+      r"hover: a 200x50 menu 150x80 two rgba\(0, 0, 0, 0\)", r"menu 150x80 two rgb\(255, 204, 0\)", r"click two\n", r"menu 0x0 two rgba\(0, 0, 0, 0\) frame 200x120 in 200x70\n",
+      r"a 200x50 menu 0x0 two rgba\(0, 0, 0, 0\) frame 200x100 in 200x50\n"]),
     # Elements that scroll: from scripts (the numbers are Chrome's), then the wheel and a click in one, then the remote.
     ("scroller.html", "wait@3000,move@375:300,wheel@-1,wait@400,click@375:300,wait@300,wheel@-9,wait@300,wheel@-1,wait@400,F13",
      [r"sizes 220 620 0 100 300 400\n", r"top 100: 100 15 310\n", r"end: 400 255\n", r"start: 0 115\n", r"row: 150 500\n", r"by script: 50\n",

@@ -292,6 +292,10 @@ struct Page::Impl {
     void choose_row(int row);
 };
 
+namespace {
+lxb_dom_node_t *flat_parent(lxb_dom_node_t *n);  // the parent in the tree the layout follows
+}
+
 class View : public litehtml::document_container {
  public:
     View(Page::Impl &page, Frame *frame) : page_(page), frame_(frame) {}
@@ -341,10 +345,22 @@ class View : public litehtml::document_container {
             redo = true;
         }
         sync_focus();
+        sync_pointer();
         if (redo) restore_scrolls();
         return redo;
     }
 
+    // :hover and :active follow the pointer; true when that changed how something looks (it is laid out again).
+    bool sync_pointer() {
+        if (!doc_ || (frame_->hovered == nullptr && frame_->pressed == nullptr && !pointer_in_)) return false;
+        auto el = [&](lxb_dom_node_t *n) {
+            for (; n != nullptr; n = flat_parent(n))
+                if (auto it = el_of_.find(n); it != el_of_.end()) return it->second;
+            return litehtml::element::ptr();
+        };
+        pointer_in_ = frame_->hovered != nullptr || frame_->pressed != nullptr;
+        return doc_->set_pointer(el(frame_->hovered), el(frame_->pressed), [](const litehtml::position &) {});
+    }
     void node_gone(lxb_dom_node_t *n) {
         scrolls_.erase(n);
         scrollers_.erase(n);
@@ -1328,6 +1344,7 @@ class View : public litehtml::document_container {
             if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
         return false;
     }
+    bool pointer_in_ = false;  // at the last sync_pointer()
     lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
     std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
@@ -3145,6 +3162,24 @@ void Page::Impl::pointer(const char *what, float x, float y) {
         for (JSValue v : args) JS_FreeValue(to->ctx, v);
         b.run_jobs();
     };
+    // :hover and :active, in this document and those it is in; before the scripts hear of it, as they may ask.
+    const bool down = !std::strcmp(what, "down"), up = !std::strcmp(what, "up");
+    std::vector<std::pair<Frame *, lxb_dom_node_t *>> over;
+    lxb_dom_node_t *n = node;
+    for (Frame *o = f; o != nullptr && n != nullptr && over.size() < 8; n = o->element, o = o->parent) over.emplace_back(o, n);
+    for (auto &fr : b.frames) {
+        lxb_dom_node_t *at = nullptr;
+        for (const auto &[o, on] : over)
+            if (o == fr.get()) at = on;
+        lxb_dom_node_t *held = down ? at : up ? nullptr : fr->pressed;
+        if (fr->hovered == at && fr->pressed == held) continue;
+        fr->hovered = at;
+        fr->pressed = held;
+        if (auto v = views.find(fr.get()); v != views.end() && v->second->sync_pointer()) {
+            v->second->restore_scrolls();
+            rerecord = true;
+        }
+    }
     if (was != nullptr && was != f) tell(was, "leave", nullptr);
     pointer_frame = f;
     if (f != nullptr) tell(f, what, node);
@@ -3263,6 +3298,7 @@ void Page::wheel(float x, float y, float dx, float dy) {
                 return !done;
             });
             if (done) {
+                p.pointer("move", x, y);  // something else is under it now
                 return;
             }
             if (f == p.b.main) break;
@@ -3271,6 +3307,7 @@ void Page::wheel(float x, float y, float dx, float dy) {
         }
     }
     scroll_by(dx, dy);
+    p.pointer("move", x, y);
 }
 
 void Page::pointer_move(float x, float y) {

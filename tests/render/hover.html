@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- :hover and :active under the pointer (run_viewer.py moves it): a box that changes, a menu that opens and whose
+     item is clicked, the same in a frame, and elements made anew under a pointer that stays. -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+#a { position: absolute; left: 0; top: 0; width: 200px; height: 50px; background: #ddd }
+#a:hover { width: 220px; background: #0a0 }
+#a:active { height: 60px }
+nav { position: absolute; left: 300px; top: 0 }
+nav > div { width: 150px; height: 50px; background: #ccf }
+nav ul { display: none; margin: 0; padding: 0; list-style: none; background: #eef }
+nav li { width: 150px; height: 40px }
+nav:hover ul { display: block }
+nav li:hover { background: #fc0 }
+#f { position: absolute; left: 600px; top: 0; border: 0; width: 200px; height: 100px }
+#f:hover { height: 120px }
+</style>
+<div id="a">a</div>
+<nav><div>menu</div><ul id="menu"><li id="one">one</li><li id="two">two</li></ul></nav>
+<iframe id="f" srcdoc="<style>body{margin:0}#in{height:50px;background:#ddd}#in:hover{height:70px}</style><div id=in>in</div>"></iframe>
+<script>
+const $ = (i) => document.getElementById(i);
+const box = (e) => { const r = e.getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); };
+const state = () => 'a ' + box($('a')) + ' menu ' + box($('menu')) + ' two ' + getComputedStyle($('two')).backgroundColor + ' frame ' + box($('f')) + ' in ' + box($('f').contentDocument.getElementById('in'));
+let last = '';
+setInterval(() => { const s = state(); if (s !== last) console.log('hover: ' + (last = s)); }, 40);
+document.addEventListener('click', (e) => console.log('hover: click ' + e.target.id));
+$('a').addEventListener('mouseenter', () => console.log('hover: in the event ' + box($('a'))));
+$('a').addEventListener('mousedown', () => console.log('hover: pressed ' + box($('a'))));
+$('a').addEventListener('click', () => setTimeout(() => { $('a').innerHTML = '<b>new</b>'; $('a').className = 'x'; }, 100));
+</script>

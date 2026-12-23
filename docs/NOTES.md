@@ -85,7 +85,7 @@ or stop the page when a URL it wants appears.
   keep; then the innermost element under the pointer that can still move) and with the remote (the
   arrows go through what is in one, scroll it to its end, then leave it; one with nothing to focus
   takes the focus itself). A position is kept through layouts and `display: none`; scrolling one only
-  records the drawing again.  Not yet: a
+  records the drawing again. `:hover` and `:active` follow the pointer, in frames too. Not yet: a
   document in a frame does not scroll, nor does a sticky box stick inside an element that scrolls;
   `scroll-behavior: smooth` jumps.
 * **lwv-view** (`viewer/`): one WebView filling the screen.

@@ -931,6 +931,8 @@ void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
     if (!frame->changes.empty()) frame->changes.erase(node);  // a removed node: its parent is listed
     if (!frame->values.empty()) frame->values.erase(node);
     if (frame->focused == node) frame->focused = nullptr;
+    if (frame->hovered == node) frame->hovered = nullptr;
+    if (frame->pressed == node) frame->pressed = nullptr;
     if (frame->browser->node_gone && node->type == LXB_DOM_NODE_TYPE_ELEMENT) frame->browser->node_gone(frame, node);
     if (!frame->children.empty()) frame->browser->unload(frame, node);
     if (auto s = frame->shadow_roots.find(node); s != frame->shadow_roots.end()) {

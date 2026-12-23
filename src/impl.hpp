@@ -152,6 +152,8 @@ struct Frame {
     // renderer draws it; the focused element (document.activeElement), if any.
     std::unordered_map<lxb_dom_node_t *, std::string> values;
     lxb_dom_node_t *focused = nullptr;
+    // What the pointer is over, and what it pressed and has not let go of (:hover, :active).
+    lxb_dom_node_t *hovered = nullptr, *pressed = nullptr;
 
     std::string resolve(const std::string &relative) const;  // against base_url; empty if invalid
 };
