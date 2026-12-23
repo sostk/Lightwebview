@@ -77,7 +77,18 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 # (page, kit input script, log lines that must appear in order). Script coordinates are the kit's
 # 1920x1080 logical space: CSS px x 1.5 at the default 1280 px viewport.
+# Every line a page logs (after "typing: "), in order, as Chrome logged it for the same keys.
+def lines_of(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as f:
+        return [re.escape("typing: " + l) + r"\n" for l in f.read().splitlines()]
+
+
 CASES = [
+    # Typing: keys, the caret, values, what forms check and send, a page that tracks values as React does, a list of
+    # suggestions; then the same list by the remote alone, and what is said beside a field left empty.
+    ("typing.html", "wait@900,click@450:60,wait@250,text@X,wait@60,Left,wait@60,Left,wait@60,Backspace,wait@60,Delete,wait@60,Home,wait@60,text@z,wait@60,Return,wait@60,click@450:240,wait@250,text@q,wait@60,text@@,wait@60,text@w,wait@60,text@.,wait@60,text@e,wait@60,click@450:60,wait@250,Return,wait@60,click@450:330,wait@250,text@a,wait@60,text@b,wait@60,text@c,wait@60,text@d,wait@60,text@e,wait@60,text@f,wait@60,click@450:150,wait@250,text@1,wait@60,text@a,wait@60,text@.,wait@60,text@5,wait@60,click@450:570,wait@250,text@-,wait@60,Return,wait@60,text@k,wait@60,click@52:667,wait@250,click@450:750,wait@250,click@450:840,wait@250,click@450:930,wait@250,text@h,wait@60,text@i,wait@60,click@450:1020,wait@250,text@a,wait@60,Down,wait@60,Down,wait@60,Return,wait@60,wait@400,F13", lines_of("typing.txt")),
+    ("typing.html", "wait@900,Up,wait@100,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@60,Down,wait@100,Return,wait@200,text@a,wait@200,Down,wait@200,Down,wait@200,Up,wait@100,Return,wait@200,Up,wait@200,F13",
+     [r"focus combo", r"input combo insertText", r"keydown combo ArrowDown", r"keydown combo ArrowDown", r"keydown combo ArrowUp", r"picked alpha", r"blur combo", r"focus react"]),
     ("page.html", "wait@3000,move@873:779,click@873:779,wait@1500,wait@10",
      [r"video loadedmetadata at 0\.00 size 1280x720 duration 8",
       r"video playing",

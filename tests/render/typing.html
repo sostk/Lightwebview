@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>typing</title>
+<style>body{margin:0;font:16px sans-serif}input,textarea,button{position:absolute;left:20px;width:300px;height:40px;box-sizing:border-box;font:20px sans-serif;margin:0}#side{position:absolute;left:400px;top:20px}label{position:absolute;left:20px}</style>
+<form id="f" action="javascript:void 0">
+<input id="a" name="a" value="hello" style="top:20px">
+<input id="n" name="n" type="number" style="top:80px">
+<input id="e" name="e" type="email" required style="top:140px">
+<input id="m" name="m" maxlength="4" style="top:200px">
+<input id="p" name="p" type="password" style="top:260px">
+<textarea id="t" name="t" style="top:320px;height:90px">one</textarea>
+<input id="c" name="c" type="checkbox" style="top:430px;width:30px;height:30px">
+<button id="b" name="go" value="1" style="top:480px">Send</button>
+<button id="r" type="reset" style="top:540px">Reset</button>
+</form>
+<input id="react" style="top:600px" placeholder="tracked"><input id="combo" style="top:660px" role="combobox" aria-expanded="false" placeholder="suggest">
+<script>
+const out = [], log = (...v) => { const s = v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '); out.push(s); console.log('typing:', s); };
+const $ = (id) => document.getElementById(id);
+const sel = (el) => `${el.selectionStart}-${el.selectionEnd}`;
+let quiet = false;
+for (const t of ['keydown', 'keypress', 'beforeinput', 'input', 'keyup', 'change', 'click', 'invalid', 'submit', 'reset', 'focus', 'blur']) document.addEventListener(t, (e) => {
+  if (quiet) return;
+  const el = e.target, extra = e instanceof KeyboardEvent ? `${e.key} ${e.code} ${e.keyCode}` : e instanceof InputEvent ? `${e.inputType} ${JSON.stringify(e.data)}` : t === 'submit' ? `by ${e.submitter && e.submitter.id}` : t === 'click' ? `checked ${el.checked}` : '';
+  log(t, el.id || el.nodeName, extra, 'value' in el && el.nodeName !== 'BUTTON' ? JSON.stringify(el.value) + ' ' + (el.selectionStart === null ? 'none' : sel(el)) : '');
+  if (t === 'submit') e.preventDefault();
+}, true);
+// What React does to hear of a change: it keeps the value scripts set, and takes an input event for news only when the value differs.
+{ const el = $('react'), d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); let kept = '';
+  Object.defineProperty(el, 'value', { configurable: true, get() { return d.get.call(this); }, set(v) { kept = '' + v; d.set.call(this, v); } });
+  el.addEventListener('input', () => { const now = d.get.call(el); if (now !== kept) { kept = now; log('tracked', now); el.value = now.toUpperCase(); } }); }
+{ const el = $('c'), d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked'); let kept = el.checked; el.addEventListener('click', () => { const now = d.get.call(el); if (now !== kept) { kept = now; log('tracked box', now); } }); }
+// Suggestions, moved through with the arrows
+{ const el = $('combo'); let at = -1; const list = ['alpha', 'beta', 'gamma'];
+  const show = (on) => el.setAttribute('aria-expanded', on);
+  el.addEventListener('input', () => { show(true); at = -1; });
+  el.addEventListener('keydown', (e) => { if (el.getAttribute('aria-expanded') !== 'true') return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { at = Math.max(0, Math.min(2, at + (e.key === 'ArrowDown' ? 1 : -1))); el.setAttribute('aria-activedescendant', list[at]); e.preventDefault(); }
+    if (e.key === 'Enter' && at >= 0) { el.value = list[at]; show(false); e.preventDefault(); log('picked', el.value); }
+    if (e.key === 'Escape') { show(false); log('closed'); } }); }
+{ const a = $('a'), n = $('n'), t = $('t');
+  log('types', a.type, n.type, t.type, $('b').type, $('r').type, document.createElement('select').type, document.createElement('input').type);
+  log('first', sel(a), sel(t), n.selectionStart, a.defaultValue, t.defaultValue, a.labels.length);
+  a.value = 'abcdef'; log('set', sel(a), a.defaultValue, a.getAttribute('value'));
+  a.setSelectionRange(1, 3); log('range', sel(a), a.selectionDirection); a.setRangeText('XY!'); log('replaced', a.value, sel(a)); a.setRangeText('q', 0, 1, 'end'); log('replaced', a.value, sel(a));
+  a.select(); log('all', sel(a)); a.selectionStart = 2; log('from', sel(a)); a.selectionEnd = 1; log('to', sel(a)); a.setSelectionRange(9, 99); log('past', sel(a));
+  try { n.setSelectionRange(0, 1); } catch (e) { log(e.name); }
+  n.value = 'abc'; log('number', JSON.stringify(n.value)); n.value = '4.5'; log('number', n.valueAsNumber); n.value = '';
+  a.value = 'line\nbreak'; log('one line', a.value); t.value = 'a\r\nb'; log('lines', t.value.length, t.textLength); t.value = 'one';
+  const v = (el) => Object.keys(ValidityState.prototype).filter((k) => el.validity[k]).join(',');
+  quiet = true;
+  const e = $('e'); log('empty', v(e), e.checkValidity(), e.willValidate); e.value = 'x'; log('bad', v(e)); e.value = 'x@y.z'; log('good', v(e)); e.setCustomValidity('no'); log('custom', v(e), e.validationMessage); e.setCustomValidity(''); e.value = '';
+  a.pattern = '[a-z]+'; a.value = 'A1'; log('pattern', v(a)); a.removeAttribute('pattern'); n.min = 3; n.max = 5; n.value = 2; log('range', v(n)); n.value = 9; log('range', v(n)); n.value = '';
+  log('form', $('f').checkValidity()); $('f').reset(); log('reset', a.value, t.value, n.value); quiet = false; }
+log('ready');
+</script>

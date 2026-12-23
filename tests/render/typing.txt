@@ -1,0 +1,214 @@
+types text number textarea submit reset select-one text
+first 0-0 0-0 null hello one 0
+set 6-6 hello hello
+range 1-3 forward
+replaced aXY!def 1-4
+replaced qXY!def 1-1
+all 0-7
+from 2-7
+to 1-1
+past 7-7
+InvalidStateError
+number ""
+number 4.5
+one line linebreak
+lines 3 3
+empty valueMissing false true
+bad typeMismatch
+good valid
+custom customError no
+pattern patternMismatch
+range rangeUnderflow
+range rangeOverflow
+form false
+reset hello one 
+ready
+click a checked false "hello" 5-5
+keydown a X KeyX 88 "hello" 5-5
+keypress a X KeyX 88 "hello" 5-5
+beforeinput a insertText "X" "hello" 5-5
+input a insertText "X" "helloX" 6-6
+keyup a X KeyX 88 "helloX" 6-6
+keydown a ArrowLeft ArrowLeft 37 "helloX" 6-6
+keyup a ArrowLeft ArrowLeft 37 "helloX" 5-5
+keydown a ArrowLeft ArrowLeft 37 "helloX" 5-5
+keyup a ArrowLeft ArrowLeft 37 "helloX" 4-4
+keydown a Backspace Backspace 8 "helloX" 4-4
+beforeinput a deleteContentBackward null "helloX" 4-4
+input a deleteContentBackward null "heloX" 3-3
+keyup a Backspace Backspace 8 "heloX" 3-3
+keydown a Delete Delete 46 "heloX" 3-3
+beforeinput a deleteContentForward null "heloX" 3-3
+input a deleteContentForward null "helX" 3-3
+keyup a Delete Delete 46 "helX" 3-3
+keydown a Home Home 36 "helX" 3-3
+keyup a Home Home 36 "helX" 0-0
+keydown a z KeyZ 90 "helX" 0-0
+keypress a z KeyZ 122 "helX" 0-0
+beforeinput a insertText "z" "helX" 0-0
+input a insertText "z" "zhelX" 1-1
+keyup a z KeyZ 90 "zhelX" 1-1
+keydown a Enter Enter 13 "zhelX" 1-1
+keypress a Enter Enter 13 "zhelX" 1-1
+beforeinput a insertLineBreak null "zhelX" 1-1
+change a  "zhelX" 1-1
+click b checked undefined 
+invalid e  "" none
+blur a  "zhelX" 1-1
+focus e  "" none
+keyup e Enter Enter 13 "" none
+click e checked false "" none
+keydown e q KeyQ 81 "" none
+keypress e q KeyQ 113 "" none
+beforeinput e insertText "q" "" none
+input e insertText "q" "q" none
+keyup e q KeyQ 81 "q" none
+keydown e @ Digit2 50 "q" none
+keypress e @ Digit2 64 "q" none
+beforeinput e insertText "@" "q" none
+input e insertText "@" "q@" none
+keyup e @ Digit2 50 "q@" none
+keydown e w KeyW 87 "q@" none
+keypress e w KeyW 119 "q@" none
+beforeinput e insertText "w" "q@" none
+input e insertText "w" "q@w" none
+keyup e w KeyW 87 "q@w" none
+keydown e . Period 190 "q@w" none
+keypress e . Period 46 "q@w" none
+beforeinput e insertText "." "q@w" none
+input e insertText "." "q@w." none
+keyup e . Period 190 "q@w." none
+keydown e e KeyE 69 "q@w." none
+keypress e e KeyE 101 "q@w." none
+beforeinput e insertText "e" "q@w." none
+input e insertText "e" "q@w.e" none
+keyup e e KeyE 69 "q@w.e" none
+change e  "q@w.e" none
+blur e  "q@w.e" none
+click a checked false "zhelX" 5-5
+keydown a Enter Enter 13 "zhelX" 5-5
+keypress a Enter Enter 13 "zhelX" 5-5
+beforeinput a insertLineBreak null "zhelX" 5-5
+click b checked undefined 
+submit f by b 
+keyup a Enter Enter 13 "zhelX" 5-5
+blur a  "zhelX" 5-5
+focus m  "" 0-0
+click m checked false "" 0-0
+keydown m a KeyA 65 "" 0-0
+keypress m a KeyA 97 "" 0-0
+beforeinput m insertText "a" "" 0-0
+input m insertText "a" "a" 1-1
+keyup m a KeyA 65 "a" 1-1
+keydown m b KeyB 66 "a" 1-1
+keypress m b KeyB 98 "a" 1-1
+beforeinput m insertText "b" "a" 1-1
+input m insertText "b" "ab" 2-2
+keyup m b KeyB 66 "ab" 2-2
+keydown m c KeyC 67 "ab" 2-2
+keypress m c KeyC 99 "ab" 2-2
+beforeinput m insertText "c" "ab" 2-2
+input m insertText "c" "abc" 3-3
+keyup m c KeyC 67 "abc" 3-3
+keydown m d KeyD 68 "abc" 3-3
+keypress m d KeyD 100 "abc" 3-3
+beforeinput m insertText "d" "abc" 3-3
+input m insertText "d" "abcd" 4-4
+keyup m d KeyD 68 "abcd" 4-4
+keydown m e KeyE 69 "abcd" 4-4
+keypress m e KeyE 101 "abcd" 4-4
+beforeinput m insertText "e" "abcd" 4-4
+keyup m e KeyE 69 "abcd" 4-4
+keydown m f KeyF 70 "abcd" 4-4
+keypress m f KeyF 102 "abcd" 4-4
+beforeinput m insertText "f" "abcd" 4-4
+keyup m f KeyF 70 "abcd" 4-4
+change m  "abcd" 4-4
+blur m  "abcd" 4-4
+focus n  "" none
+click n checked false "" none
+keydown n 1 Digit1 49 "" none
+keypress n 1 Digit1 49 "" none
+beforeinput n insertText "1" "" none
+input n insertText "1" "1" none
+keyup n 1 Digit1 49 "1" none
+keydown n a KeyA 65 "1" none
+keypress n a KeyA 97 "1" none
+beforeinput n insertText "a" "1" none
+keyup n a KeyA 65 "1" none
+keydown n . Period 190 "1" none
+keypress n . Period 46 "1" none
+beforeinput n insertText "." "1" none
+input n insertText "." "1" none
+keyup n . Period 190 "1" none
+keydown n 5 Digit5 53 "1" none
+keypress n 5 Digit5 53 "1" none
+beforeinput n insertText "5" "1" none
+input n insertText "5" "1.5" none
+keyup n 5 Digit5 53 "1.5" none
+change n  "1.5" none
+blur n  "1.5" none
+click t checked undefined "one" 3-3
+keydown t - Minus 189 "one" 3-3
+keypress t - Minus 45 "one" 3-3
+beforeinput t insertText "-" "one" 3-3
+input t insertText "-" "one-" 4-4
+keyup t - Minus 189 "one-" 4-4
+keydown t Enter Enter 13 "one-" 4-4
+keypress t Enter Enter 13 "one-" 4-4
+beforeinput t insertLineBreak null "one-" 4-4
+input t insertLineBreak null "one-\n" 5-5
+keyup t Enter Enter 13 "one-\n" 5-5
+keydown t k KeyK 75 "one-\n" 5-5
+keypress t k KeyK 107 "one-\n" 5-5
+beforeinput t insertText "k" "one-\n" 5-5
+input t insertText "k" "one-\nk" 6-6
+keyup t k KeyK 75 "one-\nk" 6-6
+change t  "one-\nk" 6-6
+blur t  "one-\nk" 6-6
+focus c  "on" none
+click c checked true "on" none
+tracked box true
+input c  "on" none
+change c  "on" none
+blur c  "on" none
+focus b  
+click b checked undefined 
+invalid n  "1.5" none
+blur b  
+focus n  "1.5" none
+blur n  "1.5" none
+focus r  
+click r checked undefined 
+reset f  
+blur r  
+focus react  "" 0-0
+click react checked false "" 0-0
+keydown react h KeyH 72 "" 0-0
+keypress react h KeyH 104 "" 0-0
+beforeinput react insertText "h" "" 0-0
+input react insertText "h" "h" 1-1
+tracked h
+keyup react h KeyH 72 "H" 1-1
+keydown react i KeyI 73 "H" 1-1
+keypress react i KeyI 105 "H" 1-1
+beforeinput react insertText "i" "H" 1-1
+input react insertText "i" "Hi" 2-2
+tracked Hi
+keyup react i KeyI 73 "HI" 2-2
+change react  "HI" 2-2
+blur react  "HI" 2-2
+focus combo  "" 0-0
+click combo checked false "" 0-0
+keydown combo a KeyA 65 "" 0-0
+keypress combo a KeyA 97 "" 0-0
+beforeinput combo insertText "a" "" 0-0
+input combo insertText "a" "a" 1-1
+keyup combo a KeyA 65 "a" 1-1
+keydown combo ArrowDown ArrowDown 40 "a" 1-1
+keyup combo ArrowDown ArrowDown 40 "a" 1-1
+keydown combo ArrowDown ArrowDown 40 "a" 1-1
+keyup combo ArrowDown ArrowDown 40 "a" 1-1
+keydown combo Enter Enter 13 "a" 1-1
+picked beta
+keyup combo Enter Enter 13 "beta" 4-4
