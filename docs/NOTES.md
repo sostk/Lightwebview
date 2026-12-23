@@ -164,13 +164,28 @@ or stop the page when a URL it wants appears.
   and ligatures, axes other than weight, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
   Letters are placed one by one, as the layout measured them: the kit draws at whole pixel sizes.
 
-Not yet: a caret that moves (typing and Backspace work at the end of the text),
-text selection, seeking from the media controls,
+Not yet: text selection, seeking from the media controls,
 per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
 whole page (parsed stylesheets are reused); the viewer waits three times as
 long as the last build took before the next, so pages that change all the time
 keep most of a core free.
+
+**Typing.** What is typed or set in a field, and the caret or selection in it, are kept in the prelude (`fields`) and
+drawn by litehtml's own form controls (`Frame::values`, `Frame::carets`). The engine writes typed text directly, not
+through the element's `value`, which a page may have replaced: React tells by that what the user did. Keys and events
+come in Chrome's order (`tests/render/typing.txt` is what Chrome logged for the keys of `typing.html`). Left, Right,
+Home and End move the caret, a click places it. Enter clicks the form's first submit button; what is wrong with a
+required or malformed field is said in a bubble beside it, and the form is not sent. While a field says that its list
+of suggestions is open (`aria-expanded`, `aria-activedescendant`), Up and Down go through the list, OK takes the
+entry and Back closes it (`Page::suggestion_key`); without that they leave the field as before. With LG's keyboard
+the field is scrolled to the upper part of the screen first (`LWV_KEYBOARD=1` does so on a PC). Not there: selecting
+text with the remote, copying, `contenteditable`, date and colour pickers, choosing files, `<datalist>` lists.
+
+**Nodes and scripts.** Every node a script has seen has one JavaScript object, which `Frame::wrappers` holds. When an
+element is emptied (`innerHTML`, `textContent`), content that a script still reaches is taken out and kept
+(`Frame::kept`), the rest is freed at once; what is kept is looked through again as it grows and freed when no script
+reaches it (`JS_GetRefCount`, QuickJS patch 0006). Nodes taken out one by one (`removeChild`) live until the page ends.
 
 **Canvas.** `<canvas>` has the 2D context, drawn in software: `src/canvas.cpp` (paths, strokes, gradients, patterns,
 shadows, the blend modes, images, text; no scripts in it), `src/canvas_js.cpp` (its methods and properties) and the
