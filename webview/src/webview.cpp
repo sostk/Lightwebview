@@ -678,6 +678,16 @@ void WebView::clear_storage(std::function<void()> done) {
     });
 }
 
+void WebView::clear_cache(std::function<void()> done) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    e->post([e, impl, done] {
+        e->browser().clear_cache();
+        if (done) impl->to_ui(done);
+    });
+}
+
 void WebView::set_accept_cookies(bool accept) {
     config_.accept_cookies = accept;
     if (impl_->stopped) return;
@@ -786,6 +796,10 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
         const std::string app = wnk::storage::installed_app_dir();
         struct stat st {};
         if (!app.empty() && stat((app + "/.wnk-state").c_str(), &st) == 0 && S_ISDIR(st.st_mode)) opt.data_dir = app + "/.wnk-state/lwv";
+    }
+    if (!opt.data_dir.empty() && config_.cache_bytes > 0) {
+        opt.cache_dir = opt.data_dir + "/cache";
+        opt.cache_bytes = config_.cache_bytes;
     }
     // Page events reach the app on the UI thread; url() and title() follow them.
     {

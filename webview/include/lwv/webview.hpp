@@ -68,6 +68,9 @@ struct WebViewConfig {
     std::string data_dir;
     bool accept_cookies = true;
     bool dom_storage = true;
+    // What pages load, and their scripts compiled, is kept in data_dir/cache up to this size, so that the next
+    // page of a site neither loads nor compiles it again. 0, or no data_dir: nothing is.
+    int64_t cache_bytes = 32 << 20;
 
     // The main document (UI thread): a load began; it ended (error empty: loaded); its URL changed
     // without a load (a redirect, pushState, a #fragment, back within the page); its title changed.
@@ -119,6 +122,7 @@ class WebView : public wnk::ui::View {
     void get_cookies(const std::string &url, std::function<void(const std::string &)> done);
     void clear_cookies(std::function<void()> done = {});
     void clear_storage(std::function<void()> done = {});
+    void clear_cache(std::function<void()> done = {});  // see WebViewConfig::cache_bytes
     void set_accept_cookies(bool accept);
     void scroll_by(float dx, float dy);  // CSS pixels
     // The main document's URL and title, as the last events reported them.

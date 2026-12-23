@@ -36,6 +36,7 @@ class Viewer : public wnk::app::Delegate {
         config.url = param(params, "url");
         if (config.url.empty()) config.url = "https://example.com/";
         config.user_agent = param(params, "ua");
+        config.data_dir = param(params, "data");  // cookies, storage and the cache are kept there
         wnk::app::Context *c = &ctx;
         config.on_back_at_start = [c] { c->quit("back at the first page"); };
         web_ = &ctx.ui().root().add<lwv::WebView>(ctx, config);
