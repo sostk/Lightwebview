@@ -172,6 +172,19 @@ whole page (parsed stylesheets are reused); the viewer waits three times as
 long as the last build took before the next, so pages that change all the time
 keep most of a core free.
 
+**Canvas.** `<canvas>` has the 2D context, drawn in software: `src/canvas.cpp` (paths, strokes, gradients, patterns,
+shadows, the blend modes, images, text; no scripts in it), `src/canvas_js.cpp` (its methods and properties) and the
+prelude (which images may be drawn, what may be read back, `OffscreenCanvas`, `ImageBitmap`, `DOMMatrix`). Its
+pixels go to the view as a `LiveImage` on the display list: drawing on it lays nothing out and makes no new list,
+only new pixels for one texture (`Page::update_canvases`, up to 60 times a second). A picture of another site
+taints a canvas unless it was asked for with `crossorigin` and the site shares it: it can then not be read.
+Letters come from the app (`Fonts::letters`); without it, as in the headless tool, canvases have no text. A canvas
+is at most 32 million pixels, larger ones stay empty. Pictures from `blob:` addresses are shown too, on pages as
+well. Against Chrome, `tests/render/canvas.html` gives the same numbers and the same colours inside shapes; edges
+differ by rounding, and letters stand on whole pixels. Not there: WebGL, `<video>` frames, `filter`, JPEG and WebP
+export (PNG is given), characters only the system's fonts have (emoji, East Asian text), drawing from a worker onto
+a page's canvas. On a PC, 1280x600 with 150 circles, 40 images and a text takes 6 ms a frame; a TV was not measured.
+
 ## Build
 
     tools/fetch-deps.sh
