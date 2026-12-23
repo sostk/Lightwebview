@@ -17,6 +17,7 @@ import tempfile
 import subprocess
 import sys
 import threading
+import time
 import zlib
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render")
@@ -66,6 +67,11 @@ def make_fonts():
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith("?slow"):  # late-styles.html
+            time.sleep(3)
+        super().do_GET()
+
     def end_headers(self):
         if self.path.endswith("?cors"):  # canvas-live.html: a picture other sites may read
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -77,10 +83,10 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 # (page, kit input script, log lines that must appear in order). Script coordinates are the kit's
 # 1920x1080 logical space: CSS px x 1.5 at the default 1280 px viewport.
-# Every line a page logs (after "typing: "), in order, as Chrome logged it for the same keys.
-def lines_of(name):
+# Every line a page logs (after its word), in order, as Chrome logged it for the same keys.
+def lines_of(name, word="typing: "):
     with open(os.path.join(HERE, name), encoding="utf-8") as f:
-        return [re.escape("typing: " + l) + r"\n" for l in f.read().splitlines()]
+        return [re.escape(word + l) + r"\n" for l in f.read().splitlines()]
 
 
 CASES = [
@@ -256,6 +262,10 @@ CASES = [
       r"ratio 17: 100x100\n",
       r"ratio 18: 320x100\n",
       r"all: undefined,true,false,true,true,false\n"]),
+    # Styles that take their time: nothing is drawn without them (the second picture), then all of it.
+    ("late-styles.html", "wait@1000,wait@1000,wait@1000,wait@1000,F13", [r"late: (block|none)\n"]),
+    ("late-styles.html?early", "wait@500,F13", []),
+    ("regexp.html", "wait@800,F13", lines_of("regexp.txt", "re: ")),
     ("history.html", "wait@1000,wait@500,F13", [r"history: pass\n"]),
     ("shadows.html", "wait@800,F13", [r"shadows ready"]),
     # What scripts read of a 2D canvas, as Chrome gives it (its pixels below); then one drawn on every frame, and
@@ -333,7 +343,9 @@ CASES = [
 ]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"canvas.html": [(20, 20, (255, 0, 0)), (40, 40, (255, 255, 255)), (100, 20, (127, 127, 255)), (280, 20, (255, 165, 0)), (360, 40, (255, 255, 255)), (440, 40, (128, 0, 128)), (40, 200, (250, 250, 8)), (120, 200, (198, 209, 220)), (200, 175, (133, 0, 255)), (456, 212, (0, 0, 255)), (520, 180, (0, 136, 255)), (520, 220, (255, 136, 0)), (40, 280, (153, 51, 153)), (600, 280, (120, 120, 0)), (47, 360, (85, 153, 217)), (127, 365, (212, 229, 246)), (287, 360, (192, 89, 74)), (367, 350, (235, 115, 83)), (607, 360, (226, 191, 240)), (207, 435, (39, 58, 68)), (447, 435, (42, 89, 74)), (607, 435, (212, 153, 215)), (47, 515, (91, 25, 42)), (287, 515, (158, 63, 176)), (660, 20, (221, 0, 0)), (800, 80, (255, 221, 0))],
+PIXELS = {"late-styles.html": [(300, 100, (0, 170, 0))],
+          "late-styles.html?early": [(300, 100, (255, 255, 255))],
+          "canvas.html": [(20, 20, (255, 0, 0)), (40, 40, (255, 255, 255)), (100, 20, (127, 127, 255)), (280, 20, (255, 165, 0)), (360, 40, (255, 255, 255)), (440, 40, (128, 0, 128)), (40, 200, (250, 250, 8)), (120, 200, (198, 209, 220)), (200, 175, (133, 0, 255)), (456, 212, (0, 0, 255)), (520, 180, (0, 136, 255)), (520, 220, (255, 136, 0)), (40, 280, (153, 51, 153)), (600, 280, (120, 120, 0)), (47, 360, (85, 153, 217)), (127, 365, (212, 229, 246)), (287, 360, (192, 89, 74)), (367, 350, (235, 115, 83)), (607, 360, (226, 191, 240)), (207, 435, (39, 58, 68)), (447, 435, (42, 89, 74)), (607, 435, (212, 153, 215)), (47, 515, (91, 25, 42)), (287, 515, (158, 63, 176)), (660, 20, (221, 0, 0)), (800, 80, (255, 221, 0))],
           "canvas-live.html": [(600, 300, (0, 170, 0))],
           "shadows.html": [(110, 125, (198, 198, 198)), (32, 80, (224, 224, 224)), (232, 80, (186, 213, 241)), (385, 130, (254, 254, 255)), (585, 90, (204, 0, 0)), (500, 80, (255, 255, 255)), (650, 45, (155, 155, 155)), (710, 80, (255, 255, 255)), (837, 80, (0, 170, 0)), (910, 140, (197, 197, 197)), (43, 240, (0, 153, 204)), (252, 226, (156, 156, 156)), (790, 408, (185, 185, 185)), (1150, 300, (216, 216, 216)), (432, 300, (208, 208, 208)), (36, 360, (243, 222, 255))],
           "dialog.html": [(60, 690, (128, 128, 255)), (660, 390, (204, 255, 204))],  # the backdrop over the page, under the dialog

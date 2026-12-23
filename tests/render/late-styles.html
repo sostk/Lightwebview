@@ -1,0 +1,5 @@
+<!DOCTYPE html>
+<title>late styles</title>
+<link rel="stylesheet" href="late.css?slow">
+<body style="margin:0"><div id="a" style="background:#c00;height:300px"></div><div id="b"></div>
+<script>onload = () => console.log('late:', getComputedStyle(a).display);</script>

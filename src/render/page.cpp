@@ -223,6 +223,9 @@ struct Page::Impl {
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading;
+    void fetch_sheet(Frame *f, const std::string &full);
+    void fetch_sheets(Frame *f);
+    std::chrono::steady_clock::time_point first_by{};  // a new document is drawn by then, whatever is missing
 
     // An element's font: the page's own faces that suit it, in order, then the app's font for the rest.
     struct FontPart {
@@ -1606,23 +1609,7 @@ class View : public litehtml::document_container {
             baseurl = full;
             return;
         }
-        if (!page_.css_loading.insert(full).second) return;
-        HttpRequest req;
-        req.url = full;
-        req.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
-        if (!frame_->referrer().empty()) req.headers.emplace_back("Referer", frame_->referrer());
-        Page::Impl *page = &page_;
-        std::weak_ptr<bool> alive = page_.alive;
-        Frame *f = frame_;
-        page_.b.fetch_async(frame_, RequestKind::Other, req, [page, alive, full, f](HttpResponse &r) {
-            if (alive.expired()) return;
-            page->css[full] = r.status >= 200 && r.status < 300 ? own_css(r.body) : std::string();
-            page->css_loading.erase(full);
-            // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
-            auto v = page->views.find(f);
-            if (v != page->views.end()) litehtml::css_cache_forget(v->second.get(), true);
-            page->b.dom_changed(f);  // the tree is built again, with the sheet
-        });
+        page_.fetch_sheet(frame_, full);
     }
     void get_viewport(litehtml::position &viewport) const override {
         viewport = litehtml::position(0, 0, width_ > 0 ? width_ : page_.b.opt.viewport_width, vh_ > 0 ? vh_ : page_.b.opt.viewport_height);
@@ -2886,6 +2873,46 @@ std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
     return decoder.decode(bytes);
 }
 
+// --- style sheets --------------------------------------------------------------------------------------
+
+void Page::Impl::fetch_sheet(Frame *f, const std::string &full) {
+    if (css.count(full) != 0 || !css_loading.insert(full).second) return;
+    HttpRequest req;
+    req.url = full;
+    req.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    std::weak_ptr<bool> still = alive;
+    b.fetch_async(f, RequestKind::Other, req, [this, still, full, f](HttpResponse &r) {
+        if (still.expired()) return;
+        css[full] = r.status >= 200 && r.status < 300 ? own_css(r.body) : std::string();
+        css_loading.erase(full);
+        // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
+        auto v = views.find(f);
+        if (v != views.end()) litehtml::css_cache_forget(v->second.get(), true);
+        b.dom_changed(f);  // the tree is built again, with the sheet
+    });
+}
+
+// The sheets a new document names, all at once: it is first drawn when they are there.
+void Page::Impl::fetch_sheets(Frame *f) {
+    if (f == nullptr || f->doc == nullptr) return;
+    lxb_dom_node_t *const root = lxb_dom_interface_node(f->doc);
+    for (lxb_dom_node_t *n = root; n != nullptr;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && n->local_name == LXB_TAG_LINK && has_attr(n, "href") && !has_attr(n, "disabled")) {
+            std::string rel = " " + attr(n, "rel") + " ", media = attr(n, "media");
+            for (char &c : rel) c = c == '\t' || c == '\n' ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const std::string href = f->resolve(attr(n, "href"));
+            if (rel.find(" stylesheet ") != std::string::npos && rel.find(" alternate ") == std::string::npos && media != "print" && href.rfind("http", 0) == 0) fetch_sheet(f, href);
+        }
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+            continue;
+        }
+        while (n != root && n->next == nullptr) n = n->parent;
+        n = n != root ? n->next : nullptr;
+    }
+}
+
 // --- <canvas> ------------------------------------------------------------------------------------------
 
 std::shared_ptr<const LiveImage> Page::Impl::show_canvas(Frame *f, lxb_dom_node_t *node) {
@@ -3927,6 +3954,17 @@ bool Page::update() {
         p.sx = 0;
         p.sy = 0;
         p.seen_dom = ~0ull;
+        p.first_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        p.fetch_sheets(p.b.main);
+    }
+    // As browsers do: the page that was there stays on the screen until this one's styles have come.
+    if (p.first_by != std::chrono::steady_clock::time_point{}) {
+        if (p.css_loading.empty() || std::chrono::steady_clock::now() >= p.first_by) {
+            p.first_by = {};
+            p.seen_dom = ~0ull;
+        } else if (!p.in_script) {  // (a script that measures gets what there is)
+            return false;
+        }
     }
     if (p.message && std::chrono::steady_clock::now() >= p.message->until) p.end_message();
     if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) {
@@ -3971,7 +4009,7 @@ bool Page::update() {
     scroll_to(scroll_x(), scroll_y());  // clamp to the new size
     p.page_ops = dl.ops.size();
     p.draw_list(dl);
-    p.publish(std::move(dl));
+    if (p.first_by == std::chrono::steady_clock::time_point{}) p.publish(std::move(dl));
     ++p.stats.updates;
     p.tell_laid_out();
     return true;

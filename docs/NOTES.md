@@ -188,6 +188,9 @@ text with the remote, copying, `contenteditable`, date and colour pickers, choos
 `go_to` (a new address that keeps the history), `go_back`, `go_forward`, `get_history` and `open_history` (a tab put
 aside and opened again) and `set_viewport_width` (fewer CSS pixels across: everything larger).
 
+**First picture.** The style sheets a new document names are asked for at once, and the page before stays on the screen
+until they are there (five seconds at most): without that a page showed bare first, and was built twice.
+
 **Nodes and scripts.** Every node a script has seen has one JavaScript object, which `Frame::wrappers` holds. When an
 element is emptied (`innerHTML`, `textContent`), content that a script still reaches is taken out and kept
 (`Frame::kept`), the rest is freed at once; what is kept is looked through again as it grows and freed when no script
