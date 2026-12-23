@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>regexp</title>
+<body id="b" class="one two" style="color: red">
+<script>
+// RegExp.$1 and the like tell of the page's own last match, whatever the engine matched since.
+const t = () => ['$1', '$2', '$3', '$9', 'lastMatch', '$&', 'input', 'leftContext', 'rightContext', 'lastParen'].map((k) => k + '=' + RegExp[k]).join(' ');
+const log = (...a) => console.log('re:', ...a);
+log(t());
+/(\d+)-(x)?(\w)/.exec('ab 12-c end'); log(t());
+/zzz/.test('nope'); log(t());
+b.style.color = 'blue'; b.classList.toggle('three'); new URL('https://a.example/x?y=1').searchParams.get('y'); b.innerHTML += '<i width="5">x</i>'; getComputedStyle(b).color; log(t());
+'k=v; q=w'.replace(/(\w)=(\w)/g, ''); log(t());
+'a1b2'.replace(/([a-z])(\d)/g, (m) => { log('in', m, RegExp.$1, RegExp.$2); return ''; });
+/plain/.test('a plain é one'); log(t());
+'x,y'.split(/(,)/); log(RegExp.$1, Object.keys(RegExp).length);
+</script>

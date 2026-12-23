@@ -1,0 +1,9 @@
+$1= $2= $3= $9= lastMatch= $&= input= leftContext= rightContext= lastParen=
+$1=12 $2= $3=c $9= lastMatch=12-c $&=12-c input=ab 12-c end leftContext=ab  rightContext= end lastParen=c
+$1=12 $2= $3=c $9= lastMatch=12-c $&=12-c input=ab 12-c end leftContext=ab  rightContext= end lastParen=c
+$1=12 $2= $3=c $9= lastMatch=12-c $&=12-c input=ab 12-c end leftContext=ab  rightContext= end lastParen=c
+$1=q $2=w $3= $9= lastMatch=q=w $&=q=w input=k=v; q=w leftContext=k=v;  rightContext= lastParen=w
+in a1 b 2
+in b2 b 2
+$1= $2= $3= $9= lastMatch=plain $&=plain input=a plain é one leftContext=a  rightContext= é one lastParen=
+, 0

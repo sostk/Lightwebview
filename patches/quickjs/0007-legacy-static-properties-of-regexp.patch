@@ -1,0 +1,188 @@
+RegExp.$1 to $9, lastMatch, input, leftContext, rightContext and lastParen, which old scripts use and every browser has.
+An embedder's own script can be left out of it (JS_SetRegExpQuietScript).
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -379,6 +379,7 @@
+     bool in_free;
+ 
+     struct JSStackFrame *current_stack_frame;
++    JSAtom regexp_quiet; /* the script whose matches RegExp.$1 does not tell of */
+ 
+     JSInterruptHandler *interrupt_handler;
+     void *interrupt_opaque;
+@@ -585,6 +586,9 @@
+     JSValue function_ctor;
+     JSValue array_ctor;
+     JSValue regexp_ctor;
++    JSValue regexp_last;  /* the string last matched (RegExp.$1 and the like), or undefined */
++    int regexp_last_count;
++    int regexp_last_at[20];  /* start and end of the match and its first 9 groups; -1: none */
+     JSValue promise_ctor;
+     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
+     JSValue error_ctor;
+@@ -2655,6 +2659,9 @@
+ 
+ void JS_FreeRuntime(JSRuntime *rt)
+ {
++    JS_FreeAtomRT(rt, rt->regexp_quiet);
++    rt->regexp_quiet = JS_ATOM_NULL;
++
+     struct list_head *el, *el1;
+     bool leak = false;
+     int i;
+@@ -2892,6 +2899,7 @@
+     ctx->iterator_ctor = JS_NULL;
+     ctx->iterator_ctor_getset = JS_NULL;
+     ctx->regexp_ctor = JS_NULL;
++    ctx->regexp_last = JS_UNDEFINED;
+     ctx->promise_ctor = JS_NULL;
+     ctx->error_ctor = JS_NULL;
+     ctx->error_back_trace = JS_UNDEFINED;
+@@ -3036,6 +3044,7 @@
+     JS_MarkValue(rt, ctx->promise_ctor, mark_func);
+     JS_MarkValue(rt, ctx->array_ctor, mark_func);
+     JS_MarkValue(rt, ctx->regexp_ctor, mark_func);
++    JS_MarkValue(rt, ctx->regexp_last, mark_func);
+     JS_MarkValue(rt, ctx->function_ctor, mark_func);
+     JS_MarkValue(rt, ctx->function_proto, mark_func);
+ 
+@@ -3119,6 +3128,7 @@
+     JS_FreeValue(ctx, ctx->promise_ctor);
+     JS_FreeValue(ctx, ctx->array_ctor);
+     JS_FreeValue(ctx, ctx->regexp_ctor);
++    JS_FreeValue(ctx, ctx->regexp_last);
+     JS_FreeValue(ctx, ctx->function_ctor);
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+@@ -31834,6 +31844,13 @@
+ 
+ /* return JS_ATOM_NULL if the name cannot be found. Only works with
+    not striped bytecode functions. */
++/* The name stays an atom until the runtime goes. */
++void JS_SetRegExpQuietScript(JSContext *ctx, const char *filename)
++{
++    JS_FreeAtom(ctx, ctx->rt->regexp_quiet);
++    ctx->rt->regexp_quiet = JS_NewAtom(ctx, filename);
++}
++
+ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
+ {
+     JSStackFrame *sf;
+@@ -49934,6 +49951,62 @@
+     return ret;
+ }
+ 
++/* What RegExp.$1 to $9, lastMatch and the others tell of (the legacy static properties). */
++static void js_regexp_remember(JSContext *ctx, JSValueConst str, uint8_t **capture,
++                               int capture_count, uint8_t *str_buf, int shift)
++{
++    int i;
++    JSStackFrame *sf;
++    JSObject *p;
++
++    for (sf = ctx->rt->current_stack_frame; sf && ctx->rt->regexp_quiet != JS_ATOM_NULL; sf = sf->prev_frame) {
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            break;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (!js_class_has_bytecode(p->class_id))
++            continue; /* exec(), replace() and the like: who called them? */
++        if (p->u.func.function_bytecode->filename == ctx->rt->regexp_quiet)
++            return;
++        break;
++    }
++    if (JS_VALUE_GET_TAG(ctx->regexp_last) != JS_VALUE_GET_TAG(str) ||
++        JS_VALUE_GET_PTR(ctx->regexp_last) != JS_VALUE_GET_PTR(str)) {
++        JS_FreeValue(ctx, ctx->regexp_last);
++        ctx->regexp_last = js_dup(str);
++    }
++    ctx->regexp_last_count = capture_count;
++    for (i = 0; i < 10; i++) {
++        bool there = i < capture_count && capture[2 * i] && capture[2 * i + 1];
++        ctx->regexp_last_at[2 * i] = there ? (capture[2 * i] - str_buf) >> shift : -1;
++        ctx->regexp_last_at[2 * i + 1] = there ? (capture[2 * i + 1] - str_buf) >> shift : -1;
++    }
++}
++
++/* magic: 0 to 9 a group, 10 the string, 11 what is before the match, 12 what is after it, 13 the last group */
++static JSValue js_regexp_get_last(JSContext *ctx, JSValueConst this_val, int magic)
++{
++    const int *at = ctx->regexp_last_at;
++    JSString *p;
++
++    if (JS_VALUE_GET_TAG(ctx->regexp_last) != JS_TAG_STRING)
++        return js_empty_string(ctx->rt);
++    p = JS_VALUE_GET_STRING(ctx->regexp_last);
++    if (magic == 10)
++        return js_dup(ctx->regexp_last);
++    if (magic == 11)
++        return js_sub_string(ctx, p, 0, at[0]);
++    if (magic == 12)
++        return js_sub_string(ctx, p, at[1], p->len);
++    if (magic == 13) {
++        if (ctx->regexp_last_count < 2)
++            return js_empty_string(ctx->rt);
++        magic = ctx->regexp_last_count > 10 ? 9 : ctx->regexp_last_count - 1;
++    }
++    if (at[2 * magic] < 0)
++        return js_empty_string(ctx->rt);
++    return js_sub_string(ctx, p, at[2 * magic], at[2 * magic + 1]);
++}
++
+ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+ {
+@@ -50019,6 +50092,7 @@
+             goto fail;
+         }
+     } else {
++        js_regexp_remember(ctx, str_val, capture, capture_count, str_buf, shift);
+         if (re_flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) {
+             if (JS_SetProperty(ctx, this_val, JS_ATOM_lastIndex,
+                                js_int32((capture[1] - str_buf) >> shift)) < 0)
+@@ -50238,6 +50312,7 @@
+             }
+             break;
+         }
++        js_regexp_remember(ctx, str_val, capture, lre_get_capture_count(re_bytecode), str_buf, shift);
+         start = (capture[0] - str_buf) >> shift;
+         end = (capture[1] - str_buf) >> shift;
+         last_index = end;
+@@ -51007,6 +51082,25 @@
+ static const JSCFunctionListEntry js_regexp_funcs[] = {
+     JS_CFUNC_DEF("escape", 1, js_regexp_escape ),
+     JS_CGETSET_DEF("[Symbol.species]", js_get_this, NULL ),
++    JS_CGETSET_MAGIC_DEF("$1", js_regexp_get_last, NULL, 1 ),
++    JS_CGETSET_MAGIC_DEF("$2", js_regexp_get_last, NULL, 2 ),
++    JS_CGETSET_MAGIC_DEF("$3", js_regexp_get_last, NULL, 3 ),
++    JS_CGETSET_MAGIC_DEF("$4", js_regexp_get_last, NULL, 4 ),
++    JS_CGETSET_MAGIC_DEF("$5", js_regexp_get_last, NULL, 5 ),
++    JS_CGETSET_MAGIC_DEF("$6", js_regexp_get_last, NULL, 6 ),
++    JS_CGETSET_MAGIC_DEF("$7", js_regexp_get_last, NULL, 7 ),
++    JS_CGETSET_MAGIC_DEF("$8", js_regexp_get_last, NULL, 8 ),
++    JS_CGETSET_MAGIC_DEF("$9", js_regexp_get_last, NULL, 9 ),
++    JS_CGETSET_MAGIC_DEF("lastMatch", js_regexp_get_last, NULL, 0 ),
++    JS_CGETSET_MAGIC_DEF("$&", js_regexp_get_last, NULL, 0 ),
++    JS_CGETSET_MAGIC_DEF("input", js_regexp_get_last, NULL, 10 ),
++    JS_CGETSET_MAGIC_DEF("$_", js_regexp_get_last, NULL, 10 ),
++    JS_CGETSET_MAGIC_DEF("leftContext", js_regexp_get_last, NULL, 11 ),
++    JS_CGETSET_MAGIC_DEF("$`", js_regexp_get_last, NULL, 11 ),
++    JS_CGETSET_MAGIC_DEF("rightContext", js_regexp_get_last, NULL, 12 ),
++    JS_CGETSET_MAGIC_DEF("$'", js_regexp_get_last, NULL, 12 ),
++    JS_CGETSET_MAGIC_DEF("lastParen", js_regexp_get_last, NULL, 13 ),
++    JS_CGETSET_MAGIC_DEF("$+", js_regexp_get_last, NULL, 13 ),
+ };
+ 
+ static const JSCFunctionListEntry js_regexp_proto_funcs[] = {
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -870,6 +870,9 @@
+ #define JS_FreeValues(ctx, ...) JS_CALLX_(JS_FreeValue, ctx, JS_COUNT_ARGS(__VA_ARGS__), __VA_ARGS__)
+ #define JS_FreeValuesRT(rt, ...) JS_CALLX_(JS_FreeValueRT, rt, JS_COUNT_ARGS(__VA_ARGS__), __VA_ARGS__)
+ JS_EXTERN JSValue JS_DupValue(JSContext *ctx, JSValueConst v);
++/* Matches made by the functions of this script do not change RegExp.$1 and the like: for an embedder whose own
++   part of the environment is written in JavaScript. */
++JS_EXTERN void JS_SetRegExpQuietScript(JSContext *ctx, const char *filename);
+ /* How many references an object has. */
+ JS_EXTERN int JS_GetRefCount(JSValueConst v);
+ JS_EXTERN JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v);

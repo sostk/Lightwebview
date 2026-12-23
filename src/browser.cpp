@@ -2158,6 +2158,7 @@ void Browser::Impl::end_worker(Frame *parent, int id) {
 // Compiled once, then read by each document, which takes a fraction of the time. Without its source: its
 // functions are the browser's own, whose text is "function name() { [native code] }" by the standard.
 static JSValue prelude(JSContext *ctx, HttpCache *cache) {
+    JS_SetRegExpQuietScript(ctx, "lwv:prelude");  // the page's RegExp.$1 is of its own matches
     static std::mutex mutex;
     static std::vector<uint8_t> compiled;
     std::lock_guard<std::mutex> lock(mutex);
