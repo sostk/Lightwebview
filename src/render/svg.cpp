@@ -93,6 +93,24 @@ std::shared_ptr<Svg> Svg::parse(std::string source) {
         svg->height_ = img->height;
     }
     ns::nsvgDelete(img);
+    const size_t end = root_tag_end(source), open = lower(source).find("<svg");
+    if (end != std::string::npos) {
+        const std::string tag = lower(source.substr(open, end - open));
+        const auto says = [&](const char *name) {  // name="12" or name='12px', not in percent
+            for (size_t i = tag.find(name); i != std::string::npos; i = tag.find(name, i + 1)) {
+                if (std::isspace(static_cast<unsigned char>(tag[i - 1])) == 0) continue;
+                size_t k = i + std::strlen(name);
+                while (k < tag.size() && std::isspace(static_cast<unsigned char>(tag[k])) != 0) ++k;
+                if (k + 1 >= tag.size() || tag[k] != '=') continue;
+                k = tag.find_first_of("\"'", k);
+                if (k == std::string::npos) return true;
+                const std::string value = tag.substr(k + 1, tag.find(tag[k], k + 1) - k - 1);
+                return value.find('%') == std::string::npos && value != "auto";
+            }
+            return false;
+        };
+        svg->sized_ = tag.find("viewbox") == std::string::npos || says("width") || says("height");
+    }
     svg->source_ = std::move(source);
     return svg;
 }

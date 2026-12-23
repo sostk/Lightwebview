@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<title>round clips</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.c { position: absolute; top: 20px; width: 100px; height: 60px; overflow: hidden; border-radius: 20px; }
+.c > * { display: block; width: 100px; height: 60px; }
+p { position: absolute; left: 20px; margin: 0; width: 400px; }
+</style>
+<!-- What a box with overflow: hidden and round corners holds is cut round: a fill, a picture, a small thing in the corner, a gradient -->
+<div class="c" style="left:20px"><div style="background:#f00"></div></div>
+<div class="c" style="left:140px"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='60'%3E%3Crect width='100' height='60' fill='%2300f'/%3E%3C/svg%3E"></div>
+<div class="c" style="left:260px; background:#ddd"><div style="background:#080; width:30px; height:30px"></div></div>
+<div class="c" style="left:380px"><div style="background:linear-gradient(#f0f, #808)"></div></div>
+<div class="c" style="left:500px; border-radius:20px 0 0 0"><div style="background:#f00"></div></div>
+<div class="c" style="left:620px"><svg viewBox="0 0 100 60"><rect width="100" height="60" fill="#f80"/></svg></div>
+<div class="c" style="left:740px; border:4px solid #000"><div style="background:#0ff"></div></div>
+<!-- corners that differ, on the box itself -->
+<div style="position:absolute; top:20px; left:860px; width:100px; height:60px; background:#f00; border-radius:0 30px 30px 0"></div>
+<!-- colour filters -->
+<style>.f { position: absolute; top: 100px; width: 60px; height: 40px; }</style>
+<div class="f" style="left:20px; background:#336699; filter:invert(100%)"></div>
+<div class="f" style="left:100px; background:#336699; filter:grayscale(1)"></div>
+<div class="f" style="left:180px; background:#336699; filter:hue-rotate(120deg)"></div>
+<div class="f" style="left:260px; background:#336699; filter:brightness(150%) contrast(.5) opacity(50%)"></div>
+<img class="f" style="left:340px; filter: invert(90%) sepia(12%) saturate(4697%) hue-rotate(335deg) brightness(107%) contrast(102%)" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='40'%3E%3Crect width='60' height='40'/%3E%3C/svg%3E">
+<div class="f" style="left:420px; background:#336699; filter:sepia(1)"></div>
+<div class="f" style="left:500px; background:#336699; filter:saturate(.3)"></div>
+<div class="f" style="left:580px; background:#336699; filter:none"></div>
+<!-- pictures with a shape and no size -->
+<style>.s { position: absolute; top: 160px; } .s img { background: #c33; vertical-align: top; }</style>
+<div class="s" style="left:20px; width:80px"><img id=a></div>
+<div class="s" style="left:120px; width:80px"><img id=b style="padding:10px"></div>
+<div class="s" style="left:240px"><img id=c></div>
+<div class="s" style="left:560px; width:100px; display:flex"><img id=d></div>
+<div class="s" style="left:680px; width:90px"><div style="display:inline-block"><img id=e></div></div>
+<div class="s" style="left:790px; width:90px"><img id=f style="height:30px"></div>
+<div class="s" style="left:900px; width:90px"><img id=g style="max-width:50px"></div>
+<div class="s" style="left:1010px; width:90px"><img id=h style="float:left"></div>
+<!-- a positioned box starts where it would have been on the line; alternative text is not drawn -->
+<style>.x::after { content: "\200b" / " (external)"; display: block; position: absolute; width: 16px; height: 16px; margin-left: 2px; background: #00f; }</style>
+<p style="top:420px">Read <a class="x">this page</a> then more</p>
+<p style="top:460px; width:120px">Words that wrap <a class="x">to two</a></p>
+<p style="top:520px">one<span id=i style="position:absolute; width:10px; height:10px; background:#f00"></span> two <b id=j style="display:block; position:absolute; width:10px; height:10px; background:#080"></b>three</p>
+<p style="top:560px"><i id=k style="position:absolute; width:10px; height:10px; background:#f00"></i>first</p>
+<script>
+for (const x of 'abcdefgh') document.getElementById(x).src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 300'%3E%3Ccircle cx='150' cy='150' r='100'/%3E%3C/svg%3E";
+setTimeout(() => { for (const x of 'abcdefghijk') { const r = document.getElementById(x).getBoundingClientRect(); console.log('at', x, [r.left, r.top, r.width, r.height].map(Math.round).join()); } }, 500);
+</script>

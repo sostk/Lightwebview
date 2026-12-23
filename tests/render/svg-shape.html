@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>svg shape</title>
+<!-- Pictures that state a shape (viewBox) and no size, in flex boxes: they take the width there is -->
+<style>.s{display:flex;margin:10px;background:#ddd} body{margin:0}</style>
+<div class=s style="width:100px"><img id=a></div>
+<div class=s style="width:200px"><img id=b><span id=c>words here</span></div>
+<div class=s style="width:200px;align-items:center"><img id=d><span>words</span></div>
+<div class=s style="width:200px;flex-direction:column"><img id=e></div>
+<div class=s style="width:200px;flex-direction:column;align-items:center"><img id=f></div>
+<div class=s style="width:200px;height:50px;align-items:center;justify-content:center"><img id=h></div>
+<div class=s style="width:200px"><a href=#><img id=i></a>text</div>
+<script>
+for (const x of 'abdefhi') document.getElementById(x).src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 150'%3E%3Ccircle cx='150' cy='75' r='70'/%3E%3C/svg%3E";
+setTimeout(() => { for (const x of 'abcdefhi') { const r = document.getElementById(x).getBoundingClientRect(); console.log('at', x, [r.left, r.top, r.width, r.height].map(Math.round).join()); } }, 500);
+</script>

@@ -10,6 +10,7 @@
 // emits a Video op, or the child frame's own drawing clipped to the box.
 #include "lightwebview_render.hpp"
 #include "render/faces.hpp"
+#include "render/effects.hpp"
 #include "render/svg.hpp"
 #include "render/webfont.hpp"
 
@@ -221,6 +222,22 @@ struct Page::Impl {
         std::shared_ptr<const Image> source, image;
     };
     std::map<std::pair<const Image *, uint32_t>, Tinted> tinted;
+    // Pictures through a filter or cut by round corners, by the picture and all that was done to it.
+    std::map<std::pair<const Image *, std::string>, Tinted> changed;
+    size_t changed_bytes = 0;
+    template <class Make>
+    std::shared_ptr<const Image> change(const std::shared_ptr<const Image> &source, const std::string &how, Make make) {
+        const std::pair<const Image *, std::string> key{source.get(), how};
+        if (const auto it = changed.find(key); it != changed.end()) return it->second.image;
+        if (changed_bytes > (size_t{48} << 20) || changed.size() > 1000) {
+            changed.clear();
+            changed_bytes = 0;
+        }
+        std::shared_ptr<const Image> image = make();
+        if (image) changed_bytes += image->rgba.size();
+        changed[key] = {source, image};
+        return image;
+    }
     std::map<std::string, std::shared_ptr<const Image>> gradients;  // pictures of gradients, by all that makes them
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
     // Style sheets by URL (empty while loading).
@@ -1234,6 +1251,11 @@ class View : public litehtml::document_container {
             case Page::Impl::ImageEntry::Kind::Canvas: sz = {e.width, e.height}; return;
         }
     }
+    bool image_has_only_shape(litehtml::uint_ptr id) override {
+        if (id == 0 || id > page_.images.size()) return false;
+        const auto &e = page_.images[id - 1];
+        return e.kind == Page::Impl::ImageEntry::Kind::Url && e.image && e.image->shape_only;
+    }
     // Inline <svg>: parsed once per distinct markup (ids are shared by the page's frames and builds).
     litehtml::uint_ptr svg_load(const char *code) override {
         std::string source(code);
@@ -1281,7 +1303,8 @@ class View : public litehtml::document_container {
         if (id == 0 || id > page_.images.size()) return;
         const auto kind = page_.images[id - 1].kind;
         if (kind != Page::Impl::ImageEntry::Kind::Url || layer.repeat == litehtml::background_repeat_no_repeat) {
-            draw_image_id(id, box_of(layer.origin_box), clip, &layer.clip_box);
+            const RoundBox own = round_of(layer.border_box, layer.border_radius);
+            draw_image_id(id, box_of(layer.origin_box), clip, &layer.clip_box, &own);
             return;
         }
         // Tiled backgrounds, within the clip box.
@@ -1309,9 +1332,11 @@ class View : public litehtml::document_container {
         Op op;
         op.kind = Op::Kind::Fill;
         op.box = box_of(layer.border_box);
-        op.radius = layer.border_radius.top_left_x;
         op.color = color_of(color, opacity());
-        push(op, clip, &layer.clip_box);
+        const RoundBox own = round_of(layer.border_box, layer.border_radius);
+        const bool same = std::all_of(own.r.begin(), own.r.end(), [&](float v) { return std::fabs(v - own.r[0]) < 0.6f; });
+        if (same) op.radius = own.r[0];
+        push(op, clip, &layer.clip_box, same ? nullptr : &own);
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
                               const litehtml::background_layer::linear_gradient &g, const litehtml::clipping *clip) override {
@@ -1495,6 +1520,29 @@ class View : public litehtml::document_container {
                     op.clip = c;
                     ops.push_back(std::move(op));
                 }
+            }
+        }
+    }
+    // filter: what was drawn between push_filter and pop_filter has its colours changed.
+    void push_filter(litehtml::uint_ptr, const std::string &value) override {
+        filters_.push_back({out_ != nullptr ? out_->size() : 0, value});
+    }
+    void pop_filter(litehtml::uint_ptr) override {
+        if (filters_.empty()) return;
+        const auto [start, value] = std::move(filters_.back());
+        filters_.pop_back();
+        if (out_ == nullptr || start >= out_->size()) return;
+        const Filter filter(value);
+        if (filter.empty()) return;
+        for (size_t i = start; i < out_->size(); ++i) {
+            Op &op = (*out_)[i];
+            if (op.kind == Op::Kind::Video || op.live) continue;
+            const bool tinted = op.color.r < 255 || op.color.g < 255 || op.color.b < 255;  // a shape in a colour
+            if (op.kind == Op::Kind::Image && !tinted) {
+                if (!op.image) continue;
+                op.image = page_.change(op.image, value, [&] { return filter.apply(*op.image); });
+            } else {
+                op.color = filter.apply(op.color);
             }
         }
     }
@@ -1768,12 +1816,61 @@ class View : public litehtml::document_container {
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
     std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
 
-    void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
+    static RoundBox round_of(const litehtml::position &pos, const litehtml::border_radiuses &r) {
+        return {box_of(pos),
+                {static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y), static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y),
+                 static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y), static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)}};
+    }
+    // Round corners cut what is in their box: a fill of it all is a round fill, the others are made pictures.
+    // (Text, borders and moving pictures are left as they are.)
+    void cut(Op *op, const std::vector<RoundBox> &rounds) {
+        if ((op->kind != Op::Kind::Fill && op->kind != Op::Kind::Image) || op->live || (op->kind == Op::Kind::Image && !op->image)) return;
+        Box seen = op->box;
+        if (op->clipped) intersect(seen, op->clip);
+        std::vector<RoundBox> cutting;
+        for (const RoundBox &r : rounds)
+            if (r.cuts(seen, op->kind == Op::Kind::Fill ? op->radius : 0)) cutting.push_back(r);
+        if (cutting.empty() || seen.w <= 0 || seen.h <= 0 || seen.w > 4096 || seen.h > 4096) return;
+        const RoundBox &r = cutting[0];
+        const auto near = [](float a, float b) { return std::fabs(a - b) < 0.6f; };
+        if (op->kind == Op::Kind::Fill && cutting.size() == 1 && near(seen.x, r.box.x) && near(seen.y, r.box.y) && near(seen.w, r.box.w) &&
+            near(seen.h, r.box.h) && std::all_of(r.r.begin(), r.r.end(), [&](float v) { return near(v, r.r[0]); })) {
+            op->box = r.box;
+            op->radius = std::min({r.r[0], r.box.w / 2, r.box.h / 2});
+            op->clipped = false;
+            return;
+        }
+        // Where the picture is cut, from its own corner: the same wherever on the page it is.
+        const bool fill = op->kind == Op::Kind::Fill;
+        const Box at = fill ? seen : op->box;
+        if (at.w > 4096 || at.h > 4096) return;
+        std::string how = "round";
+        const auto add = [&](float v) { how += ' ' + std::to_string(std::lround(v * 8)); };
+        for (const float v : {at.w, at.h}) add(v);
+        if (!fill)
+            for (const float v : {op->uv.x, op->uv.y, op->uv.w, op->uv.h}) add(v * 1000);
+        for (RoundBox &c : cutting) {
+            for (const float v : {c.box.x - at.x, c.box.y - at.y, c.box.w, c.box.h}) add(v);
+            for (const float v : c.r) add(v);
+        }
+        const std::shared_ptr<const Image> source = fill ? nullptr : op->image;
+        const auto image = page_.change(source, how, [&] { return cut_round(source.get(), op->uv, at, cutting); });
+        if (!image) return;
+        op->kind = Op::Kind::Image;
+        op->box = at;
+        op->image = image;
+        op->uv = Box{0, 0, 1, 1};
+        op->radius = 0;
+    }
+
+    void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr, const RoundBox *own = nullptr) {
         if (out_ == nullptr) return;
         op.fixed = anchors_.back().fixed;
         op.stick = anchors_.back().stick;
         if (op.color.a == 0 && op.kind != Op::Kind::Image && op.kind != Op::Kind::Video) return;
         bool clipped = false;
+        std::vector<RoundBox> rounds;
+        if (own != nullptr) rounds.push_back(*own);
         Box c{-1e9f, -1e9f, 2e9f, 2e9f};
         litehtml::clipping::apply(clip, [&](const litehtml::clipping &cl) {
             Box r = box_of(cl.pos());
@@ -1787,6 +1884,10 @@ class View : public litehtml::document_container {
             }
             intersect(c, r);
             clipped = true;
+            if (cl.clips_x() && cl.clips_y()) {
+                const RoundBox round = round_of(cl.pos(), cl.radius());
+                if (std::any_of(round.r.begin(), round.r.end(), [](float v) { return v >= 1; })) rounds.push_back(round);
+            }
         });
         if (extra != nullptr && static_cast<float>(extra->width) > 0 && static_cast<float>(extra->height) > 0) {
             intersect(c, box_of(*extra));
@@ -1803,10 +1904,12 @@ class View : public litehtml::document_container {
             op.clipped = true;
             op.clip = c;
         }
+        if (!rounds.empty()) cut(&op, rounds);
         out_->push_back(std::move(op));
     }
 
-    void draw_image_id(size_t id, const Box &box, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
+    void draw_image_id(size_t id, const Box &box, const litehtml::clipping *clip, const litehtml::position *extra = nullptr,
+                       const RoundBox *own = nullptr) {
         const auto &e = page_.images[id - 1];
         Op op;
         op.box = box;
@@ -1816,7 +1919,7 @@ class View : public litehtml::document_container {
                 if (!e.image) return;
                 op.kind = Op::Kind::Image;
                 op.image = e.image;
-                push(op, clip, extra);
+                push(op, clip, extra, own);
                 return;
             case Page::Impl::ImageEntry::Kind::Canvas:
                 op.kind = Op::Kind::Image;
@@ -2006,6 +2109,7 @@ class View : public litehtml::document_container {
         std::vector<litehtml::mask_layer> layers;
     };
     std::vector<MaskScope> masks_;
+    std::vector<std::pair<size_t, std::string>> filters_;  // where in the list each began, and its value
     Color background_{255, 255, 255, 255};
     std::string title_;
     std::unordered_map<const litehtml::element *, lxb_dom_node_t *> node_of_;
@@ -2916,8 +3020,12 @@ std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
     if (Svg::sniff(bytes)) {
         auto svg = Svg::parse(bytes);
         if (!svg) return nullptr;
-        return svg->raster(static_cast<int>(std::ceil(svg->width() * kSvgDensity)), static_cast<int>(std::ceil(svg->height() * kSvgDensity)),
-                           Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, kSvgDensity);
+        auto pic = svg->raster(static_cast<int>(std::ceil(svg->width() * kSvgDensity)), static_cast<int>(std::ceil(svg->height() * kSvgDensity)),
+                               Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, kSvgDensity);
+        if (!pic || svg->sized()) return pic;
+        auto shape = std::make_shared<Image>(*pic);
+        shape->shape_only = true;
+        return shape;
     }
     return decoder.decode(bytes);
 }

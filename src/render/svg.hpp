@@ -24,6 +24,8 @@ class Svg {
     // Intrinsic size in CSS pixels (width/height, else the viewBox; 300x150 without either).
     float width() const { return width_; }
     float height() const { return height_; }
+    // Whether the root element says how wide or high it is (in more than percent).
+    bool sized() const { return sized_; }
 
     enum class Fill { Keep, None, Color };
     // The picture at w x h pixels, letterboxed as preserveAspectRatio="xMidYMid meet" does. currentColor
@@ -35,6 +37,7 @@ class Svg {
  private:
     std::string source_;
     float width_ = 300, height_ = 150;
+    bool sized_ = true;
     mutable std::mutex mutex_;
     mutable std::map<std::tuple<int, int, uint32_t, int, uint32_t>, std::shared_ptr<const Image>> cache_;
 };

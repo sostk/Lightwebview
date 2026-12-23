@@ -1,0 +1,554 @@
+Out-of-flow boxes among text do not break its lines: they start after the word they follow (or below the line, if
+they were blocks). The filter property, given to the container with what it covers. Pictures that state a shape
+and no size are as wide as there is room. Alternative text in `content` (after a slash) is not drawn.
+
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -73,6 +73,8 @@
+         }
+     }
+ 
++    m_static_inline = is_one_of(m_display, display_inline, display_inline_block, display_inline_table, display_inline_flex, display_inline_grid);
++
+     // https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo
+     if(m_display == display_none)
+     {
+@@ -365,6 +367,11 @@
+     m_z_index = el->get_property<css_length>(_z_index_, false, _auto, offset(m_z_index));
+     // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
+     m_aspect_ratio = el->get_property<float>(_aspect_ratio_, false, 0.0f, offset(m_aspect_ratio));
++    m_filter = el->get_property<std::string>(_filter_, false, "", offset(m_filter));
++    if(m_filter == "none")
++    {
++        m_filter.clear();
++    }
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+     m_transform = el->get_property<length_vector>(_transform_, false, {}, offset(m_transform));
+     for(auto& length : m_transform)
+@@ -1012,6 +1019,7 @@
+     ret.emplace_back("container_type", css_values(container_type_strings).value_by_index(m_container_type));
+     ret.emplace_back("z_index", m_z_index.to_string());
+     ret.emplace_back("opacity", std::to_string(m_opacity));
++    ret.emplace_back("filter", m_filter.empty() ? "none" : m_filter);
+     ret.emplace_back("fill", m_fill.to_string());
+     ret.emplace_back("vertical_align", css_values(vertical_align_strings).value_by_index(m_vertical_align));
+     ret.emplace_back("float", css_values(element_float_strings).value_by_index(m_float));
+--- a/src/el_before_after.cpp
++++ b/src/el_before_after.cpp
+@@ -230,6 +230,9 @@
+             }
+             add_function(fnc, params);
+             fnc.clear();
++        } else if(chr == '/')
++        {
++            break; // what follows is for those who cannot see it
+         } else if(std::isspace(static_cast<unsigned char>(chr)))
+         {
+             if(!fnc.empty())
+--- a/src/el_image.cpp
++++ b/src/el_image.cpp
+@@ -22,6 +22,11 @@
+     return true;
+ }
+ 
++bool litehtml::el_image::has_only_shape() const
++{
++    return m_image_id && get_document()->container()->image_has_only_shape(*m_image_id);
++}
++
+ void litehtml::el_image::parse_attributes()
+ {
+     html_tag::parse_attributes();
+--- a/src/flex_item.cpp
++++ b/src/flex_item.cpp
+@@ -242,7 +242,7 @@
+         min_size = el->content_offset_width();
+     } else if(width.is_auto_or_none())
+     {
+-        min_size = el->get_intrinsic_min_size().width;
++        min_size = el->fills_width() ? self_size.render_width.value : el->get_intrinsic_min_size().width;
+     } else
+     {
+         min_size = std::min(el->get_intrinsic_min_size().width, width_value(width) + el->render_offset_width());
+@@ -296,7 +296,8 @@
+             break;
+         case flex_basis_fit_content:
+         case flex_basis_content:
+-            base_size = std::min(el->get_intrinsic_max_size().width, self_size.render_width.value);
++            base_size = el->fills_width() ? self_size.render_width.value
++                                          : std::min(el->get_intrinsic_max_size().width, self_size.render_width.value);
+             break;
+         case flex_basis_min_content:
+             base_size = el->get_intrinsic_min_size().width;
+@@ -463,7 +464,9 @@
+     } else
+     {
+         render_width =
+-            std::min(self_size.render_width.value, el->get_intrinsic_max_size().width) - el->render_offset_width();
++            std::min(self_size.render_width.value,
++                     el->fills_width() ? self_size.render_width.value : el->get_intrinsic_max_size().width) -
++            el->render_offset_width();
+         render_width = std::max(render_width, el->get_intrinsic_min_size().width - el->render_offset_width());
+     }
+ 
+--- a/src/flex_line.cpp
++++ b/src/flex_line.cpp
+@@ -483,7 +483,9 @@
+                 render_width = item->stretch_render_width;
+             } else
+             {
+-                render_width = std::min(self_size.render_width.value, item->el->get_intrinsic_max_size().width) -
++                render_width = std::min(self_size.render_width.value, item->el->fills_width()
++                                                                          ? self_size.render_width.value
++                                                                          : item->el->get_intrinsic_max_size().width) -
+                                item->el->render_offset_width();
+                 render_width =
+                     std::max(render_width, item->el->get_intrinsic_min_size().width - item->el->render_offset_width());
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -98,16 +98,22 @@
+ 
+     bool has_block_level = false;
+     bool has_inlines     = false;
++    bool has_content     = false; // an inline that is not space
++    bool has_out_of_flow = false;
+     for(const auto& el : m_children)
+     {
+         if(!el->src_el()->is_float())
+         {
+-            if(el->src_el()->is_block_box())
++            if(el->src_el()->css().is_out_of_flow())
++            {
++                has_out_of_flow = true;
++            } else if(el->src_el()->is_block_box())
+             {
+                 has_block_level = true;
+             } else if(el->src_el()->is_inline())
+             {
+-                has_inlines = true;
++                has_inlines  = true;
++                has_content |= !el->src_el()->is_white_space();
+             }
+         }
+         if(has_block_level && has_inlines)
+@@ -115,6 +121,8 @@
+             break;
+         }
+     }
++    // Out-of-flow boxes do not break the lines they are in; with nothing else they are placed as blocks.
++    has_block_level |= has_out_of_flow && !has_content;
+     // A multi-column container always flows its content as block level boxes, so inline runs are
+     // wrapped into anonymous blocks the same way a block formatting context does.
+     const bool is_multicol = src_el()->css().is_multicol_container();
+@@ -130,7 +138,7 @@
+         bool                 not_ws_added = false;
+         for(const auto& el : m_children)
+         {
+-            if(el->src_el()->is_inline())
++            if(el->src_el()->is_inline() || (not_ws_added && el->src_el()->css().is_out_of_flow()))
+             {
+                 inlines.push_back(el);
+                 if(!el->src_el()->is_white_space())
+--- a/src/render_image.cpp
++++ b/src/render_image.cpp
+@@ -28,6 +28,14 @@
+         sz.height = sz.width / std::abs(ratio);
+     }
+ 
++    if(sz.width > 0_px && src_el()->has_only_shape() &&
++       (containing_block_size.size_mode & containing_block_context::size_mode_content) == 0)
++    {
++        const pixel_t room = std::max(0_px, containing_block_size.width.value - content_offset_width());
++        sz.height          = sz.height * room / sz.width;
++        sz.width           = room;
++    }
++
+     m_pos.width  = sz.width;
+     m_pos.height = sz.height;
+ 
+@@ -291,6 +299,11 @@
+             intrinsic_height = std::max(intrinsic_height, *minimum);
+         }
+         intrinsic_width = intrinsic_height * sz.width / sz.height;
++    } else if(width.is_auto_or_none() && src_el()->has_only_shape())
++    {
++        // It takes the width there is, and asks for none.
++        intrinsic_width = 0_px;
++        sz.height       = 0_px;
+     }
+ 
+     // The intrinsic size is a content size, while the min/max sizes are box sizes: for a border-box
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -21,7 +21,8 @@
+                 func(el, litehtml::iterator_item_type_end_parent);
+             } else if(display == litehtml::display_inline_text || display == litehtml::display_inline_table ||
+                       display == litehtml::display_inline_block || display == litehtml::display_inline_flex ||
+-                      display == litehtml::display_inline_grid || style.get_float() != litehtml::float_none)
++                      display == litehtml::display_inline_grid || style.get_float() != litehtml::float_none ||
++                      (style.is_out_of_flow() && display != litehtml::display_none))
+             {
+                 func(el, litehtml::iterator_item_type_child);
+             }
+@@ -61,6 +62,17 @@
+         {
+         case iterator_item_type_child:
+             {
++                if(el->src_el()->css().is_out_of_flow())
++                {
++                    // It is after the space, which is not the last on its line for it.
++                    if(last_space)
++                    {
++                        callback(last_space, iterator_item_type_child);
++                        last_space = nullptr;
++                    }
++                    callback(el, item_type);
++                    return;
++                }
+                 // skip spaces to make rendering a bit faster
+                 if(skip_spaces)
+                 {
+@@ -122,7 +134,7 @@
+ }
+ 
+ litehtml::pixel_t litehtml::render_item_inline_context::_render_content(pixel_t /*x*/, pixel_t /*y*/,
+-                                                                        bool /*second_pass*/,
++                                                                        bool second_pass,
+                                                                         const containing_block_context& self_size,
+                                                                         formatting_context*             fmt_ctx)
+ {
+@@ -132,6 +144,7 @@
+         m_line_pool.push_back(std::move(line));
+     }
+     m_line_boxes.clear();
++    m_anchored.clear();
+     m_max_line_width = 0;
+ 
+     for_each_inline_impl(
+@@ -140,6 +153,11 @@
+             {
+             case iterator_item_type_child:
+                 {
++                    if(el->src_el()->css().is_out_of_flow())
++                    {
++                        anchor(el);
++                        break;
++                    }
+                     // place element into rendering flow
+                     place_inline(line_box_item(el), self_size, fmt_ctx);
+                 }
+@@ -184,10 +202,80 @@
+             m_pos.height = m_line_boxes.back().bottom();
+         }
+     }
++    place_anchored(second_pass, self_size, fmt_ctx);
+ 
+     return m_max_line_width;
+ }
+ 
++void litehtml::render_item_inline_context::anchor(const std::shared_ptr<render_item>& el)
++{
++    if(el->src_el()->css().get_display() == display_none)
++    {
++        return;
++    }
++    anchored_box box;
++    box.element = el;
++    int found   = 0;
++    for(auto line = m_line_boxes.rbegin(); line != m_line_boxes.rend() && found < 2; ++line)
++    {
++        const auto& items = line->items();
++        for(auto item = items.rbegin(); item != items.rend() && found < 2; ++item)
++        {
++            if(found == 0 || !item->get_el()->src_el()->is_white_space())
++            {
++                box.after[found].element = item->get_el().get();
++                box.after[found].type    = item->get_type();
++                ++found;
++            }
++        }
++    }
++    m_anchored.push_back(std::move(box));
++}
++
++void litehtml::render_item_inline_context::place_anchored(bool second_pass, const containing_block_context& self_size,
++                                                          formatting_context* fmt_ctx)
++{
++    for(const auto& box : m_anchored)
++    {
++        const line_box* in = nullptr;
++        pixel_t         x  = 0_px;
++        pixel_t         y  = 0_px;
++        for(const auto& after : box.after)
++        {
++            for(auto line = m_line_boxes.rbegin(); line != m_line_boxes.rend() && after.element && !in; ++line)
++            {
++                for(const auto& item : line->items())
++                {
++                    if(item.get_el().get() == after.element && item.get_type() == after.type)
++                    {
++                        in = &*line;
++                        x  = item.right();
++                    }
++                }
++            }
++        }
++        if(!box.element->src_el()->css().is_static_inline())
++        {
++            // of the block level: below the line it is in
++            x = 0_px;
++            y = in ? in->bottom() : 0_px;
++        } else if(in)
++        {
++            y = in->top();
++        } else if(!m_line_boxes.empty() && !m_line_boxes.front().items().empty())
++        {
++            x = m_line_boxes.front().items().front().left();
++            y = m_line_boxes.front().top();
++        }
++        if(!second_pass)
++        {
++            box.element->render(x, y, self_size, fmt_ctx);
++        }
++        box.element->pos().x = x + box.element->content_offset_left();
++        box.element->pos().y = y + box.element->content_offset_top();
++    }
++}
++
+ void litehtml::render_item_inline_context::fix_line_width(element_float flt, const containing_block_context& self_size,
+                                                           formatting_context* fmt_ctx)
+ {
+@@ -473,6 +561,10 @@
+         {
+             box.y_shift(add);
+         }
++        for(auto& box : m_anchored)
++        {
++            box.element->y_shift(add);
++        }
+     }
+ }
+ 
+@@ -542,6 +634,10 @@
+             {
+             case iterator_item_type_child:
+                 {
++                    if(el->src_el()->css().is_out_of_flow())
++                    {
++                        return;
++                    }
+                     if(skip_spaces)
+                     {
+                         if(el->src_el()->is_white_space())
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -62,12 +62,22 @@
+             mask.get_layers(pos, el->src_el().get(), el, layers);
+             container->push_mask(hdc, layers);
+         }
++        const std::string& filter   = el->src_el()->css().get_filter();
++        const bool         filtered = !filter.empty() && el->creates_stacking_context();
++        if(filtered)
++        {
++            container->push_filter(hdc, filter);
++        }
+         if(el->is_visible())
+         {
+             el->src_el()->draw(hdc, x, y, clip, draw_clipping, el);
+         }
+         el->draw_stacking_context(hdc, x, y, clip, el->creates_stacking_context(), cur_clipping, abs_clipping,
+                                   fixed_clipping);
++        if(filtered)
++        {
++            container->pop_filter(hdc);
++        }
+         if(masked)
+         {
+             container->pop_mask(hdc);
+@@ -748,7 +758,8 @@
+     split_inlines_result ret;
+     for(const auto& child : m_children)
+     {
+-        if(child->src_el()->is_block_box() && child->src_el()->css().get_float() == float_none)
++        if(child->src_el()->is_block_box() && child->src_el()->css().get_float() == float_none &&
++           !child->src_el()->css().is_out_of_flow())
+         {
+             std::get<0>(ret) = clone();
+             std::get<1>(ret) = child;
+@@ -1615,6 +1626,11 @@
+     {
+         return true;
+     }
++    // https://drafts.fxtf.org/filter-effects/#FilterProperty: so does a filter
++    if(!css.get_filter().empty() && supports_atomic_painting(css))
++    {
++        return true;
++    }
+     return false;
+ }
+ 
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -1546,6 +1546,27 @@
+                 break;
+             }
+ 
++        case _filter_:
++            // https://drafts.fxtf.org/filter-effects/#FilterProperty
++            {
++                bool valid = !value.empty();
++                for(const auto& tok : value)
++                {
++                    valid = valid && (tok.type == WHITESPACE || (value.size() == 1 && tok.ident() == "none") ||
++                                      tok.type == URL ||
++                                      (tok.type == CV_FUNCTION &&
++                                       is_one_of(lowcase(tok.name()), "blur", "brightness", "contrast", "drop-shadow",
++                                                 "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia",
++                                                 "url")));
++                }
++                if(valid)
++                {
++                    str = get_repr(value, 0, -1, true);
++                    add_parsed_property(name, property_value(str, important));
++                }
++                break;
++            }
++
+         case _content_:
+             // TODO: parse it properly here
+             str = get_repr(value, 0, -1, true);
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -50,6 +50,8 @@
+         box_sizing       m_box_sizing  = box_sizing_content_box;
+         css_length       m_z_index     = 0;
+         float            m_opacity     = 1.0f;
++        std::string      m_filter;                 // empty: none
++        bool             m_static_inline = false; // out of flow, and inline before that
+         // Alternating x/y translations; an empty list is transform:none.
+         length_vector           m_transform;
+         vertical_align          m_vertical_align = va_baseline;
+@@ -211,6 +213,23 @@
+             return m_z_index.is_predefined();
+         }
+ 
++        const std::string& get_filter() const
++        {
++            return m_filter;
++        }
++
++        // position: absolute or fixed
++        bool is_out_of_flow() const
++        {
++            return m_el_position == element_position_absolute || m_el_position == element_position_fixed;
++        }
++        // An out-of-flow box whose display was of the inline level: it starts where it would have been on
++        // its line, and others below it.
++        bool is_static_inline() const
++        {
++            return m_static_inline;
++        }
++
+         float get_opacity() const;
+         void  set_opacity(float mOpacity);
+ 
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -53,6 +53,11 @@
+                                                     const litehtml::clipping* clip)                              = 0;
+         virtual litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl,
+                                               bool redraw_on_ready)                                              = 0;
++        // Whether an image states its shape and no size (an SVG with only a viewBox): it is as wide as there is room.
++        virtual bool image_has_only_shape(litehtml::uint_ptr /*image_id*/)
++        {
++            return false;
++        }
+         virtual void               get_image_size(litehtml::uint_ptr image_id, litehtml::size& sz)               = 0;
+         virtual void draw_image(litehtml::uint_ptr hdc, const background_layer& layer, litehtml::uint_ptr image_id,
+                                 const litehtml::clipping* clip)                                                  = 0;
+@@ -119,6 +124,10 @@
+         virtual void push_mask(litehtml::uint_ptr /*hdc*/, const std::vector<mask_layer>& /*layers*/) {}
+         virtual void pop_mask(litehtml::uint_ptr /*hdc*/) {}
+ 
++        // What is drawn between the two goes through a CSS filter (the text of the property's value).
++        virtual void push_filter(litehtml::uint_ptr /*hdc*/, const std::string& /*filter*/) {}
++        virtual void pop_filter(litehtml::uint_ptr /*hdc*/) {}
++
+         // Draw the dropdown marker of a one-line select (a down-pointing chevron) inside pos.
+         virtual void draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                           const litehtml::web_color& color, const litehtml::clipping* clip) = 0;
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -218,6 +218,11 @@
+         virtual bool set_pseudo_class(string_id cls, bool add);
+         virtual bool set_class(const char* pclass, bool add);
+         virtual bool is_replaced() const;
++        // A picture of a shape without a size
++        virtual bool has_only_shape() const
++        {
++            return false;
++        }
+         virtual void compute_styles(bool recursive = true);
+         // For a control text is typed into: the place in its text (a byte offset) nearest to a point of its content box.
+         virtual std::optional<size_t> text_offset_at(pixel_t /*x*/, pixel_t /*y*/) { return std::nullopt; }
+--- a/include/litehtml/el_image.h
++++ b/include/litehtml/el_image.h
+@@ -17,6 +17,7 @@
+         el_image(const document::ptr& doc);
+ 
+         bool is_replaced() const override;
++        bool has_only_shape() const override;
+         void parse_attributes() override;
+         void compute_styles(bool recursive = true) override;
+         void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+--- a/include/litehtml/render_inline_context.h
++++ b/include/litehtml/render_inline_context.h
+@@ -43,6 +43,21 @@
+         // Line boxes recycled from a previous layout pass, so their item storage is reused.
+         std::vector<litehtml::line_box> m_line_pool;
+         pixel_t                         m_max_line_width;
++        // Out-of-flow boxes among the lines, and what each comes after: an item of a line, and in case that one
++        // goes (a space at the end of a line) the one before that is not a space.
++        struct anchored_box
++        {
++            std::shared_ptr<render_item> element;
++            struct
++            {
++                const render_item*          element = nullptr;
++                line_box_item::element_type type    = line_box_item::type_text_part;
++            } after[2];
++        };
++        std::vector<anchored_box> m_anchored;
++
++        void anchor(const std::shared_ptr<render_item>& el);
++        void place_anchored(bool second_pass, const containing_block_context& self_size, formatting_context* fmt_ctx);
+ 
+         void    calc_intrinsic_size() override;
+         pixel_t _render_content(pixel_t x, pixel_t y, bool second_pass, const containing_block_context& self_size,
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -200,6 +200,13 @@
+             }
+         }
+ 
++        // A picture of a shape without a size, and none given: it takes the width there is.
++        bool fills_width() const
++        {
++            return css().get_width().is_auto_or_none() && css().get_height().is_auto_or_none() &&
++                   src_el()->has_only_shape();
++        }
++
+         const size& get_intrinsic_max_size() const
+         {
+             return m_intrinsic_max_size;
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -90,7 +90,7 @@
+ 
+         _white_space_, _text_align_, _vertical_align_, _color_, _width_, _height_, _min_width_, _min_height_,
+         _max_width_, _max_height_, _position_, _overflow_, _display_, _visibility_, _appearance_, _box_sizing_,
+-        _z_index_, _opacity_, _float_, _clear_, _text_indent_, _letter_spacing_, _top_, _right_, _bottom_, _left_, _cursor_, _content_,
++        _z_index_, _opacity_, _filter_, _float_, _clear_, _text_indent_, _letter_spacing_, _top_, _right_, _bottom_, _left_, _cursor_, _content_,
+         _quotes_, _border_collapse_, _table_layout_, _empty_cells_, _text_transform_,
+ 
+         _flex_, _flex_flow_, _flex_direction_, _flex_wrap_, _justify_content_, _align_items_, _align_content_,

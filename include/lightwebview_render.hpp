@@ -33,6 +33,7 @@ struct Image {
     int width = 0, height = 0;
     std::vector<uint8_t> rgba;
     float density = 1;  // pixels per CSS pixel (SVG documents are drawn at more than their CSS size)
+    bool shape_only = false;  // an SVG document with a viewBox and no size: as wide as there is room
 };
 
 struct FontInfo {
