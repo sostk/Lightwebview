@@ -1,0 +1,216 @@
+Matching skips the selectors that need a class, id or tag none of the ancestors has (as browsers do, with counters in
+place of a Bloom filter).
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -100,6 +100,7 @@
+         // The parsed stylesheets come from a cache shared by documents of the same container; these keep the
+         // cache entries alive while the stylesheets above point into them (selectors point at their layers).
+         litehtml::shared_ptr<const void>   m_css_hold[2];
++        ancestor_filter               m_ancestors;
+         litehtml::size                m_size;
+         std::optional<pixel_t>        m_render_width;
+         position::vector              m_fixed_boxes;
+@@ -146,6 +147,10 @@
+         document(document_container* objContainer);
+         virtual ~document();
+ 
++        ancestor_filter& ancestors()
++        {
++            return m_ancestors;
++        }
+         document_container* container() const
+         {
+             return m_container;
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -65,6 +65,8 @@
+         void        remove_attr(const char* name) override;
+         const char* get_attr(const char* name, const char* def = nullptr) const override;
+         void        apply_stylesheet(const litehtml::css& stylesheet) override;
++        // Counts this element among the ancestors (by 1), or no longer (by -1).
++        void        count_as_ancestor(ancestor_filter& filter, int by) const;
+         void rule_added(size_t at) override
+         {
+             if(at < m_attr_style_position)
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -2,6 +2,7 @@
+ #define LITEHTML_STYLESHEET_H
+ 
+ #include "pointers.h"
++#include <array>
+ #include <unordered_map>
+ #include <cstdint>
+ #include <utility>
+@@ -82,12 +83,48 @@
+         std::uint32_t order = 0;
+     };
+ 
++    // What the elements around an element are, as its style is matched: a counter for each class, id and tag among
++    // them. A selector that needs one that is not there cannot match, whatever the rest of it says, and no
++    // ancestor has to be looked at. (Two names may share a counter: then it is looked at in vain.)
++    struct ancestor_filter
++    {
++        static constexpr size_t size = 4096;
++        // What a selector needs of the ancestors; 0: nothing (more).
++        using needs = std::array<std::uint16_t, 4>;
++
++        std::array<std::uint16_t, size> counts{};
++        int                             depth = 0; // of the elements being matched, 0: none
++
++        // Never 0. what: 0 for a class, 1 for an id, 2 for a tag.
++        static std::uint16_t key(string_id name, unsigned what)
++        {
++            return static_cast<std::uint16_t>((static_cast<unsigned>(name) * 3u + what) % (size - 1) + 1);
++        }
++
++        bool may_match(const needs& n) const
++        {
++            for(auto k : n)
++            {
++                if(k == 0)
++                {
++                    return true;
++                }
++                if(counts[k] == 0)
++                {
++                    return false;
++                }
++            }
++            return true;
++        }
++    };
++
+     // Positions in css::selectors() of the selectors that can match an element, by the first part of their
+     // rightmost compound selector: a class, else an id, else an attribute it requires, else a tag, else any element. Matching an element visits its
+     // buckets instead of every selector (stylesheets of real sites have thousands).
+     struct css_selector_index
+     {
+         size_t                                               count = 0; // selectors() size it was made for
++        std::vector<ancestor_filter::needs>                  needs; // by the same positions
+         std::vector<std::uint32_t>                           universal;
+         std::unordered_map<int, std::vector<std::uint32_t>> by_class;
+         std::unordered_map<int, std::vector<std::uint32_t>> by_tag;
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -206,8 +206,40 @@
+         return nullptr;
+     }
+ 
++    void litehtml::html_tag::count_as_ancestor(ancestor_filter& filter, int by) const
++    {
++        const auto count = [&](std::uint16_t key) {
++            filter.counts[key] = static_cast<std::uint16_t>(filter.counts[key] + by);
++        };
++        for(auto cls : m_classes)
++        {
++            count(ancestor_filter::key(cls, 0));
++        }
++        if(m_id != empty_id)
++        {
++            count(ancestor_filter::key(m_id, 1));
++        }
++        count(ancestor_filter::key(m_tag, 2));
++    }
++
+     void litehtml::html_tag::apply_stylesheet(const litehtml::css& stylesheet)
+     {
++        const document::ptr doc       = get_document();
++        ancestor_filter&    ancestors = doc->ancestors();
++        // The outermost of the elements matched now: what it is in counts from the start.
++        const auto          count_outer = [&](int by) {
++            if(ancestors.depth == 0)
++            {
++                for(auto el = parent(); el; el = el->parent())
++                {
++                    if(const auto* tag = dynamic_cast<const html_tag*>(el.get()))
++                    {
++                        tag->count_as_ancestor(ancestors, by);
++                    }
++                }
++            }
++        };
++        count_outer(1);
+         const auto& all = stylesheet.selectors();
+         // The selectors that can match, in stylesheet order: this element's buckets of the index, merged.
+         std::vector<std::uint32_t> candidates;
+@@ -261,6 +293,10 @@
+                         continue;
+                     }
+                 }
++                if(index && !ancestors.may_match(index->needs[candidates[ci]]))
++                {
++                    continue;
++                }
+             }
+ 
+             uint32_t apply = select(*sel, false);
+@@ -341,6 +377,8 @@
+             }
+         }
+ 
++        count_as_ancestor(ancestors, 1);
++        ancestors.depth++;
+         for(auto& el : m_children)
+         {
+             if(el->css().get_display() != display_inline_text)
+@@ -348,6 +386,9 @@
+                 el->apply_stylesheet(stylesheet);
+             }
+         }
++        ancestors.depth--;
++        count_as_ancestor(ancestors, -1);
++        count_outer(-1);
+     }
+ 
+     void litehtml::html_tag::get_content_size(size& sz, pixel_t max_width)
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -546,6 +546,34 @@
+         }
+     }
+ 
++    // The classes, ids and tags a selector needs among the ancestors of the element it matches.
++    static ancestor_filter::needs ancestors_needed(const css_selector& selector)
++    {
++        ancestor_filter::needs out{};
++        size_t                 n    = 0;
++        const css_selector*    from = &selector;
++        for(const css_selector* s = selector.m_left.get(); s && n < out.size(); from = s, s = s->m_left.get())
++        {
++            // A sibling's ancestors are the element's own; the sibling itself is not one.
++            if(from->m_combinator != combinator_descendant && from->m_combinator != combinator_child)
++            {
++                continue;
++            }
++            for(const auto& a : s->m_right.m_attrs)
++            {
++                if(n < out.size() && (a.type == select_class || a.type == select_id))
++                {
++                    out[n++] = ancestor_filter::key(a.name, a.type == select_class ? 0 : 1);
++                }
++            }
++            if(n < out.size() && s->m_right.m_tag != star_id)
++            {
++                out[n++] = ancestor_filter::key(s->m_right.m_tag, 2);
++            }
++        }
++        return out;
++    }
++
+     void css::sort_selectors()
+     {
+         // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
+@@ -579,6 +607,11 @@
+ 
+         auto index   = litehtml::make_shared<css_selector_index>();
+         index->count = m_selectors.size();
++        index->needs.reserve(m_selectors.size());
++        for(const auto& sel : m_selectors)
++        {
++            index->needs.push_back(ancestors_needed(*sel));
++        }
+         for(std::uint32_t i = 0; i < m_selectors.size(); i++)
+         {
+             const auto& r = m_selectors[i]->m_right;
