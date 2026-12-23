@@ -468,7 +468,7 @@ class View : public litehtml::document_container {
     ~View() override { litehtml::css_cache_forget(this); }  // a later View may get this address
 
     Frame *frame() const { return frame_; }
-    std::shared_ptr<litehtml::document> doc() const { return doc_; }
+    litehtml::shared_ptr<litehtml::document> doc() const { return doc_; }
 
     // Builds the tree again if the DOM changed and lays it out at `width`. True if anything was redone.
     bool ensure(float width, float viewport_height) {
@@ -538,12 +538,12 @@ class View : public litehtml::document_container {
     // --- elements that scroll ------------------------------------------------------------------------
     // litehtml draws and places what is in one by its scroll position; which it is scrolled to is kept here by
     // node, as the elements are built again.
-    std::shared_ptr<litehtml::render_item> scroll_item(lxb_dom_node_t *node) const {
+    litehtml::shared_ptr<litehtml::render_item> scroll_item(lxb_dom_node_t *node) const {
         auto it = el_of_.find(node);
         auto ri = it != el_of_.end() ? it->second->get_render_item() : nullptr;
         return ri && ri->uses_overflow_scroll_view() ? ri : nullptr;
     }
-    lxb_dom_node_t *node_of(const std::shared_ptr<litehtml::render_item> &ri) const {
+    lxb_dom_node_t *node_of(const litehtml::shared_ptr<litehtml::render_item> &ri) const {
         auto it = node_of_.find(ri->src_el().get());
         return it != node_of_.end() ? it->second : nullptr;
     }
@@ -776,7 +776,7 @@ class View : public litehtml::document_container {
     };
     // What a render item adds to its descendants' positions: its own and its ancestors' (litehtml's
     // get_placement, which stops at a viewport-fixed one).
-    litehtml::position offset_of(const std::shared_ptr<litehtml::render_item> &ri, Placements &m) {
+    litehtml::position offset_of(const litehtml::shared_ptr<litehtml::render_item> &ri, Placements &m) {
         if (!ri) return {};
         if (auto it = m.offset.find(ri.get()); it != m.offset.end()) return it->second;
         litehtml::position o = ri->calc_placement();
@@ -791,7 +791,7 @@ class View : public litehtml::document_container {
         get_viewport(vp);
         return litehtml::position(vp.left(), vp.top(), 0, 0);
     }
-    litehtml::position placement(const std::shared_ptr<litehtml::render_item> &ri, Placements *m) {
+    litehtml::position placement(const litehtml::shared_ptr<litehtml::render_item> &ri, Placements *m) {
         if (m == nullptr) return ri->get_placement();
         litehtml::position p = ri->pos();
         const litehtml::position up = ri->is_viewport_fixed() ? viewport_origin() : offset_of(ri->parent(), *m);
@@ -1728,7 +1728,7 @@ class View : public litehtml::document_container {
     }
     void set_caption(const char *caption) override { title_ = caption != nullptr ? caption : ""; }
     void set_base_url(const char *) override {}
-    void link(const std::shared_ptr<litehtml::document> &, const litehtml::element::ptr &) override {}
+    void link(const litehtml::shared_ptr<litehtml::document> &, const litehtml::element::ptr &) override {}
     void on_anchor_click(const char *, const litehtml::element::ptr &) override {}
     void on_mouse_event(const litehtml::element::ptr &, litehtml::mouse_event) override {}
     void set_cursor(const char *) override {}
@@ -1756,10 +1756,10 @@ class View : public litehtml::document_container {
         viewport = litehtml::position(0, 0, width_ > 0 ? width_ : page_.b.opt.viewport_width, vh_ > 0 ? vh_ : page_.b.opt.viewport_height);
     }
     litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &,
-                                          const std::shared_ptr<litehtml::document> &doc) override {
+                                          const litehtml::shared_ptr<litehtml::document> &doc) override {
         if (!std::strcmp(tag, "video") || !std::strcmp(tag, "audio") || !std::strcmp(tag, "iframe") || !std::strcmp(tag, "frame") ||
             !std::strcmp(tag, "embed") || !std::strcmp(tag, "canvas")) {
-            return std::make_shared<litehtml::el_image>(doc);
+            return litehtml::make_shared<litehtml::el_image>(doc);
         }
         return nullptr;
     }
@@ -1787,7 +1787,7 @@ class View : public litehtml::document_container {
         return origin_;
     }
     void end_fixed(litehtml::uint_ptr) override { leave_anchor(); }
-    void begin_sticky(litehtml::uint_ptr, const std::shared_ptr<litehtml::render_item> &el, const litehtml::position &box,
+    void begin_sticky(litehtml::uint_ptr, const litehtml::shared_ptr<litehtml::render_item> &el, const litehtml::position &box,
                       const litehtml::position &limit) override {
         Anchor in = anchors_.back();
         const int outer = in.stick;
@@ -1834,7 +1834,7 @@ class View : public litehtml::document_container {
     }
     // In an element that scrolls (or cuts) its content, a sticky box sticks to that and not to the page;
     // the engine does not scroll those.
-    static bool in_scroller(const std::shared_ptr<litehtml::render_item> &el) {
+    static bool in_scroller(const litehtml::shared_ptr<litehtml::render_item> &el) {
         for (auto p = el->parent(); p && p->parent(); p = p->parent())  // (the root's own is the viewport's)
             if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
         return false;
@@ -2145,7 +2145,7 @@ class View : public litehtml::document_container {
 
     Page::Impl &page_;
     Frame *frame_;
-    std::shared_ptr<litehtml::document> doc_;
+    litehtml::shared_ptr<litehtml::document> doc_;
     uint64_t built_version_ = ~0ull, built_gen_ = ~0ull;
     lxb_html_document_t *built_doc_ = nullptr;
     float width_ = 0, vh_ = 0;
@@ -2180,7 +2180,7 @@ void View::build() {
     root_tree_.clear();
     styled_.clear();
     background_ = Color{255, 255, 255, 255};
-    doc_ = std::make_shared<litehtml::document>(this);
+    doc_ = litehtml::make_shared<litehtml::document>(this);
     lxb_dom_node_t *root = lxb_dom_interface_node(frame_->doc);
     // A doctype means standards mode, as browsers decide it (closely enough).
     bool doctype = false;
@@ -2605,13 +2605,13 @@ bool View::update() {
                 split_text(
                     text.c_str(),
                     [&](const char *word) {
-                        auto t = std::make_shared<litehtml::el_text>(word, doc);
+                        auto t = litehtml::make_shared<litehtml::el_text>(word, doc);
                         node_of_[t.get()] = c->parent;
                         l.kids.push_back(t);
                         l.added.push_back(t);
                     },
                     [&](const char *space) {
-                        auto t = std::make_shared<litehtml::el_space>(space, doc);
+                        auto t = litehtml::make_shared<litehtml::el_space>(space, doc);
                         node_of_[t.get()] = c->parent;
                         l.kids.push_back(t);
                         l.added.push_back(t);
@@ -2829,19 +2829,19 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             auto doc = doc_;
             if (raw) {
                 if (ptag == "style") text = own_css(std::move(text));
-                auto t = std::make_shared<litehtml::el_text>(text.c_str(), doc);
+                auto t = litehtml::make_shared<litehtml::el_text>(text.c_str(), doc);
                 into->appendChild(t);
                 continue;
             }
             split_text(
                 text.c_str(),
                 [&](const char *word) {
-                    auto t = std::make_shared<litehtml::el_text>(word, doc);
+                    auto t = litehtml::make_shared<litehtml::el_text>(word, doc);
                     node_of_[t.get()] = c->parent;
                     into->appendChild(t);
                 },
                 [&](const char *space) {
-                    auto t = std::make_shared<litehtml::el_space>(space, doc);
+                    auto t = litehtml::make_shared<litehtml::el_space>(space, doc);
                     node_of_[t.get()] = c->parent;
                     into->appendChild(t);
                 });
