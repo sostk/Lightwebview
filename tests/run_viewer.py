@@ -66,6 +66,11 @@ def make_fonts():
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        if self.path.endswith("?cors"):  # canvas-live.html: a picture other sites may read
+            self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
     def log_message(self, *args):
         pass
 
@@ -241,6 +246,34 @@ CASES = [
       r"ratio 18: 320x100\n",
       r"all: undefined,true,false,true,true,false\n"]),
     ("shadows.html", "wait@800,F13", [r"shadows ready"]),
+    # What scripts read of a 2D canvas, as Chrome gives it (its pixels below); then one drawn on every frame, and
+    # what may be read of one with another site's picture.
+    ("canvas.html", "wait@1000,wait@1000,F13",
+     [r"canvas: red \[255,0,0,255\] hole \[0,0,0,0\] half \[0,0,255,128\] both \[0,0,255,160\]\n",
+      r"canvas: fill #663399 #663399 rgba\(1, 2, 3, 0\.4\) font 10px sans-serif\n",
+      r"canvas: same true true \[object CanvasGradient\] \[object CanvasRenderingContext2D\]\n",
+      r"canvas: restored 1 true\n",
+      r"canvas: measure 108\.6 15 3 18\n",
+      r"canvas: in true false true false\n",
+      r"canvas: dash \[1,2,3,1,2,3\]\n",
+      r"canvas: matrix matrix\(2, 0, 0, 3, 5, 6\) true\n",
+      r"canvas: zero IndexSizeError\n",
+      r"canvas: arc IndexSizeError\n",
+      r"canvas: stop IndexSizeError\n",
+      r"canvas: color SyntaxError\n",
+      r"canvas: image TypeError\n",
+      r"canvas: pattern SyntaxError\n",
+      r"canvas: new TypeError\n",
+      r"canvas: size 300 150 data:image/png;base64,iVBORw0K true\n",
+      r"canvas: box 204 104\n",
+      r"canvas: cleared \[0,0,0,0\] 1 true\n",
+      r"canvas: png back 4 2 \[18,52,86,255\]\n",
+      r"canvas: blob image/png 4 2 \[18,52,86,255\]\n",
+      r"canvas: blob image 4 \[18,52,86,255\]\n",
+      r"canvas: done\n"]),
+    ("canvas-live.html", "wait@1000,wait@1000,wait@1000,wait@1000,F13",
+     [r"own read,read,read,read\n", r"other SecurityError,SecurityError,SecurityError,read\n", r"pattern SecurityError,SecurityError,SecurityError,read\n",
+      r"shared read,read,read,read\n", r"shared, not asked SecurityError,SecurityError,SecurityError,read\n", r"live: done\n"]),
     # The bundled families in their styles, then pages' own fonts in each format (widths as Chrome has them, but
     # for kerning; "Fits" is Arial, which Chrome on Linux has not).
     ("fonts.html", "wait@1200,F13", [r"fonts: 242\.2x\S+ 200\.1x\S+ 112\.2x\S+ 103\.4x\S+ 113\.3x\S+ 186\.1x\S+ 103\.9x\S+ 101\.6x\S+ 101\.7x\S+ 192\.0x\S+ 132\.0x\S+ 156\.0x\S+ 211\.2x\S+ 191\.6x"]),
@@ -288,7 +321,9 @@ CASES = [
 ]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"shadows.html": [(110, 125, (198, 198, 198)), (32, 80, (224, 224, 224)), (232, 80, (186, 213, 241)), (385, 130, (254, 254, 255)), (585, 90, (204, 0, 0)), (500, 80, (255, 255, 255)), (650, 45, (155, 155, 155)), (710, 80, (255, 255, 255)), (837, 80, (0, 170, 0)), (910, 140, (197, 197, 197)), (43, 240, (0, 153, 204)), (252, 226, (156, 156, 156)), (790, 408, (185, 185, 185)), (1150, 300, (216, 216, 216)), (432, 300, (208, 208, 208)), (36, 360, (243, 222, 255))],
+PIXELS = {"canvas.html": [(20, 20, (255, 0, 0)), (40, 40, (255, 255, 255)), (100, 20, (127, 127, 255)), (280, 20, (255, 165, 0)), (360, 40, (255, 255, 255)), (440, 40, (128, 0, 128)), (40, 200, (250, 250, 8)), (120, 200, (198, 209, 220)), (200, 175, (133, 0, 255)), (456, 212, (0, 0, 255)), (520, 180, (0, 136, 255)), (520, 220, (255, 136, 0)), (40, 280, (153, 51, 153)), (600, 280, (120, 120, 0)), (47, 360, (85, 153, 217)), (127, 365, (212, 229, 246)), (287, 360, (192, 89, 74)), (367, 350, (235, 115, 83)), (607, 360, (226, 191, 240)), (207, 435, (39, 58, 68)), (447, 435, (42, 89, 74)), (607, 435, (212, 153, 215)), (47, 515, (91, 25, 42)), (287, 515, (158, 63, 176)), (660, 20, (221, 0, 0)), (800, 80, (255, 221, 0))],
+          "canvas-live.html": [(600, 300, (0, 170, 0))],
+          "shadows.html": [(110, 125, (198, 198, 198)), (32, 80, (224, 224, 224)), (232, 80, (186, 213, 241)), (385, 130, (254, 254, 255)), (585, 90, (204, 0, 0)), (500, 80, (255, 255, 255)), (650, 45, (155, 155, 155)), (710, 80, (255, 255, 255)), (837, 80, (0, 170, 0)), (910, 140, (197, 197, 197)), (43, 240, (0, 153, 204)), (252, 226, (156, 156, 156)), (790, 408, (185, 185, 185)), (1150, 300, (216, 216, 216)), (432, 300, (208, 208, 208)), (36, 360, (243, 222, 255))],
           "dialog.html": [(60, 690, (128, 128, 255)), (660, 390, (204, 255, 204))],  # the backdrop over the page, under the dialog
           "svg-css.html": [(60, 60, (178, 178, 255)), (158, 60, (255, 255, 255)), (118, 58, (255, 99, 71)), (260, 60, (46, 125, 50)),
                            (340, 60, (185, 208, 236)), (380, 60, (255, 255, 255)), (420, 60, (255, 215, 0)), (468, 60, (0, 0, 0)),

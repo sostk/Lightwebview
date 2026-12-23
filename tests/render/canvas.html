@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>canvas</title>
+<style>body{margin:0;background:#fff}canvas{display:block}#fit{position:absolute;left:640px;top:0;width:200px;border:2px solid #333}</style>
+<canvas id="c" width="640" height="640"></canvas>
+<canvas id="fit" width="100" height="50">not shown</canvas>
+<img id="logo" src="logo.png" style="display:none">
+<script>
+const log = (...a) => console.log('canvas:', a.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' '));
+const c = document.getElementById('c'), x = c.getContext('2d');
+const cell = (i, draw) => { x.save(); x.translate((i % 8) * 80, Math.floor(i / 8) * 80); draw(x); x.restore(); };
+const px = (cx, cy) => Array.from(x.getImageData(cx, cy, 1, 1).data);
+const grid = [
+  // 0-7: rectangles, paths, winding
+  (g) => { g.fillStyle = 'red'; g.fillRect(10, 10, 60, 60); g.clearRect(30, 30, 20, 20); },
+  (g) => { g.fillStyle = 'rgba(0,0,255,.5)'; g.fillRect(10.5, 10.25, 50, 50); g.globalAlpha = .5; g.fillRect(30, 30, 40, 40); },
+  (g) => { g.lineWidth = 6; g.strokeStyle = '#0a0'; g.strokeRect(15, 15, 50, 50); },
+  (g) => { g.beginPath(); g.arc(40, 40, 30, 0, Math.PI * 1.5); g.fillStyle = 'orange'; g.fill(); g.stroke(); },
+  (g) => { g.beginPath(); for (let i = 0; i < 5; i++) g.lineTo(40 + 34 * Math.sin(i * 4 * Math.PI / 5), 40 - 34 * Math.cos(i * 4 * Math.PI / 5)); g.closePath(); g.fillStyle = 'purple'; g.fill('evenodd'); },
+  (g) => { g.beginPath(); for (let i = 0; i < 5; i++) g.lineTo(40 + 34 * Math.sin(i * 4 * Math.PI / 5), 40 - 34 * Math.cos(i * 4 * Math.PI / 5)); g.closePath(); g.fillStyle = 'purple'; g.fill(); },
+  (g) => { g.beginPath(); g.moveTo(5, 70); g.bezierCurveTo(5, 0, 75, 80, 75, 10); g.quadraticCurveTo(40, 0, 5, 70); g.fillStyle = 'teal'; g.fill(); },
+  (g) => { g.beginPath(); g.ellipse(40, 40, 34, 16, Math.PI / 5, 0, 7); g.fillStyle = 'navy'; g.fill(); },
+  // 8-15: joins, caps, dashes
+  ...['miter', 'round', 'bevel'].map((j) => (g) => { g.lineWidth = 14; g.lineJoin = j; g.beginPath(); g.moveTo(15, 65); g.lineTo(40, 20); g.lineTo(65, 65); g.stroke(); }),
+  ...['butt', 'round', 'square'].map((k) => (g) => { g.lineWidth = 14; g.lineCap = k; g.beginPath(); g.moveTo(20, 25); g.lineTo(60, 25); g.moveTo(20, 40); g.lineTo(55, 65); g.stroke(); }),
+  (g) => { g.lineWidth = 4; g.setLineDash([10, 5]); g.lineDashOffset = 3; g.strokeRect(10, 10, 60, 60); },
+  (g) => { g.lineWidth = 6; g.lineCap = 'round'; g.setLineDash([1, 10]); g.beginPath(); g.arc(40, 40, 28, 0, 2 * Math.PI); g.stroke(); },
+  // 16-23: gradients, patterns, shadows
+  (g) => { const p = g.createLinearGradient(10, 10, 70, 70); p.addColorStop(0, 'red'); p.addColorStop(.5, '#ff0'); p.addColorStop(1, 'rgba(0,0,255,0)'); g.fillStyle = p; g.fillRect(5, 5, 70, 70); },
+  (g) => { const p = g.createRadialGradient(30, 30, 5, 40, 40, 35); p.addColorStop(0, '#fff'); p.addColorStop(1, '#036'); g.fillStyle = p; g.fillRect(0, 0, 80, 80); },
+  (g) => { const p = g.createConicGradient(0, 40, 40); for (let i = 0; i <= 6; i++) p.addColorStop(i / 6, `hsl(${i * 60} 100% 50%)`); g.fillStyle = p; g.beginPath(); g.arc(40, 40, 35, 0, 7); g.fill(); },
+  (g) => { const t = document.createElement('canvas'); t.width = t.height = 10; const y = t.getContext('2d'); y.fillStyle = '#c00'; y.fillRect(0, 0, 5, 5); y.fillRect(5, 5, 5, 5); g.fillStyle = g.createPattern(t, 'repeat'); g.fillRect(5, 5, 70, 70); },
+  (g) => { g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 10; g.shadowOffsetX = 5; g.shadowOffsetY = 5; g.fillStyle = '#4c4'; g.fillRect(15, 15, 45, 45); },
+  (g) => { g.shadowColor = 'blue'; g.shadowOffsetX = 12; g.shadowOffsetY = 12; g.fillStyle = '#fc0'; g.beginPath(); g.arc(32, 32, 20, 0, 7); g.fill(); },
+  (g) => { g.beginPath(); g.arc(40, 40, 30, 0, 7); g.clip(); g.fillStyle = '#08f'; g.fillRect(0, 0, 80, 40); g.fillStyle = '#f80'; g.fillRect(0, 40, 80, 40); },
+  (g) => { g.beginPath(); g.roundRect(8, 8, 64, 64, [4, 12, 20, 32]); g.fillStyle = '#556'; g.fill(); },
+  // 24-31: transforms, images
+  (g) => { g.translate(40, 40); g.rotate(Math.PI / 6); g.scale(1.5, .75); g.fillStyle = '#939'; g.fillRect(-20, -20, 40, 40); g.lineWidth = 4; g.strokeRect(-20, -20, 40, 40); },
+  (g) => { g.drawImage(logo, 0, 0, 80, 80); },
+  (g) => { g.drawImage(logo, 4, 4, 16, 16, 8, 8, 64, 64); },
+  (g) => { g.imageSmoothingEnabled = false; g.drawImage(logo, 4, 4, 16, 16, 8, 8, 64, 64); },
+  (g) => { g.translate(40, 5); g.rotate(Math.PI / 4); g.drawImage(logo, 0, 0, 48, 48); },
+  (g) => { g.fillStyle = '#a00'; g.fill(new Path2D('M10 10 h 40 v 20 q 20 0 20 20 t -20 20 A 20 12 30 0 1 10 60 z')); },
+  (g) => { g.beginPath(); g.moveTo(10, 10); g.arcTo(70, 10, 70, 70, 30); g.lineTo(70, 70); g.lineWidth = 5; g.stroke(); },
+  (g) => { const d = g.createImageData(60, 60); for (let i = 0; i < 3600; i++) { d.data[i * 4] = i % 60 * 4; d.data[i * 4 + 1] = (i / 60 | 0) * 4; d.data[i * 4 + 3] = 255; } g.putImageData(d, 570, 250); },
+];
+const modes = ['source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color'];
+modes.forEach((m) => grid.push((g) => { const t = new OffscreenCanvas(80, 80), y = t.getContext('2d'); y.fillStyle = 'rgba(230,80,40,.8)'; y.fillRect(10, 10, 40, 40); y.globalCompositeOperation = m; y.fillStyle = '#2a7fd0'; y.beginPath(); y.arc(48, 48, 22, 0, 7); y.fill(); g.drawImage(t, 0, 0); }));
+const text = [
+  (g) => { g.font = '20px sans-serif'; g.fillText('Canvas', 5, 40); },
+  (g) => { g.font = 'bold 22px serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#06c'; g.fillText('Mid', 40, 40); },
+  (g) => { g.font = '18px sans-serif'; g.translate(15, 70); g.rotate(-Math.PI / 4); g.fillText('Turned', 0, 0); },
+  (g) => { g.font = 'bold 40px sans-serif'; g.lineWidth = 2; g.strokeText('Ab', 10, 55); },
+  (g) => { g.font = '16px sans-serif'; ['top', 'hanging', 'middle', 'alphabetic', 'bottom'].forEach((b, i) => { g.textBaseline = b; g.fillText('x', 5 + i * 14, 40); }); },
+  (g) => { g.font = '20px monospace'; g.textAlign = 'right'; g.fillText('squeezed text', 75, 40, 70); },
+];
+logo.decode().then(() => {
+  grid.forEach((d, i) => { try { cell(i, d); } catch (e) { log(i, String(e)); } });
+  text.forEach((d, i) => cell(56 + i, d));
+  // what scripts read
+  log('red', px(20, 20), 'hole', px(40, 40), 'half', px(100, 20), 'both', px(130, 55));
+  x.fillStyle = 'rebeccapurple'; const f1 = x.fillStyle; x.fillStyle = 'nonsense'; const f2 = x.fillStyle; x.fillStyle = 'rgba(1,2,3,.4)';
+  log('fill', f1, f2, x.fillStyle, 'font', x.font);
+  const grad = x.createLinearGradient(0, 0, 1, 1); x.fillStyle = grad; log('same', x.fillStyle === grad, grad instanceof CanvasGradient, String(grad), String(x));
+  x.save(); x.lineWidth = 9; x.fillStyle = 'red'; x.restore(); log('restored', x.lineWidth, x.fillStyle === grad);
+  x.font = '20px sans-serif'; const m = x.measureText('Hello, World');
+  log('measure', Math.round(m.width * 10) / 10, Math.round(m.actualBoundingBoxAscent), Math.round(m.actualBoundingBoxDescent), Math.round(m.fontBoundingBoxAscent));
+  x.beginPath(); x.rect(10, 10, 50, 50); log('in', x.isPointInPath(20, 20), x.isPointInPath(70, 20), x.isPointInStroke(10, 30), x.isPointInStroke(30, 30));
+  x.setLineDash([1, 2, 3]); log('dash', x.getLineDash()); x.setLineDash([]);
+  x.translate(5, 6); x.scale(2, 3); const t = x.getTransform(); log('matrix', String(t), t instanceof DOMMatrix); x.resetTransform();
+  for (const [n, fn] of [['zero', () => x.getImageData(0, 0, 0, 1)], ['arc', () => x.arc(0, 0, -1, 0, 1)], ['stop', () => grad.addColorStop(2, 'red')], ['color', () => grad.addColorStop(0, 'nope')], ['image', () => x.drawImage({}, 0, 0)], ['pattern', () => x.createPattern(c, 'x')], ['new', () => new CanvasRenderingContext2D()]]) { try { fn(); log(n, 'no error'); } catch (e) { log(n, e.name); } }
+  const e = document.createElement('canvas'); log('size', e.width, e.height, e.toDataURL().slice(0, 30), e.getContext('webgl') === null || true);
+  e.width = 4; e.height = 2; const y = e.getContext('2d'); y.fillStyle = '#123456'; y.fillRect(0, 0, 4, 2); y.lineWidth = 7;
+  const im = new Image(); im.onload = async () => {
+    e.width = e.width; log('cleared', Array.from(y.getImageData(0, 0, 1, 1).data), y.lineWidth, y.canvas === e);
+    y.drawImage(im, 0, 0); log('png back', im.width, im.height, Array.from(y.getImageData(3, 1, 1, 1).data));
+    e.toBlob(async (b) => {
+      const bm = await createImageBitmap(b); const o = new OffscreenCanvas(4, 2).getContext('2d'); o.drawImage(bm, 0, 0); log('blob', b.type, bm.width, bm.height, Array.from(o.getImageData(1, 1, 1, 1).data));
+      const u = URL.createObjectURL(b), bi = new Image(); bi.onload = () => { o.clearRect(0, 0, 9, 9); o.drawImage(bi, 0, 0); URL.revokeObjectURL(u); log('blob image', bi.naturalWidth, Array.from(o.getImageData(1, 1, 1, 1).data)); log('done'); }; bi.src = u;
+    });
+  }; im.src = e.toDataURL();
+  const f = document.getElementById('fit').getContext('2d'); f.fillStyle = '#fd0'; f.fillRect(0, 0, 100, 50); f.fillStyle = '#d00'; f.fillRect(0, 0, 50, 25);
+  const r = document.getElementById('fit').getBoundingClientRect(); log('box', r.width, r.height);
+});
+</script>
