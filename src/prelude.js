@@ -1960,7 +1960,13 @@
   W('setInterval', (fn, ms, ...args) => native.setTimer(fn, +ms || 0, true, args));
   W('clearTimeout', (id) => native.clearTimer(id));
   W('clearInterval', (id) => native.clearTimer(id));
-  W('requestAnimationFrame', (fn) => native.setTimer(() => fn(native.now()), 16, false, []));
+  // Sixty frames a second, counted from when the last began, not from when its work was done.
+  let frameAt = 0;
+  W('requestAnimationFrame', (fn) => {
+    const now = native.now();
+    if (now >= frameAt) frameAt = Math.max(frameAt + 1000 / 60, now);
+    return native.setTimer(() => fn(native.now()), Math.max(0, frameAt - now), false, []);
+  });
   W('cancelAnimationFrame', (id) => native.clearTimer(id));
   W('requestIdleCallback', (fn) => native.setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 1, false, []));
   W('cancelIdleCallback', (id) => native.clearTimer(id));
