@@ -1357,6 +1357,14 @@
     if (!t && this.head) { t = this.createElement('title'); this.head.appendChild(t); }
     if (t) t.textContent = toStr(v);
   });
+  // document.all: scripts tell null and undefined from other values by comparing with it.
+  const everything = native.documentAll;
+  Object.defineProperties(everything, {
+    length: { get: () => document.querySelectorAll('*').length },
+    item: { value: (i) => (/^\d+$/.test(String(i)) ? document.querySelectorAll('*')[i] || null : everything.namedItem(i)) },
+    namedItem: { value: (n) => document.getElementById(n) || [...document.querySelectorAll('[name]')].find((e) => e.getAttribute('name') === String(n)) || null },
+    [Symbol.iterator]: { value: () => document.querySelectorAll('*')[Symbol.iterator]() } });
+  define(D, 'all', () => everything);
   for (const [prop, sel] of [['scripts', 'script'], ['images', 'img'], ['links', 'a[href],area[href]'], ['forms', 'form'], ['embeds', 'embed'], ['plugins', 'embed'], ['anchors', 'a[name]']]) {
     define(D, prop, function () { return this.querySelectorAll(sel); });
   }

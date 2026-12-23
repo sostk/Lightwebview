@@ -61,6 +61,7 @@ iframe { border: 2px inset #eee; }
 video { background: #000; }
 audio:not([controls]), noscript, template { display: none; }
 slot { display: contents; }
+a:link { color: #0000ee; }
 [hidden] { display: none; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em; border: 3px solid #000; background: #fff; color: #000; }
 dialog:not([open]) { display: none; }
@@ -202,6 +203,7 @@ struct Page::Impl {
         std::shared_ptr<const Image> source, image;
     };
     std::map<std::pair<const Image *, uint32_t>, Tinted> tinted;
+    std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading;
@@ -1303,12 +1305,21 @@ class View : public litehtml::document_container {
         const litehtml::mask_layer &layer = m.layers[0];
         if (layer.source.type != litehtml::image::type_url || !layer.source.image_id) return;
         std::vector<Op> &ops = *out_;
-        for (size_t i = m.start; i < ops.size(); ++i)
-            if (ops[i].kind != Op::Kind::Fill) return;
         const size_t id = *layer.source.image_id;
         std::vector<Op> fills(std::make_move_iterator(ops.begin() + static_cast<std::ptrdiff_t>(m.start)),
                               std::make_move_iterator(ops.end()));
         ops.resize(m.start);
+        if (std::none_of(fills.begin(), fills.end(), [](const Op &op) { return op.kind == Op::Kind::Fill; })) {
+            ops.insert(ops.end(), std::make_move_iterator(fills.begin()), std::make_move_iterator(fills.end()));
+            return;  // no colour to cut out: drawn as it is
+        }
+        struct Rest {  // what is not a colour (a label for screen readers in an icon) is drawn as it is, after it
+            std::vector<Op> &ops, &all;
+            ~Rest() {
+                for (Op &op : all)
+                    if (op.kind != Op::Kind::Fill) ops.push_back(std::move(op));
+            }
+        } rest{ops, fills};
         if (id == 0 || id > page_.images.size() || page_.images[id - 1].kind != Page::Impl::ImageEntry::Kind::Url) return;
         const auto &mask = page_.images[id - 1].image;
         if (!mask || mask->width <= 0 || mask->height <= 0) return;  // not loaded (yet): nothing shows
@@ -1321,6 +1332,7 @@ class View : public litehtml::document_container {
         if (rx) x0 -= std::ceil((o.x - area.x) / o.w) * o.w;
         if (ry) y0 -= std::ceil((o.y - area.y) / o.h) * o.h;
         for (const Op &fill : fills) {
+            if (fill.kind != Op::Kind::Fill) continue;
             Box c = fill.box;  // the coloured box, within its own clip and the mask's painting area
             if (fill.clipped) intersect(c, fill.clip);
             intersect(c, area);
@@ -1363,6 +1375,123 @@ class View : public litehtml::document_container {
         }
         cache[{mask.get(), rgb}] = {mask, out};
         return out;
+    }
+
+    // System colours, and names litehtml lacks.
+    std::string resolve_color(const std::string &name) const override {
+        static const std::map<std::string, std::string> all{
+            {"canvas", "#fff"}, {"canvastext", "#000"}, {"linktext", "#0000ee"}, {"visitedtext", "#551a8b"}, {"activetext", "#f00"},
+            {"buttonface", "#efefef"}, {"buttontext", "#000"}, {"buttonborder", "#000"}, {"field", "#fff"}, {"fieldtext", "#000"},
+            {"highlight", "#b3d4fc"}, {"highlighttext", "#000"}, {"selecteditem", "#1967d2"}, {"selecteditemtext", "#fff"},
+            {"mark", "#ff0"}, {"marktext", "#000"}, {"graytext", "#808080"}, {"accentcolor", "#0075ff"}, {"accentcolortext", "#fff"},
+            {"rebeccapurple", "#639"}, {"-webkit-link", "#0000ee"}, {"windowtext", "#000"}, {"window", "#fff"}};
+        std::string low = name;
+        for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const auto it = all.find(low);
+        return it != all.end() ? it->second : std::string();
+    }
+    // One picture serves every size of box: corners as they are, the rest stretched from its middle pixel.
+    void draw_box_shadow(litehtml::uint_ptr, const litehtml::position &box, const litehtml::border_radiuses &radius, const litehtml::shadow_paint &shadow,
+                         const litehtml::clipping *clip) override {
+        if (out_ == nullptr || shadow.color.alpha == 0) return;
+        Box b = box_of(box);
+        if (b.w <= 0 || b.h <= 0) return;
+        // A wide blur has nothing fine in it: its picture is made smaller.
+        const float small = std::min(1.0f, 32 / std::max<float>(1, shadow.blur));
+        for (float *v : {&b.x, &b.y, &b.w, &b.h}) *v *= small;
+        const float blur = std::min<float>(shadow.blur, 400) * small, spread = shadow.spread * small, dx = shadow.x * small, dy = shadow.y * small;
+        const float r = std::min({static_cast<float>(radius.top_left_x) * small, b.w / 2, b.h / 2});
+        // What it covers: outside the box, all it blurs to; inside, the box itself.
+        const float reach = shadow.inset ? 0 : blur * 1.5f + std::max(0.0f, spread);
+        Box area{b.x + std::min(0.0f, dx) - reach, b.y + std::min(0.0f, dy) - reach, 0, 0};
+        area.w = b.x + b.w + std::max(0.0f, dx) + reach - area.x;
+        area.h = b.y + b.h + std::max(0.0f, dy) + reach - area.y;
+        if (shadow.inset) area = b;
+        // How much at each side varies along it: past that the picture repeats.
+        const float vary = blur * 1.5f + std::abs(spread) + r + 2;
+        // (a small box has a picture of its own size)
+        auto pixels = [&](float size, float shift) {
+            const int corners = static_cast<int>(std::ceil(vary + reach + std::abs(shift))) * 2 + 1;
+            return std::max(1, size <= static_cast<float>(corners) ? static_cast<int>(std::ceil(size)) : corners);
+        };
+        const int iw = pixels(area.w, dx), ih = pixels(area.h, dy);
+        const float gapx = std::max(0.0f, area.w - static_cast<float>(iw)), gapy = std::max(0.0f, area.h - static_cast<float>(ih));  // left out of the middle
+        char key[200];
+        std::snprintf(key, sizeof key, "%d %d %.1f %.1f %.1f %.1f %.1f %d %.1f %.1f", iw, ih, dx, dy, blur, spread, r, shadow.inset ? 1 : 0, b.w - gapx, b.h - gapy);
+        auto &image = page_.shadows[key];
+        if (!image) {
+            if (page_.shadows.size() > 256) {
+                page_.shadows.clear();
+                return draw_box_shadow(0, box, radius, shadow, clip);
+            }
+            auto pic = std::make_shared<Image>();
+            pic->width = iw;
+            pic->height = ih;
+            pic->rgba.assign(static_cast<size_t>(iw) * ih * 4, 255);
+            // How far a point is outside a rounded box (inside: negative)
+            auto distance = [](float x, float y, const Box &of, float round) {
+                round = std::min({std::max(0.0f, round), of.w / 2, of.h / 2});
+                const float qx = std::abs(x - of.x - of.w / 2) - of.w / 2 + round, qy = std::abs(y - of.y - of.h / 2) - of.h / 2 + round;
+                return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - round;
+            };
+            const Box in{b.x - area.x, b.y - area.y, b.w - gapx, b.h - gapy};  // the box, in the picture
+            const float grow = shadow.inset ? -spread : spread;
+            const Box cast{in.x + dx - grow, in.y + dy - grow, std::max(0.0f, in.w + 2 * grow), std::max(0.0f, in.h + 2 * grow)};
+            const float sigma = blur / 2, round = r > 0 ? std::max(0.0f, r + grow) : 0;
+            // The shape cast, blurred across and then down (with room around the picture for what comes in from there).
+            const int pad = sigma < 0.5f ? 0 : static_cast<int>(std::ceil(sigma * 3)), pw = iw + 2 * pad, ph = ih + 2 * pad;
+            std::vector<float> shape(static_cast<size_t>(pw) * ph), across(shape.size());
+            for (int y = 0; y < ph; ++y)
+                for (int x = 0; x < pw; ++x)
+                    shape[static_cast<size_t>(y) * pw + x] = std::clamp(0.5f - distance(static_cast<float>(x - pad) + 0.5f, static_cast<float>(y - pad) + 0.5f, cast, round), 0.0f, 1.0f);
+            if (pad > 0) {
+                std::vector<float> weight(static_cast<size_t>(pad) + 1);
+                float sum = 0;
+                for (int k = 0; k <= pad; ++k) {
+                    weight[k] = std::exp(-static_cast<float>(k * k) / (2 * sigma * sigma));
+                    sum += k == 0 ? weight[k] : 2 * weight[k];
+                }
+                for (float &w : weight) w /= sum;
+                auto blurred = [&](const std::vector<float> &from, size_t at, size_t step) {
+                    float a = from[at] * weight[0];
+                    for (int k = 1; k <= pad; ++k) a += (from[at - k * step] + from[at + k * step]) * weight[k];
+                    return a;
+                };
+                for (int y = 0; y < ph; ++y)
+                    for (int x = pad; x < pad + iw; ++x) across[static_cast<size_t>(y) * pw + x] = blurred(shape, static_cast<size_t>(y) * pw + x, 1);
+                for (int y = pad; y < pad + ih; ++y)
+                    for (int x = pad; x < pad + iw; ++x) shape[static_cast<size_t>(y) * pw + x] = blurred(across, static_cast<size_t>(y) * pw + x, static_cast<size_t>(pw));
+            }
+            for (int y = 0; y < ih; ++y) {
+                for (int x = 0; x < iw; ++x) {
+                    const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f;
+                    float a = shape[static_cast<size_t>(y + pad) * pw + x + pad];
+                    const float inside = std::clamp(0.5f - distance(px, py, in, r), 0.0f, 1.0f);
+                    a = shadow.inset ? (1 - a) * inside : a * (1 - inside);
+                    pic->rgba[(static_cast<size_t>(y) * iw + x) * 4 + 3] = static_cast<uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255));
+                }
+            }
+            image = std::move(pic);
+        }
+        const std::shared_ptr<const Image> pic = image;
+        const Color color = color_of(shadow.color, opacity());
+        const float cx = static_cast<float>(iw / 2), cy = static_cast<float>(ih / 2), fw = static_cast<float>(iw), fh = static_cast<float>(ih);
+        const float xs[4] = {0, cx, cx + 1, fw}, ys[4] = {0, cy, cy + 1, fh};
+        const float ox[4] = {0, cx, cx + 1 + gapx, fw + gapx}, oy[4] = {0, cy, cy + 1 + gapy, fh + gapy};
+        for (int j = 0; j < 3; ++j) {
+            for (int i = 0; i < 3; ++i) {
+                if (i == 1 && j == 1 && pic->rgba[(static_cast<size_t>(ih / 2) * iw + iw / 2) * 4 + 3] == 0) continue;
+                Op op;
+                op.kind = Op::Kind::Image;
+                op.image = pic;
+                op.color = color;
+                op.box = Box{(area.x + ox[i]) / small, (area.y + oy[j]) / small, (ox[i + 1] - ox[i]) / small, (oy[j + 1] - oy[j]) / small};
+                op.uv = Box{xs[i] / fw, ys[j] / fh, (xs[i + 1] - xs[i]) / fw, (ys[j + 1] - ys[j]) / fh};
+                if (i == 1) op.uv.x = (cx + 0.5f) / fw, op.uv.w = 0;
+                if (j == 1) op.uv.y = (cy + 0.5f) / fh, op.uv.h = 0;
+                if (op.box.w > 0 && op.box.h > 0) push(op, clip);
+            }
+        }
     }
 
     void push_opacity(litehtml::uint_ptr, float o) override { opacity_.push_back(opacity() * o); }

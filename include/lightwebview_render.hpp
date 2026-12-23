@@ -69,7 +69,7 @@ struct Op {
         Fill,    // box, colour, radius
         Border,  // box outline: width, colour, radius (other borders are drawn as Fills)
         Text,    // text with font at box.x, baseline box.y; box.w is its advance
-        Image,   // image scaled into box
+        Image,   // image scaled into box, its colours times `color`
         Video,   // the picture of media element `media` (MediaHost id) goes in box
     };
     Kind kind = Kind::Fill;
@@ -80,6 +80,7 @@ struct Op {
     int font = 0;
     std::string text;
     std::shared_ptr<const Image> image;
+    Box uv{0, 0, 1, 1};    // the part of the image shown, in fractions of it
     int media = 0;
     bool clipped = false;  // draw only inside clip
     Box clip;

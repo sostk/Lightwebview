@@ -2148,6 +2148,9 @@ void Browser::Impl::setup_context(Frame *f) {
     JS_SetPropertyStr(f->ctx, nat, "viewportWidth", JS_NewInt32(f->ctx, static_cast<int>(std::lround(view.w))));
     JS_SetPropertyStr(f->ctx, nat, "viewportHeight", JS_NewInt32(f->ctx, static_cast<int>(std::lround(view.h))));
     JS_SetPropertyStr(f->ctx, nat, "screenWidth", JS_NewInt32(f->ctx, opt.viewport_width));
+    JSValue all = JS_NewObject(f->ctx);  // document.all: an object that says it is undefined
+    JS_SetIsHTMLDDA(f->ctx, all);
+    JS_SetPropertyStr(f->ctx, nat, "documentAll", all);
     JS_SetPropertyStr(f->ctx, nat, "drawn", JS_NewBool(f->ctx, frame_view != nullptr));
     JS_SetPropertyStr(f->ctx, nat, "domStorage", JS_NewBool(f->ctx, opt.dom_storage));
     crypto::install(f->ctx, nat);
