@@ -342,6 +342,19 @@ struct Page::Impl {
     };
     std::optional<List> open_list;
     std::atomic<bool> list_is_open{false};
+    // What is wrong with a control of a form that was to be sent, said beside it: until something is done, or a while.
+    struct Message {
+        Frame *frame;
+        uint64_t gen;
+        lxb_dom_node_t *node;
+        std::string text;
+        std::chrono::steady_clock::time_point until;
+    };
+    std::optional<Message> message;
+    void draw_message(DisplayList &dl);
+    void end_message() {
+        if (message) message.reset(), list_dirty = true;
+    }
     bool list_dirty = false;
     size_t page_ops = 0;  // of the last display list: those before the open list's
     int list_fonts[2] = {0, 0};  // regular, bold
@@ -644,13 +657,44 @@ class View : public litehtml::document_container {
 
     // Form controls draw the value typed or set (Frame::values), with a caret when focused.
     void get_text_data(const litehtml::element::ptr &el, litehtml::text_control_data &data) override {
-        if (frame_->values.empty()) return;
+        if (frame_->values.empty() && frame_->carets.empty()) return;
         auto n = node_of_.find(el.get());
         if (n == node_of_.end()) return;
-        auto v = frame_->values.find(n->second);
-        if (v == frame_->values.end()) return;
-        data.text = v->second;
+        if (auto v = frame_->values.find(n->second); v != frame_->values.end()) data.text = v->second;
         data.caret = data.selection_start = data.selection_end = data.text.size();
+        if (auto c = frame_->carets.find(n->second); c != frame_->carets.end()) {
+            data.selection_start = from_units(data.text, c->second.first);
+            data.caret = data.selection_end = from_units(data.text, c->second.second);
+        }
+    }
+    // Places in a text: scripts count UTF-16 units, the layout bytes of UTF-8.
+    static size_t from_units(const std::string &s, size_t units) {
+        size_t at = 0;
+        while (at < s.size() && units > 0) {
+            const auto c = static_cast<unsigned char>(s[at]);
+            units -= std::min<size_t>(units, c >= 0xF0 ? 2 : 1);
+            at += c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        }
+        return std::min(at, s.size());
+    }
+    // The place in a field's text nearest to a point of the frame's document.
+    int caret_at(lxb_dom_node_t *node, double x, double y) {
+        auto it = el_of_.find(node);
+        if (it == el_of_.end()) return -1;
+        const auto ri = it->second->get_render_item();
+        if (!ri) return -1;
+        const litehtml::position box = placement(ri, nullptr);
+        const auto at = it->second->text_offset_at(static_cast<float>(x) - box.x, static_cast<float>(y) - box.y);
+        if (!at) return -1;
+        std::string text;
+        if (auto v = frame_->values.find(node); v != frame_->values.end()) text = v->second;
+        else text = tag_name(node) == "textarea" ? text_content(node) : attr(node, "value");
+        int units = 0;
+        for (size_t i = 0; i < std::min(*at, text.size()); ++i) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            if ((c & 0xC0) != 0x80) units += c >= 0xF0 ? 2 : 1;
+        }
+        return units;
     }
     // litehtml's focus follows the document's: the caret, :focus, :focus-visible and :focus-within.
     void sync_focus() {
@@ -3157,6 +3201,14 @@ static bool typed_into(lxb_dom_node_t *n) {
 
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
     focus_nodes.clear(), focus_at.clear();
+    if (Frame *on = active_frame(); on != nullptr && on->focused != nullptr && typed_into(on->focused)) {
+        dl.suggests = !attr(on->focused, "aria-activedescendant").empty();
+        for (lxb_dom_node_t *n = on->focused; n != nullptr; n = n->parent)
+            if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && has_attr(n, "aria-expanded") && (n == on->focused || attr(n, "role") == "combobox")) {
+                dl.suggests = attr(n, "aria-expanded") == "true";
+                break;
+            }
+    }
     const double all[4] = {-1e9, -1e9, 2e9, 2e9};
     collect_in(b.main, v, 0, 0, all, dl, 0, {}, -1);
     dl.sticks = sticks;
@@ -3344,10 +3396,11 @@ bool Page::activate() {
     Impl &p = *impl_;
     Frame *f = p.active_frame();
     if (f == nullptr || f->focused == nullptr) return false;
-    if (typed_into(f->focused)) return true;  // the host opens its keyboard; no click
+    const bool typed = typed_into(f->focused);  // the host opens its keyboard
     double r[4];
     auto it = p.views.find(f);
-    if (it == p.views.end() || !it->second->rect_of(f->focused, r)) return false;
+    if (it == p.views.end() || !it->second->rect_of(f->focused, r)) return typed;
+    p.end_message();
     // A click at its centre: on the element itself, even when something is drawn over it. Points are
     // the frame's own (only the main document scrolls).
     const bool scrolls = f == p.b.main && !it->second->fixed(f->focused);
@@ -3363,16 +3416,49 @@ bool Page::activate() {
     JS_FreeValue(f->ctx, fn);
     JS_FreeValue(f->ctx, el);
     p.b.run_jobs();
-    return false;
+    return typed;
 }
 
 void Page::type_text(const std::string &utf8) {
+    impl_->end_message();
     Frame *f = impl_->active_frame();
     if (f == nullptr || f->ctx == nullptr) return;
     impl_->call("type", JS_NewStringLen(f->ctx, utf8.data(), utf8.size()), f);
 }
 
+bool Page::suggestion_key(const std::string &key) {
+    Impl &p = *impl_;
+    Frame *f = p.active_frame();
+    if (f == nullptr || f->ctx == nullptr || f->focused == nullptr) return false;
+    JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "suggest");
+    JSValue name = JS_NewStringLen(f->ctx, key.data(), key.size());
+    p.b.active = f;
+    JSValue res = JS_Call(f->ctx, fn, JS_UNDEFINED, 1, &name);
+    if (JS_IsException(res)) p.b.report_exception(f);
+    const bool took = JS_ToBool(f->ctx, res) > 0;
+    JS_FreeValue(f->ctx, res);
+    JS_FreeValue(f->ctx, name);
+    JS_FreeValue(f->ctx, fn);
+    p.b.run_jobs();
+    return took;
+}
+
+bool Page::focused_takes_lines() {
+    Frame *f = impl_->active_frame();
+    return f != nullptr && f->focused != nullptr && tag_name(f->focused) == "textarea";
+}
+
+void Page::make_room_for_keyboard() {
+    Impl &p = *impl_;
+    Frame *f = p.active_frame();
+    Box at;
+    if (f == nullptr || f->focused == nullptr || !p.viewport_box(f, f->focused, &at)) return;
+    const float vh = static_cast<float>(p.b.opt.viewport_height);
+    if (at.y + std::min(at.h, vh * 0.2f) > vh * 0.45f) scroll_by(0, at.y - vh * 0.2f);
+}
+
 void Page::edit_key(const std::string &key) {
+    impl_->end_message();
     Frame *f = impl_->active_frame();
     if (f == nullptr || f->ctx == nullptr) return;
     impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()), f);
@@ -3407,8 +3493,56 @@ bool Page::Impl::viewport_box(Frame *f, lxb_dom_node_t *node, Box *out) {
     return true;
 }
 
+void Page::Impl::draw_message(DisplayList &dl) {
+    Box at;
+    if (!message) return;
+    if (!live(message->frame) || message->frame->generation != message->gen || !viewport_box(message->frame, message->node, &at)) {
+        message.reset();
+        return;
+    }
+    if (list_fonts[0] == 0) list_fonts[0] = fonts.open("sans-serif", kListText, 400, false, &list_font_info[0]);
+    const float vw = static_cast<float>(b.opt.viewport_width), vh = static_cast<float>(b.opt.viewport_height), pad = 12;
+    const FontInfo &fi = list_font_info[0];
+    // In lines of a comfortable width
+    std::vector<std::string> lines(1);
+    float widest = 0;
+    size_t from = 0;
+    while (from < message->text.size() && lines.size() <= 4) {
+        size_t to = message->text.find(' ', from);
+        if (to == std::string::npos) to = message->text.size();
+        const std::string word = message->text.substr(from, to - from), more = lines.back().empty() ? word : lines.back() + " " + word;
+        if (!lines.back().empty() && fonts.width(list_fonts[0], more) > 520) lines.push_back(word);
+        else lines.back() = more;
+        widest = std::max(widest, fonts.width(list_fonts[0], lines.back()));
+        from = to + 1;
+    }
+    const float w = std::min(widest + 2 * pad, vw - 20), h = static_cast<float>(lines.size()) * fi.height + 2 * pad;
+    const bool up = at.y + at.h + h + 12 > vh;
+    const Box box{std::clamp(at.x, 10.0f, vw - w - 10), std::clamp(up ? at.y - h - 8 : at.y + at.h + 8, 4.0f, std::max(4.0f, vh - h - 4)), w, h};
+    auto push = [&](Op op) {
+        op.fixed = true;
+        if (op.kind == Op::Kind::Text) op.clipped = true, op.clip = box;
+        dl.ops.push_back(std::move(op));
+    };
+    Op back;
+    back.box = box;
+    back.color = Color{32, 33, 36, 245};
+    back.radius = 8;
+    push(back);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        Op text;
+        text.kind = Op::Kind::Text;
+        text.font = list_fonts[0];
+        text.color = Color{255, 255, 255, 255};
+        text.text = lines[i];
+        text.box = Box{box.x + pad, box.y + pad + static_cast<float>(i) * fi.height + fi.ascent, w - 2 * pad, fi.height};
+        push(std::move(text));
+    }
+}
+
 void Page::Impl::draw_list(DisplayList &dl) {
     list_dirty = false;
+    draw_message(dl);
     if (!open_list) return;
     if (in_script) {  // closing it would call the page's script: at the next update
         list_dirty = true;
@@ -3606,6 +3740,18 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         *out = c.is_current_color ? canvas::Rgba{0, 0, 0, 255} : canvas::Rgba{c.red, c.green, c.blue, c.alpha};
         return true;
     };
+    p->b.caret_at = [p](Frame *f, lxb_dom_node_t *n, double x, double y) {
+        p->lay_out_for_script(f);
+        const auto v = p->views.find(f);
+        if (v == p->views.end()) return -1;
+        if (f == p->b.main && !v->second->fixed(n)) x += p->sx.load(), y += p->sy.load();
+        return v->second->caret_at(n, x, y);
+    };
+    p->b.show_message = [p](Frame *f, lxb_dom_node_t *n, const std::string &text) {
+        p->message = Impl::Message{f, f->generation, n, text, std::chrono::steady_clock::now() + std::chrono::seconds(6)};
+        p->list_dirty = true;
+        p->reveal(f, n, Browser::Impl::Align::Nearest, Browser::Impl::Align::Nearest, 40);
+    };
     p->b.laid_out = [p] {
         const float x = p->sx.load(), y = p->sy.load();
         const bool scrolled = x != p->told_x || y != p->told_y;
@@ -3702,6 +3848,8 @@ Page::~Page() {
     impl_->b.computed_style = nullptr;
     impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
+    impl_->b.caret_at = nullptr;
+    impl_->b.show_message = nullptr;
     impl_->b.canvas_text = nullptr;
     impl_->b.canvas_image = nullptr;
     impl_->b.css_color = nullptr;
@@ -3780,6 +3928,7 @@ bool Page::update() {
         p.sy = 0;
         p.seen_dom = ~0ull;
     }
+    if (p.message && std::chrono::steady_clock::now() >= p.message->until) p.end_message();
     if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) {
         if (!p.list_dirty) return false;
         DisplayList dl = *display_list();  // the page as it was, with the list as it is now

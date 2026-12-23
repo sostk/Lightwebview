@@ -104,6 +104,10 @@ struct Frame {
     bool writing = false;               // document.write: what it adds during that run is part of it
     lxb_dom_node_t *current_script = nullptr;
     std::unordered_map<lxb_dom_node_t *, JSValue> wrappers;
+    // Taken out of an element that was emptied, and still reached by a script then: freed once none does.
+    std::set<lxb_dom_node_t *> kept;
+    size_t keep_most = 64;  // before looking which are not needed any more
+    void free_kept();
     std::set<lxb_dom_node_t *> started_scripts;
     std::unordered_map<lxb_dom_node_t *, std::shared_ptr<ScriptLoad>> script_loads;
     std::vector<lxb_dom_node_t *> async_scripts;    // run as they arrive
@@ -155,6 +159,7 @@ struct Frame {
     // Form controls: the current value of those whose value was set (typed, or .value =), as the
     // renderer draws it; the focused element (document.activeElement), if any.
     std::unordered_map<lxb_dom_node_t *, std::string> values;
+    std::unordered_map<lxb_dom_node_t *, std::pair<uint32_t, uint32_t>> carets;  // in text fields: the selection, in UTF-16 units
     lxb_dom_node_t *focused = nullptr;
     // What the pointer is over, and what it pressed and has not let go of (:hover, :active).
     lxb_dom_node_t *hovered = nullptr, *pressed = nullptr;
@@ -309,6 +314,9 @@ struct Browser::Impl {
     std::function<FrameView(Frame *)> frame_view;
     // The page was laid out anew or scrolled: its documents are told (resize, scroll, the observers).
     std::function<void()> laid_out;
+    // In a text field: the place (UTF-16 units) nearest to a point of the frame's viewport; -1: none.
+    std::function<int(Frame *, lxb_dom_node_t *, double x, double y)> caret_at;
+    std::function<void(Frame *, lxb_dom_node_t *, const std::string &)> show_message;  // beside a control, for a while
     // <canvas>: text in the page's fonts, colours only the layout knows, an image that has loaded.
     std::function<canvas::TextSize(Frame *, const canvas::Font &, const std::string &, float, std::vector<canvas::Glyph> *)> canvas_text;
     std::function<bool(const std::string &, canvas::Rgba *)> css_color;

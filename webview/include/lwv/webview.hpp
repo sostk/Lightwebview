@@ -123,10 +123,12 @@ class WebView : public wnk::ui::View {
     bool on_wheel(wnk::ui::Ui &ui, float notches) override;
     bool on_text(wnk::ui::Ui &ui, const std::string &utf8) override;
     bool on_edit_key(wnk::ui::Ui &ui, wnk::input::EditKey key) override;
+    void on_text_input_closed(wnk::ui::Ui &ui) override;
     void on_focus_changed(wnk::ui::Ui &ui, bool focused) override;
 
  private:
     bool move_focus(int dx, int dy, float reach);
+    void end_editing(wnk::ui::Ui &ui);
     struct Impl;
     WebViewConfig config_;
     std::string url_, title_;

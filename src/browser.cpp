@@ -255,7 +255,7 @@ enum Native {
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
-    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
     N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
 };
@@ -787,6 +787,27 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             b->node_changed(f, n);
             return JS_UNDEFINED;
         }
+        case N_SET_CARET: {  // (field, from, to): UTF-16 units
+            lxb_dom_node_t *n = argc > 2 ? node_of(b, argv[0]) : nullptr;
+            uint32_t from = 0, to = 0;
+            if (n == nullptr || JS_ToUint32(ctx, &from, argv[1]) != 0 || JS_ToUint32(ctx, &to, argv[2]) != 0) return JS_UNDEFINED;
+            auto [it, fresh] = f->carets.try_emplace(n, from, to);
+            if (!fresh && it->second == std::pair(from, to)) return JS_UNDEFINED;
+            it->second = {from, to};
+            if (f->focused == n) b->node_changed(f, n);
+            return JS_UNDEFINED;
+        }
+        case N_CARET_AT: {  // (field, x, y)
+            lxb_dom_node_t *n = argc > 2 ? node_of(b, argv[0]) : nullptr;
+            double x = 0, y = 0;
+            if (n == nullptr || !b->caret_at || JS_ToFloat64(ctx, &x, argv[1]) != 0 || JS_ToFloat64(ctx, &y, argv[2]) != 0) return JS_NewInt32(ctx, -1);
+            return JS_NewInt32(ctx, b->caret_at(f, n, x, y));
+        }
+        case N_SHOW_MESSAGE: {  // (control, text)
+            lxb_dom_node_t *n = argc > 1 ? node_of(b, argv[0]) : nullptr;
+            if (n != nullptr && b->show_message) b->show_message(f, n, arg(1));
+            return JS_UNDEFINED;
+        }
         case N_OPEN_SELECT: {
             // openSelect(select, multiple, rows): rows are [label, index, disabled, selected, grouped].
             // False: nothing shows lists here (headless).
@@ -1280,6 +1301,9 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("historyBack", 0, native, N_HISTORY_BACK),
     JS_CFUNC_MAGIC_DEF("hostMessage", 1, native, N_HOST_MESSAGE),
     JS_CFUNC_MAGIC_DEF("setValue", 2, native, N_SET_VALUE),
+    JS_CFUNC_MAGIC_DEF("setCaret", 3, native, N_SET_CARET),
+    JS_CFUNC_MAGIC_DEF("caretAt", 3, native, N_CARET_AT),
+    JS_CFUNC_MAGIC_DEF("showMessage", 2, native, N_SHOW_MESSAGE),
     JS_CFUNC_MAGIC_DEF("setFocus", 1, native, N_SET_FOCUS),
     JS_CFUNC_MAGIC_DEF("openSelect", 3, native, N_OPEN_SELECT),
     JS_CFUNC_MAGIC_DEF("storage", 4, native, N_STORAGE),
@@ -1834,6 +1858,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->media_ids.clear();
     f->canvases.clear();
     f->values.clear();
+    f->carets.clear();
     f->focused = f->hovered = f->pressed = nullptr;
     f->layers.clear();
     f->imports.clear();
@@ -1898,6 +1923,7 @@ void Browser::Impl::teardown(Frame *f) {
         f->wasm.reset();
     }
     f->wrappers.clear();
+    f->kept.clear();
     f->protos.clear();
     f->started_scripts.clear();
     f->script_loads.clear();
@@ -3187,6 +3213,7 @@ bool Browser::run_for(int max_ms) {
     Impl &b = *impl_;
     const int64_t end = b.now_ms() + max_ms;
     bool any = false;
+    for (size_t i = 0; i < b.frames.size(); ++i) b.frames[i]->free_kept();  // no script runs now
     while (b.now_ms() < end) {
         if (b.step() != Impl::Step::None) {
             any = true;

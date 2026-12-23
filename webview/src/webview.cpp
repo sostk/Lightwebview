@@ -28,6 +28,7 @@
 #include "wnk/app/app.hpp"
 #include "wnk/image/image.hpp"
 #include "wnk/log.hpp"
+#include "wnk/platform/process.hpp"
 #include "wnk/render/font.hpp"
 #include "wnk/storage/kv.hpp"
 #include "wnk/ui/ui.hpp"
@@ -37,6 +38,8 @@ namespace lwv {
 namespace {
 
 constexpr const char *kCat = "view";
+// LG's keyboard covers the lower half of the screen. LWV_KEYBOARD=1: as if there was one (tests).
+const bool kScreenKeyboard = wnk::platform::kIsWebOS || std::getenv("LWV_KEYBOARD") != nullptr;
 
 // --- fonts ------------------------------------------------------------------------------------------
 
@@ -551,6 +554,7 @@ struct WebView::Impl {
     uintptr_t focus_id = 0;
     uint64_t page_moves = 0;
     bool editing = false;  // the kit's text input is ours
+    bool choosing = false;  // the remote is in a field's list of suggestions, which the page draws
     bool ok_held = false;  // OK pressed and not yet released
     // The pointer, as the page was last told: where (page pixels), and whether its button is down.
     float pointer_x = -1, pointer_y = -1;
@@ -1034,6 +1038,37 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
         page->scroll_by(dx, dy);
         return page->scroll_x() != x || page->scroll_y() != y;
     };
+    // A search field with its suggestions open: the arrows go through them, OK takes one, Back closes them.
+    const bool suggests = page->focus_list()->suggests;
+    if (!suggests) impl_->choosing = false;
+    if (suggests && (e.action == A::Up || e.action == A::Down || e.action == A::Back || (e.action == A::Confirm && impl_->choosing && !ui.pointer_active()))) {
+        if (e.phase == P::Release || (e.phase == P::Repeat && e.action != A::Up && e.action != A::Down)) return true;
+        Impl *impl = impl_.get();
+        WebView *self = this;
+        const A action = e.action;
+        if (action == A::Confirm) {
+            impl_->choosing = false;
+            impl_->engine->post([page] { page->edit_key("Enter"); });
+            end_editing(ui);
+            return true;
+        }
+        impl_->engine->post([impl, self, page, action, step = static_cast<float>(impl_->engine->options().viewport_height) * 0.15f] {
+            const bool took = page->suggestion_key(action == A::Up ? "ArrowUp" : action == A::Down ? "ArrowDown" : "Escape");
+            impl->to_ui([impl, self, page, action, took, step] {
+                if (action == A::Back) {
+                    impl->choosing = false;
+                    if (!took) self->go_back();
+                    return;
+                }
+                impl->choosing = took;
+                if (took) return;
+                self->end_editing(impl->ctx.ui());
+                const int dy = action == A::Up ? -1 : 1;
+                if (!self->move_focus(0, dy, step)) page->scroll_by(0, static_cast<float>(dy) * step);
+            });
+        });
+        return true;
+    }
     if (impl_->editing && e.phase == P::Press && e.action != A::Confirm) {
         ui.end_text_input(this);  // the remote moved on: the keyboard closes
         impl_->editing = false;
@@ -1052,6 +1087,7 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
             // A text control focused by it opens the keyboard.
             auto then = [impl, self, page] {
                 if (!page->focused_is_text()) return;
+                if (kScreenKeyboard) page->make_room_for_keyboard();
                 impl->to_ui([impl, self] {
                     impl->ctx.ui().begin_text_input(self);
                     impl->editing = true;
@@ -1228,11 +1264,12 @@ bool WebView::move_focus(int dx, int dy, float reach) {
 bool WebView::on_text(wnk::ui::Ui &, const std::string &utf8) {
     if (impl_->stopped || impl_->engine->page() == nullptr) return false;
     render::Page *page = impl_->engine->page();
+    impl_->choosing = false;
     impl_->engine->post([page, utf8] { page->type_text(utf8); });
     return true;
 }
 
-bool WebView::on_edit_key(wnk::ui::Ui &ui, wnk::input::EditKey key) {
+bool WebView::on_edit_key(wnk::ui::Ui &, wnk::input::EditKey key) {
     if (impl_->stopped || impl_->engine->page() == nullptr) return false;
     using K = wnk::input::EditKey;
     const char *name = nullptr;
@@ -1249,12 +1286,23 @@ bool WebView::on_edit_key(wnk::ui::Ui &ui, wnk::input::EditKey key) {
     render::Page *page = impl_->engine->page();
     const std::string k = name;
     impl_->engine->post([page, k] { page->edit_key(k); });
-    if (key == K::Enter) {  // done: a search submits, the keyboard closes
-        ui.end_text_input(this);
-        impl_->editing = false;
+    if (key == K::Enter) {  // done: a search submits, the keyboard closes; but a textarea takes a line
+        Impl *impl = impl_.get();
+        WebView *self = this;
+        impl_->engine->post([impl, self, page] {
+            if (!page->focused_takes_lines()) impl->to_ui([impl, self] { self->end_editing(impl->ctx.ui()); });
+        });
     }
     return true;
 }
+
+void WebView::end_editing(wnk::ui::Ui &ui) {
+    if (!impl_->editing) return;
+    ui.end_text_input(this);
+    impl_->editing = false;
+}
+
+void WebView::on_text_input_closed(wnk::ui::Ui &) { impl_->editing = false; }
 
 void WebView::on_focus_changed(wnk::ui::Ui &ui, bool focused) {
     View::on_focus_changed(ui, focused);

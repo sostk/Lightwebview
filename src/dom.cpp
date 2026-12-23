@@ -259,11 +259,37 @@ void put_in(Frame *f, const std::vector<lxb_dom_node_t *> &nodes) {  // now besi
     if (f->observed && !nodes.empty()) mutation(f, "childList", nodes.front()->parent, nodes, {}, nodes.front()->prev, nodes.back()->next);
 }
 // Takes out what a node holds, when someone watches: they are given the nodes, so these must live on.
+// Whether a script reaches a node of a tree that is in no document: the wrappers are ours, one reference each.
+bool reached(Frame *f, lxb_dom_node_t *root) {
+    for (lxb_dom_node_t *n = root; n != nullptr;) {
+        if (const auto w = f->wrappers.find(n); w != f->wrappers.end() && JS_GetRefCount(w->second) > 1) return true;
+        if (!f->shadow_roots.empty())
+            if (const auto s = f->shadow_roots.find(n); s != f->shadow_roots.end() && reached(f, s->second)) return true;
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+            continue;
+        }
+        while (n != root && n->next == nullptr) n = n->parent;
+        n = n != root ? n->next : nullptr;
+    }
+    return false;
+}
+
+// An element about to be emptied: what scripts hold of its content lives on beside it, as in browsers.
 std::vector<lxb_dom_node_t *> emptied(Frame *f, lxb_dom_node_t *node) {
     std::vector<lxb_dom_node_t *> out;
-    if (!f->observed) return out;
+    if (!f->observed) {
+        for (lxb_dom_node_t *c = node->first_child, *next; c != nullptr; c = next) {
+            next = c->next;
+            if (!reached(f, c)) continue;
+            lxb_dom_node_remove(c);
+            f->kept.insert(c);
+        }
+        return out;
+    }
     while (node->first_child != nullptr) {
         out.push_back(node->first_child);
+        f->kept.insert(node->first_child);
         lxb_dom_node_remove(node->first_child);
     }
     return out;
@@ -917,7 +943,19 @@ std::string serialize(lxb_dom_node_t *node, bool outer) {
     return out;
 }
 
+void Frame::free_kept() {
+    if (kept.size() < keep_most) return;
+    const std::set<lxb_dom_node_t *> all = kept;
+    for (lxb_dom_node_t *n : all) {
+        if (!kept.count(n)) continue;  // went with another
+        if (n->parent != nullptr) kept.erase(n);  // in a tree again
+        else if (!reached(this, n)) lxb_dom_node_destroy_deep(n);
+    }
+    keep_most = std::max<size_t>(64, kept.size() * 2);
+}
+
 void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
+    if (!frame->kept.empty()) frame->kept.erase(node);
     frame->script_loads.erase(node);
     frame->not_async.erase(node);
     auto &any = frame->async_scripts;
@@ -930,6 +968,7 @@ void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
     }
     if (!frame->changes.empty()) frame->changes.erase(node);  // a removed node: its parent is listed
     if (!frame->values.empty()) frame->values.erase(node);
+    if (!frame->carets.empty()) frame->carets.erase(node);
     if (frame->focused == node) frame->focused = nullptr;
     if (frame->hovered == node) frame->hovered = nullptr;
     if (frame->pressed == node) frame->pressed = nullptr;

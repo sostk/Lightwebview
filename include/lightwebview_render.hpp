@@ -166,6 +166,7 @@ struct FocusList {
     std::vector<Scroller> scrollers;
     std::vector<Sticky> sticks;
     uintptr_t focused = 0;
+    bool suggests = false;  // the focused field has a list of suggestions open (Page::suggestion_key)
     // Bumped when the page moved the focus itself (a click, focus(), a new document), not Page::focus().
     uint64_t page_moves = 0;
 };
@@ -247,6 +248,11 @@ class Page {
     bool activate();
     bool focused_is_text();
     void type_text(const std::string &utf8);
+    // Up, Down, OK and Back ("ArrowUp", "ArrowDown", "Enter", "Escape") in a field with a list of suggestions
+    // open: true when the page moved in it, chose from it or closed it, and the key means nothing else.
+    bool suggestion_key(const std::string &key);
+    bool focused_takes_lines();      // Enter is a new line in it
+    void make_room_for_keyboard();   // scrolls the focused field to the upper part of the viewport, if it is lower
     void edit_key(const std::string &key);
 
     // The open list of a <select>, drawn over the page (the list's ops are `fixed`). It opens on a click or
