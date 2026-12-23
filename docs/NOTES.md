@@ -143,8 +143,8 @@ or stop the page when a URL it wants appears.
 - Compiled scripts are kept in the same folder: the prelude, and scripts from the network of 16 KB or more unless
   their server said `no-store`. Reading one takes a tenth of compiling it. It is found by the script's URL, the
   SHA-256 of its text and that of the QuickJS sources, so neither a changed script nor another build gets it. The
-  folder has to be the engine's alone: QuickJS trusts what it reads there. Inline scripts and modules are compiled
-  each time.
+  folder has to be the engine's alone: QuickJS trusts what it reads there. Inline scripts are compiled
+  each time, as are modules that import with attributes. The WebView keeps the folder in its `data_dir` (`cache_bytes`).
 
 - **Above the page.** `<dialog>` (`showModal()`, backdrop, `method="dialog"`, `closedby`), popovers and the buttons that open them
   (`popovertarget`, `command`). Back closes the top one before it goes back; under a modal dialog the remote stays in it.
