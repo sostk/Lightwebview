@@ -1,0 +1,69 @@
+# Colours with an alpha in fill and stroke: transparent was painted grey, rgba() too. Marked as altered in the source.
+
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -1866,6 +1866,40 @@
+ 	}
+ }
+ 
++/* Altered: CSS colours with an alpha. transparent paints nothing; rgba() and rgb() with four parts give theirs. */
++static float nsvg__paintAlpha(const char* value)
++{
++	const char* s;
++	float a = 1.0f;
++	int parts = 0;
++	if (strcmp(value, "transparent") == 0)
++		return 0.0f;
++	if (strncmp(value, "rgb", 3) != 0)
++		return 1.0f;
++	for (s = value; *s && parts < 3; s++) {
++		/* the end of a number */
++		if ((nsvg__isdigit(s[0]) || s[0] == '%') && !(nsvg__isdigit(s[1]) || s[1] == '.' || s[1] == '%'))
++			parts++;
++	}
++	while (*s && !nsvg__isdigit(*s) && *s != '.' && *s != ')') s++;
++	if (*s && *s != ')') {
++		a = (float)nsvg__atof(s);
++		if (strchr(s, '%')) a /= 100.0f;
++	}
++	return a < 0.0f ? 0.0f : a > 1.0f ? 1.0f : a;
++}
++
++static unsigned int nsvg__paintColor(const char* value)
++{
++	char buf[64];
++	size_t n = strlen(value);
++	if (strncmp(value, "rgba(", 5) != 0 || n >= sizeof(buf))
++		return nsvg__parseColor(value);
++	memcpy(buf, "rgb(", 4);
++	memcpy(buf + 4, value + 5, n - 4);
++	return nsvg__parseColor(buf);
++}
++
+ static int nsvg__parseAttr(NSVGparser* p, const char* name, const char* value)
+ {
+ 	float xform[6];
+@@ -1886,8 +1920,9 @@
+ 			attr->hasFill = 2;
+ 			nsvg__parseUrl(attr->fillGradient, value);
+ 		} else {
+-			attr->hasFill = 1;
+-			attr->fillColor = nsvg__parseColor(value);
++			attr->hasFill = nsvg__paintAlpha(value) > 0.0f;
++			attr->fillColor = nsvg__paintColor(value);
++			if (nsvg__paintAlpha(value) < 1.0f) attr->fillOpacity = nsvg__paintAlpha(value);
+ 		}
+ 	} else if (strcmp(name, "opacity") == 0) {
+ 		attr->opacity = nsvg__parseOpacity(value);
+@@ -1900,8 +1935,9 @@
+ 			attr->hasStroke = 2;
+ 			nsvg__parseUrl(attr->strokeGradient, value);
+ 		} else {
+-			attr->hasStroke = 1;
+-			attr->strokeColor = nsvg__parseColor(value);
++			attr->hasStroke = nsvg__paintAlpha(value) > 0.0f;
++			attr->strokeColor = nsvg__paintColor(value);
++			if (nsvg__paintAlpha(value) < 1.0f) attr->strokeOpacity = nsvg__paintAlpha(value);
+ 		}
+ 	} else if (strcmp(name, "stroke-width") == 0) {
+ 		attr->strokeWidth = nsvg__parseCoordinate(p, value, 0.0f, nsvg__actualLength(p));

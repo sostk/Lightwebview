@@ -1,0 +1,43 @@
+Lines do not break within an element with white-space: nowrap, whatever its block says. In a flex column the space
+auto margins take was added to the item's own height.
+
+--- a/src/flex_item.cpp
++++ b/src/flex_item.cpp
+@@ -121,11 +121,8 @@
+ void litehtml::flex_item::place(flex_line& ln, pixel_t main_pos, const containing_block_context& self_size,
+                                 formatting_context* fmt_ctx)
+ {
+-    if(ln.gap_size() != 0_px)
+-    {
+-        // Column sizing must subtract the allocated margins before rendering.
+-        apply_main_auto_margins();
+-    }
++    // The main size has the allocated auto margins in it: sizing must subtract them before rendering.
++    apply_main_auto_margins();
+     apply_main_size(self_size, fmt_ctx);
+     apply_main_auto_margins();
+     set_main_position(main_pos);
+--- a/src/line_box.cpp
++++ b/src/line_box.cpp
+@@ -800,6 +800,21 @@
+             return true;
+         }
+ 
++        // Between two pieces it is up to the innermost element that holds both.
++        for(auto up = item.get_el()->src_el()->parent(); up && up->is_inline(); up = up->parent())
++        {
++            auto holds_last = last_el->src_el()->parent();
++            while(holds_last && holds_last != up)
++            {
++                holds_last = holds_last->parent();
++            }
++            if(holds_last)
++            {
++                ws = up->css().get_white_space();
++                break;
++            }
++        }
++
+         if(ws == white_space_nowrap || ws == white_space_pre ||
+            (ws == white_space_pre_wrap && item.get_el()->src_el()->is_space()))
+         {

@@ -1,0 +1,88 @@
+letter-spacing: part of the font, so that every width has it. Inherited as the length it came to.
+
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -797,6 +797,13 @@
+         case _text_indent_:
+             return add_length_property(name, val, css_values(), f_length_percentage, important);
+ 
++        // normal | <length>  https://developer.mozilla.org/en-US/docs/Web/CSS/letter-spacing
++        case _letter_spacing_:
++            {
++                constexpr auto normal_val = split_css_values<1>("normal");
++                return add_length_property(name, val, normal_val, f_length_percentage, important);
++            }
++
+         // <length-percentage [0,∞]>  https://developer.mozilla.org/en-US/docs/Web/CSS/padding-left
+         case _padding_left_:
+         case _padding_right_:
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -722,6 +722,17 @@
+     descr.emphasis_color       = m_text_emphasis_color;
+     descr.emphasis_position    = m_text_emphasis_position;
+ 
++    // Inherited as the length it came to where it was set.
++    m_letter_spacing =
++        el->get_property<css_length>(_letter_spacing_, true, css_length::predef_value(0), offset(m_letter_spacing));
++    if(!m_letter_spacing.is_predefined())
++    {
++        font_metrics own    = m_font_metrics;
++        own.font_size       = font_size;
++        m_letter_spacing    = static_cast<float>(doc->to_pixels(m_letter_spacing, own, font_size));
++        descr.letter_spacing = pixel_t(m_letter_spacing.val());
++    }
++
+     m_font_description = descr;
+     m_font             = doc->get_font(descr, &m_font_metrics);
+ }
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -70,6 +70,7 @@
+         css_length              m_css_text_indent;
+         css_length              m_css_line_height = 0;
+         css_line_height_t       m_line_height{{}, 0_px};
++        css_length              m_letter_spacing; // in pixels, or normal
+         list_style_type         m_list_style_type     = list_style_type_none;
+         list_style_position     m_list_style_position = list_style_position_outside;
+         std::string             m_list_style_image;
+@@ -272,6 +273,7 @@
+         void              set_text_indent(const css_length& mCssTextIndent);
+ 
+         const css_line_height_t& line_height() const;
++        const css_length&        letter_spacing() const { return m_letter_spacing; }
+         css_line_height_t&       line_height();
+ 
+         list_style_type get_list_style_type() const;
+--- a/include/litehtml/font_description.h
++++ b/include/litehtml/font_description.h
+@@ -23,6 +23,7 @@
+         std::string emphasis_style;                                  // Text emphasis style
+         web_color   emphasis_color    = web_color::current_color;    // Text emphasis color
+         int         emphasis_position = text_emphasis_position_over; // Text emphasis position
++        pixel_t     letter_spacing    = 0_px;                        // Added after each character
+ 
+         std::string hash() const
+         {
+@@ -31,6 +32,10 @@
+             out += ":sz=" + std::to_string(size.value());
+             out += ":st=" + std::to_string(static_cast<int>(style));
+             out += ":w=" + std::to_string(weight);
++            if(letter_spacing != 0_px)
++            {
++                out += ":ls=" + std::to_string(letter_spacing.value());
++            }
+             out += ":dl=" + std::to_string(decoration_line);
+             out += ":dt=" + decoration_thickness.to_string();
+             out += ":ds=" + std::to_string(static_cast<int>(decoration_style));
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -90,7 +90,7 @@
+ 
+         _white_space_, _text_align_, _vertical_align_, _color_, _width_, _height_, _min_width_, _min_height_,
+         _max_width_, _max_height_, _position_, _overflow_, _display_, _visibility_, _appearance_, _box_sizing_,
+-        _z_index_, _opacity_, _float_, _clear_, _text_indent_, _top_, _right_, _bottom_, _left_, _cursor_, _content_,
++        _z_index_, _opacity_, _float_, _clear_, _text_indent_, _letter_spacing_, _top_, _right_, _bottom_, _left_, _cursor_, _content_,
+         _quotes_, _border_collapse_, _table_layout_, _empty_cells_, _text_transform_,
+ 
+         _flex_, _flex_flow_, _flex_direction_, _flex_wrap_, _justify_content_, _align_items_, _align_content_,

@@ -1,0 +1,181 @@
+A transform with functions other than translate() was dropped whole; now its translation counts and it makes a
+stacking context. What is visible in an element that is hidden (visibility) is drawn and can be hit.
+
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -643,10 +643,32 @@
+                             {
+                                 return;
+                             }
+-                        } else
++                        } else if(function_name == "translate3d")
++                        {
++                            if(args.size() != 5 || !x.from_token(args[0], f_length_percentage) ||
++                               !y.from_token(args[2], f_length_percentage))
++                            {
++                                return;
++                            }
++                        } else if(function_name == "matrix" || function_name == "matrix3d")
++                        {
++                            // Only its translation: the numbers before the last, and for 3D the last but one.
++                            const size_t count = function_name == "matrix" ? 6 : 16;
++                            const size_t at    = function_name == "matrix" ? 4 : 12;
++                            if(args.size() != 2 * count - 1 || args[2 * at].type != NUMBER || args[2 * at + 2].type != NUMBER)
++                            {
++                                return;
++                            }
++                            x = css_length(static_cast<float>(args[2 * at].n.number), css_units_px);
++                            y = css_length(static_cast<float>(args[2 * at + 2].n.number), css_units_px);
++                        } else if(!is_one_of(function_name, "translatez", "scale", "scalex", "scaley", "scalez", "scale3d",
++                                             "rotate", "rotatex", "rotatey", "rotatez", "rotate3d", "skew", "skewx",
++                                             "skewy", "perspective"))
+                         {
+                             return;
+                         }
++                        // (Sizes and turns are not drawn; the box is still moved by what else there is, and is a
++                        // stacking context and a containing block as with any transform.)
+                         translations.push_back(x);
+                         translations.push_back(y);
+                     }
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -62,7 +62,10 @@
+             mask.get_layers(pos, el->src_el().get(), el, layers);
+             container->push_mask(hdc, layers);
+         }
+-        el->src_el()->draw(hdc, x, y, clip, draw_clipping, el);
++        if(el->is_visible())
++        {
++            el->src_el()->draw(hdc, x, y, clip, draw_clipping, el);
++        }
+         el->draw_stacking_context(hdc, x, y, clip, el->creates_stacking_context(), cur_clipping, abs_clipping,
+                                   fixed_clipping);
+         if(masked)
+@@ -819,6 +822,25 @@
+     render_positioned_children(*this, shared_from_this(), view_port, rt);
+ }
+ 
++bool litehtml::render_item::paints() const
++{
++    if(is_visible())
++    {
++        return true;
++    }
++    if(m_skip || src_el()->css().get_display() == display_none)
++    {
++        return false;
++    }
++    const uint64_t now = src_el()->get_document()->layout_generation() + 1;
++    if(m_paints_known != now)
++    {
++        m_paints       = std::any_of(m_children.begin(), m_children.end(), [](const auto& child) { return child->paints(); });
++        m_paints_known = now;
++    }
++    return m_paints;
++}
++
+ bool litehtml::render_item::has_transform() const
+ {
+     return !css().get_transform().empty() &&
+@@ -1598,7 +1620,7 @@
+ 
+ void litehtml::render_item::calc_bounds()
+ {
+-    if(is_visible())
++    if(paints())
+     {
+         m_bounds = {content_left(), content_top(), content_width(), content_height()};
+ 
+@@ -1798,7 +1820,7 @@
+                                                   bool with_positioned, const clipping* cur_clipping,
+                                                   const clipping* abs_clipping, const clipping* fixed_clipping)
+ {
+-    if(!is_visible())
++    if(!paints())
+     {
+         return;
+     }
+@@ -1936,7 +1958,7 @@
+         {
+             continue;
+         }
+-        if(el->is_visible())
++        if(el->paints())
+         {
+             const auto      child_position = el->src_el()->css().get_position();
+             const bool      child_fixed    = el->is_viewport_fixed();
+@@ -2014,7 +2036,10 @@
+                         process = false;
+                     } else
+                     {
+-                        el->src_el()->draw(hdc, pos.x, pos.y, clip, draw_clipping, el);
++                        if(el->is_visible())
++                        {
++                            el->src_el()->draw(hdc, pos.x, pos.y, clip, draw_clipping, el);
++                        }
+                     }
+                 }
+                 break;
+@@ -2040,7 +2065,10 @@
+                         process = false;
+                     } else
+                     {
+-                        el->src_el()->draw(hdc, pos.x, pos.y, clip, draw_clipping, el);
++                        if(el->is_visible())
++                        {
++                            el->src_el()->draw(hdc, pos.x, pos.y, clip, draw_clipping, el);
++                        }
+                     }
+                 }
+                 break;
+@@ -2112,7 +2140,7 @@
+             {
+                 ret = text_parent;
+             }
+-        } else if(el->is_visible())
++        } else if(el->paints())
+         {
+             bool process           = true;
+             bool recurse           = false;
+@@ -2342,7 +2370,7 @@
+     pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y, pixel_t doc_x, pixel_t doc_y,
+     const std::function<bool(const std::shared_ptr<render_item>&)>& check)
+ {
+-    if(!is_visible())
++    if(!paints())
+     {
+         return nullptr;
+     }
+@@ -2449,6 +2477,10 @@
+ 
+ bool litehtml::render_item::is_point_inside(pixel_t x, pixel_t y) const
+ {
++    if(src_el()->css().get_visibility() != visibility_visible)
++    {
++        return false; // (what is visible within it may be there)
++    }
+     position pos = m_pos;
+ 
+     pos += m_padding;
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -58,6 +58,8 @@
+         std::weak_ptr<render_item>                m_parent;
+         std::list<std::shared_ptr<render_item>>   m_children;
+         std::vector<std::shared_ptr<render_item>> m_stacking_contexts;
++        mutable uint64_t                          m_paints_known = 0; // the layout it is of
++        mutable bool                              m_paints       = false;
+         std::weak_ptr<render_item>                m_stacking_context;
+         // Rebuilt with stacking membership; includes fixed descendants outside this box's bounds.
+         bool                         m_has_stacked_descendants = false;
+@@ -767,6 +769,10 @@
+                    src_el()->css().get_visibility() == visibility_visible;
+         }
+ 
++        // Whether anything of it is drawn: itself, or something within that is visible though it is not
++        // (visibility: hidden is inherited, and may be undone).
++        bool paints() const;
++
+         bool is_flex_item() const
+         {
+             auto par = parent();
