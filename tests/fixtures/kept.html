@@ -14,6 +14,11 @@ for (const [name, empty] of [['text', (d) => { d.textContent = ''; }], ['html', 
   is(name + ' parent', p.parentNode, null); is(name + ' inner', b.parentNode, p);
   box.appendChild(p); is(name + ' back', b.isConnected, true); p.remove();
 }
+// Elements go though the text stays the same; a fragment too.
+for (const d of [div(), document.createDocumentFragment()]) { d.appendChild(div()).className = 'x'; d.textContent = ''; is('emptied', d.childNodes.length, 0); }
+{ const d = div(); d.innerHTML = 'a<b>b</b>'; d.textContent = 'ab'; is('flat', d.innerHTML, 'ab'); }
+// A document of its own (jQuery and cleaners of markup build in one).
+{ const d = document.implementation.createHTMLDocument('T'); d.body.innerHTML = '<a href="x">l</a>'; is('own document', [d.title, d.nodeType, d instanceof Document, d.createElement('i').nodeName, d.links.length, document.title].join(), 'T,9,true,I,1,kept'); }
 const held = [];
 for (let i = 0; i < 2000; i++) { box.innerHTML = '<p><b>' + i + '</b></p>'; const b = box.querySelector('b'); if (i % 500 === 7) held.push(b); }
 setTimeout(() => {

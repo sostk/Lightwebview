@@ -310,7 +310,8 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
     // Only what the page shows needs drawing again: not a node outside the document, nor text that
     // stays the same (players write their time display many times a second).
     bool same = false;
-    if ((magic == G_TEXT || magic == G_VALUE) && n->type != LXB_DOM_NODE_TYPE_DOCUMENT) {
+    const bool only_text = n->first_child == nullptr || (n->first_child == n->last_child && n->first_child->type == LXB_DOM_NODE_TYPE_TEXT);
+    if ((magic == G_TEXT || magic == G_VALUE) && n->type != LXB_DOM_NODE_TYPE_DOCUMENT && only_text) {
         size_t len = 0;
         lxb_char_t *old = lxb_dom_node_text_content(n, &len);
         same = old != nullptr && len == s.size() && std::memcmp(old, s.data(), len) == 0;
@@ -334,7 +335,11 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
                 mutation(f, "characterData", n, {}, {}, nullptr, nullptr, {}, &was);
             } else {
                 const auto before = emptied(f, n);
-                lxb_dom_node_text_content_set(n, u(s), s.size());
+                if (s.empty()) {  // nothing in it, not an empty text
+                    while (n->first_child != nullptr) lxb_dom_node_destroy_deep(n->first_child);
+                } else {
+                    lxb_dom_node_text_content_set(n, u(s), s.size());
+                }
                 refilled(f, n, before);
             }
             if (n->type == LXB_DOM_NODE_TYPE_TEXT && n->parent != nullptr && tag_name(n->parent) == "script") {

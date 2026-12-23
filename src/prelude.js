@@ -1936,8 +1936,14 @@
   value(D, 'hasFocus', () => true);
   value(D, 'execCommand', () => false);
   value(D, 'queryCommandSupported', () => false);
-  value(D, 'elementFromPoint', function () { return this.body; });
-  value(D, 'elementsFromPoint', function () { return [this.body]; });
+  // Without a layout: the body. (Of several one over the other only the one on top is known, and what it is in.)
+  value(D, 'elementFromPoint', function (x, y) {
+    x = +x; y = +y;
+    if (!native.drawn) return this.body;
+    if (!(x >= 0 && y >= 0 && x < G.innerWidth && y < G.innerHeight)) return null;
+    return native.elementAt(x, y) || this.documentElement;
+  });
+  value(D, 'elementsFromPoint', function (x, y) { const all = []; for (let e = this.elementFromPoint(x, y); e; e = e.parentElement) all.push(e); return all; });
   value(D, 'exitFullscreen', () => Promise.resolve());
   value(D, 'getSelection', () => G.getSelection());
   value(D, 'createElementNS', function (ns, name) { return this.createElement(String(name).replace(/^.*:/, '')); });
@@ -2291,12 +2297,41 @@
     let head = holder.querySelector('head'), body = holder.querySelector('body');
     if (!head) { head = rawCreateElement.call(document, 'head'); holder.insertBefore(head, holder.firstChild); }
     if (!body) { body = rawCreateElement.call(document, 'body'); holder.appendChild(body); }
-    const extra = { documentElement: holder, body, head, contentType: type || 'text/html', defaultView: null,
-      getElementById: (id) => holder.querySelector('#' + CSS.escape(String(id))), location: null, readyState: 'complete' };
-    for (const k in extra) Object.defineProperty(holder, k, { value: extra[k], configurable: true });
-    Object.defineProperty(holder, 'implementation', { get: () => document.implementation, configurable: true });
-    Object.defineProperty(holder, 'title', { get: () => { const t = holder.querySelector('title'); return t ? t.textContent : ''; }, configurable: true });
-    return holder;
+    // The document over it: what belongs to the page's own document (memory, events) stays with that one.
+    const doc = Object.create(HTMLDocument.prototype);
+    const own = (name, v) => Object.defineProperty(doc, name, typeof v === 'function' ? { value: v, configurable: true, writable: true } : { get: v.get, set: v.set || (() => {}), configurable: true });
+    const all = (sel) => (holder.matches(sel) ? [holder] : []).concat(Array.from(holder.querySelectorAll(sel)));
+    const fixed = { nodeType: 9, nodeName: '#document', nodeValue: null, textContent: null, ownerDocument: null, parentNode: null, parentElement: null, nextSibling: null, previousSibling: null, isConnected: true,
+      documentElement: holder, firstChild: holder, lastChild: holder, firstElementChild: holder, lastElementChild: holder, childElementCount: 1, defaultView: null, location: null, contentType: type || 'text/html',
+      readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', compatMode: 'CSS1Compat', characterSet: 'UTF-8', charset: 'UTF-8', cookie: '', referrer: '', doctype: null, currentScript: null,
+      activeElement: body, hidden: true, visibilityState: 'hidden', designMode: 'off' };
+    for (const k in fixed) own(k, { get: () => fixed[k] });
+    own('head', { get: () => holder.querySelector('head') });
+    own('body', { get: () => holder.querySelector('body'), set: (b) => holder.querySelector('body').replaceWith(b) });
+    for (const k of ['childNodes', 'children']) own(k, { get: () => listOf([holder]) });
+    own('title', { get: () => { const t = holder.querySelector('title'); return t ? t.textContent.trim() : ''; }, set: (v) => { let t = holder.querySelector('title'); if (!t) t = doc.head.appendChild(document.createElement('title')); t.textContent = toStr(v); } });
+    own('implementation', { get: () => document.implementation });
+    own('baseURI', { get: () => { const b = holder.querySelector('base[href]'); return b ? b.href : document.baseURI; } });
+    for (const [k, sel] of [['forms', 'form'], ['images', 'img'], ['links', 'a[href],area[href]'], ['scripts', 'script'], ['styleSheets', 'none-such']]) own(k, { get: () => listOf(all(sel)) });
+    for (const k of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createAttribute', 'createEvent', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) {
+      if (typeof document[k] === 'function') own(k, (...a) => document[k](...a));
+    }
+    own('querySelectorAll', (sel) => listOf(all(sel)));
+    own('querySelector', (sel) => all(sel)[0] || null);
+    own('getElementById', (id) => all('#' + CSS.escape(String(id)))[0] || null);
+    own('getElementsByTagName', (t) => listOf(String(t) === '*' ? all('*') : all(String(t))));
+    own('getElementsByClassName', (c) => listOf(all(String(c).trim().split(/\s+/).map((x) => '.' + CSS.escape(x)).join(''))));
+    own('getElementsByName', (n) => listOf(all('[name]').filter((el) => el.getAttribute('name') === String(n))));
+    own('contains', (n) => n === doc || holder.contains(n));
+    own('hasChildNodes', () => true);
+    own('cloneNode', (deep) => detachedDocument(deep ? holder.innerHTML : '', type));
+    own('open', () => { doc.body.textContent = ''; doc.head.textContent = ''; return doc; });
+    own('write', (...m) => { doc.body.insertAdjacentHTML('beforeend', m.join('')); });
+    own('writeln', (...m) => { doc.body.insertAdjacentHTML('beforeend', m.join('') + '\n'); });
+    own('close', () => {});
+    for (const k of ['append', 'appendChild', 'removeChild', 'insertBefore', 'replaceChild']) own(k, (...a) => (k === 'append' ? doc.body.append(...a) : a[0]));
+    for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) own(k, (...a) => holder[k](...a));
+    return doc;
   };
   const implementation = {
     hasFeature: () => true,
