@@ -157,6 +157,18 @@ CASES = [
     ("focus-styles.html", "wait@2600,wait@10",
      [r"none: a 200x40 b 200x40 menu false", r": a: a 300x40 b 200x40 menu false", r": b: a 200x40 b 200x60 menu false",
       r": m: a 200x40 b 200x40 menu true", r": i: a 200x40 b 200x40 menu true", r"blur: a 200x40 b 200x40 menu false"]),
+    # Dialogs and popovers (Chrome's numbers): opened by a script, closed by Back, by a form's button; a popover by its
+    # button, closed by a click beside it; a dialog by a button's command. rem on the root, svh.
+    ("dialog.html", "wait@800,move@120:60,click@120:60,wait@300,move@800:900,click@800:900,wait@200,Escape,wait@300,move@120:60,click@120:60,wait@300,"
+     "move@1005:495,click@1005:495,wait@300,move@330:60,click@330:60,wait@300,move@800:900,click@800:900,wait@300,move@540:60,click@540:60,wait@300,F13",
+     [r"width query 9\n", r"closed 0,0,0,0 0,0,0,0 false 0 16px true\n", r"shown 490,0,300,100 false\n", r"shut x false\n", r"InvalidStateError\n", r"NotSupportedError\n",
+      r"d close \n", r"d toggle closed\n", r"m beforetoggle open\n", r"open 490,310,300,100 true true yes\n", r"InvalidStateError\n", r"m toggle open\n",
+      r"click m\n", r"m cancel \n", r"m beforetoggle closed\n", r"m close \n", r"returned  0,0,0,0 open\n", r"open 490,310", r"click no\n", r"returned no 0,0,0,0 open\n",
+      r"p beforetoggle open\n", r"popover 540,315,200,90 true\n", r"p beforetoggle closed\n", r"popover 0,0,0,0 false\n", r"m command show-modal\n", r"m toggle open\n"]),
+    # The remote: OK opens the dialog, the arrows stay in it, OK on its second button closes it; the focus is back
+    # on the button that opened it, and OK opens it again.
+    ("dialog.html", "wait@1000,Down,wait@200,Return,wait@400,Right,wait@200,Up,wait@200,Left,wait@200,Right,wait@200,Return,wait@400,Return,wait@400,F13",
+     [r"open 490,310", r"click open\n", r"click no\n", r"returned no 0,0,0,0 open\n", r"open 490,310"]),
     # The bundled families in their styles, then pages' own fonts in each format (widths as Chrome has them, but
     # for kerning; "Fits" is Arial, which Chrome on Linux has not).
     ("fonts.html", "wait@1200,F13", [r"fonts: 242\.2x\S+ 200\.1x\S+ 112\.2x\S+ 103\.4x\S+ 113\.3x\S+ 186\.1x\S+ 103\.9x\S+ 101\.6x\S+ 101\.7x\S+ 192\.0x\S+ 132\.0x\S+ 156\.0x\S+ 211\.2x\S+ 191\.6x"]),
@@ -204,7 +216,8 @@ CASES = [
 ]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"svg-css.html": [(60, 60, (178, 178, 255)), (158, 60, (255, 255, 255)), (118, 58, (255, 99, 71)), (260, 60, (46, 125, 50)),
+PIXELS = {"dialog.html": [(60, 690, (128, 128, 255)), (660, 390, (204, 255, 204))],  # the backdrop over the page, under the dialog
+          "svg-css.html": [(60, 60, (178, 178, 255)), (158, 60, (255, 255, 255)), (118, 58, (255, 99, 71)), (260, 60, (46, 125, 50)),
                            (340, 60, (185, 208, 236)), (380, 60, (255, 255, 255)), (420, 60, (255, 215, 0)), (468, 60, (0, 0, 0)),
                            (498, 60, (255, 0, 0)), (558, 60, (218, 112, 214)), (48, 203, (128, 0, 128))]}
 

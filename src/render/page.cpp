@@ -59,7 +59,14 @@ const char *const kAgentCss = R"css(
 video, iframe, frame, embed, object { display: inline-block; }
 iframe { border: 2px inset #eee; }
 video { background: #000; }
-audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
+audio:not([controls]), noscript, template { display: none; }
+dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em; border: 3px solid #000; background: #fff; color: #000; }
+dialog:not([open]) { display: none; }
+[popover] { position: fixed; left: 0; top: 0; right: 0; bottom: 0; width: fit-content; height: fit-content; margin: auto; padding: 0.25em; border: 3px solid #000; background: #fff; color: #000; overflow: auto; }
+[popover]:not([lwv-layer]) { display: none; }
+[lwv-layer] { z-index: 2147483520; }
+dialog[lwv-layer="modal"] { position: fixed; top: 0; bottom: 0; max-width: calc(100% - 38px); max-height: calc(100% - 38px); overflow: auto; }
+lwv-backdrop { display: block; position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 2147483392; background: rgba(0, 0, 0, 0.1); }
 audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
 :focus-visible { outline: none; }
 details, summary, main, search, hgroup { display: block; }
@@ -333,6 +340,24 @@ struct Page::Impl {
 
 namespace {
 lxb_dom_node_t *flat_parent(lxb_dom_node_t *n);  // the parent in the tree the layout follows
+}
+
+// (z-index goes through a float in litehtml: 2147483520 is the highest it keeps, 2147483392 the next.)
+// Selectors for what is above the page, as the ones it is built with here: a backdrop is an element after its own.
+std::string own_css(std::string css) {
+    auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; };
+    auto each = [&](const char *what, auto by) {
+        const size_t n = std::strlen(what);
+        for (size_t at = 0; (at = css.find(what, at)) != std::string::npos;) {
+            const std::string to = at + n < css.size() && word(css[at + n]) ? std::string(what) : by(at > 0 ? css[at - 1] : ' ');
+            css.replace(at, n, to);
+            at += to.size();
+        }
+    };
+    each("::backdrop", [&](char before) { return word(before) || before == ')' || before == ']' ? "+lwv-backdrop" : "lwv-backdrop"; });
+    each(":popover-open", [](char) { return "[lwv-layer]"; });
+    each(":modal", [](char) { return "[lwv-layer=modal]"; });
+    return css;
 }
 
 class View : public litehtml::document_container {
@@ -1354,7 +1379,7 @@ class View : public litehtml::document_container {
         Frame *f = frame_;
         page_.b.fetch_async(frame_, RequestKind::Other, req, [page, alive, full, f](HttpResponse &r) {
             if (alive.expired()) return;
-            page->css[full] = r.status >= 200 && r.status < 300 ? r.body : std::string();
+            page->css[full] = r.status >= 200 && r.status < 300 ? own_css(r.body) : std::string();
             page->css_loading.erase(full);
             // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
             auto v = page->views.find(f);
@@ -1432,6 +1457,7 @@ class View : public litehtml::document_container {
             if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
         return false;
     }
+    litehtml::element::ptr backdrop(lxb_dom_node_t *c);
     void gather_faces();
     std::vector<FaceRule> faces_;  // the document's @font-face rules, as last built
     uint64_t faces_sig_ = 0;
@@ -1748,7 +1774,7 @@ void View::build() {
     for (const auto &[node, text] : frame_->adopted_css) {
         (void)node;
         css += "\n";
-        css += text;
+        css += own_css(text);
     }
     gather_faces();
     static const std::string agent = std::string(litehtml::master_css) + kAgentCss;
@@ -1770,7 +1796,7 @@ void View::build() {
         has_.push_back(std::move(c));
     }
     // Pseudo-classes that read attributes.
-    for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir"}) {
+    for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir", "lwv-layer"}) {
         selector_attrs_.insert(a);
     }
     nodes_ = el_of_.size();
@@ -2128,9 +2154,11 @@ bool View::update() {
             if (it != el_of_.end() && it->second->parent() == l.el) {
                 l.kids.push_back(it->second);
                 l.kept.push_back(it->second);
-                continue;
+            } else if (auto e = make_element(c, in_pre)) {
+                l.kids.push_back(e);
+                l.added.push_back(e);
             }
-            if (auto e = make_element(c, in_pre)) {
+            if (auto e = backdrop(c)) {
                 l.kids.push_back(e);
                 l.added.push_back(e);
             }
@@ -2324,6 +2352,7 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             if (raw) {
                 if (ptag == "style") {
                     if (lxb_dom_node_t *host = host_of(parent)) text = host_css(text, tag_name(host));
+                    text = own_css(std::move(text));
                 }
                 auto t = std::make_shared<litehtml::el_text>(text.c_str(), doc);
                 into->appendChild(t);
@@ -2349,6 +2378,7 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             continue;
         }
         if (auto e = make_element(c, in_pre)) into->appendChild(e);
+        if (auto e = backdrop(c)) into->appendChild(e);
     }
 }
 
@@ -2410,11 +2440,24 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
     e->set_svg_source(std::move(source), std::move(shapes));
 }
 
+// The backdrop of a modal dialog, over what is behind it; a click on it is on the dialog, as in browsers.
+litehtml::element::ptr View::backdrop(lxb_dom_node_t *c) {
+    for (const auto &l : frame_->layers) {
+        if (l.node != c || !l.modal || !has_attr(c, "open")) continue;
+        auto e = doc_->create_element("lwv-backdrop", {});
+        if (e) node_of_[e.get()] = c;
+        return e;
+    }
+    return nullptr;
+}
+
 litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
     {
         const std::string tag = tag_name(c);
         if (tag.empty() || tag == "noscript" || tag == "template" || tag == "slot") return nullptr;
         litehtml::string_map attrs = attributes(c);
+        for (const auto &l : frame_->layers)
+            if (l.node == c) attrs["lwv-layer"] = l.modal ? "modal" : "popover";
         if (tag == "video" || tag == "audio") {
             auto it = frame_->media_ids.find(c);
             attrs["src"] = "lwv-media:" + std::to_string(it != frame_->media_ids.end() ? it->second : 0);
@@ -2776,7 +2819,11 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
         }
         return at;
     };
-    for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
+    // Under a modal dialog the page waits: only the dialog is for the remote.
+    lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);
+    for (const auto &l : f->layers)
+        if (l.modal && is_connected(l.node) && has_attr(l.node, "open")) root = l.node;
+    for (lxb_dom_node_t *n = root; n != nullptr;) {
         bool descend = true;
         if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
             const auto t = n->local_name;
@@ -2836,8 +2883,8 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
         if (descend && n->first_child != nullptr) {
             n = n->first_child;
         } else {
-            while (n != nullptr && n->next == nullptr) n = n->parent;
-            if (n != nullptr) n = n->next;
+            while (n != root && n->next == nullptr) n = n->parent;
+            n = n != root ? n->next : nullptr;
         }
     }
 }

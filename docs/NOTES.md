@@ -145,6 +145,11 @@ or stop the page when a URL it wants appears.
   folder has to be the engine's alone: QuickJS trusts what it reads there. Inline scripts and modules are compiled
   each time.
 
+- **Above the page.** `<dialog>` (`showModal()`, backdrop, `method="dialog"`, `closedby`), popovers and the buttons that open them
+  (`popovertarget`, `command`). Back closes the top one before it goes back; under a modal dialog the remote stays in it.
+  There is no real top layer: they are fixed boxes with the highest `z-index`, so an ancestor with its own stacking
+  context keeps them in it. A backdrop is an element after its dialog (`::backdrop` is rewritten to match it).
+- **Import maps**, also several and with scopes, and `data:` modules. JSON and CSS modules are not there yet.
 - **Fonts.** The view's: Liberation 2.1.5 (`tools/fetch-deps.sh`; 4.4 MB in a package), as wide as Arial, Times and
   Courier; text without a font is serif, as in browsers. Pages' (`src/render/faces.cpp` reads `@font-face` and picks,
   `src/render/webfont.cpp` makes the font): a file is loaded when a text needs one of its characters and the text is in

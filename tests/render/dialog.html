@@ -1,0 +1,34 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- Dialogs and popovers: where they are, their events, how they close (run_viewer.py clicks and presses Back). -->
+<style>
+html { font-size: 1rem } body { margin: 0; font: 1rem/20px sans-serif; min-height: 100svh }
+dialog { width: 300px; height: 100px; padding: 0; border: 0; background: #cfc }
+#m::backdrop { background: rgb(0 0 255 / 50%) }
+#p { width: 200px; height: 80px; padding: 0; border: 0; background: #fc9 } #p:popover-open { height: 90px }
+button { position: absolute; width: 120px; height: 40px; top: 20px }
+form button { position: static }
+#q { width: 1px } @media (width >= calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem)) { #q { width: 9px } } @media (width < calc(10rem + 1px)) { #q { width: 5px } }
+</style>
+<button id="open" style="left:20px">open</button>
+<button id="pop" style="left:160px" popovertarget="p">popover</button>
+<button id="cmd" style="left:300px" command="show-modal" commandfor="m">command</button>
+<dialog id="m"><form method="dialog"><button id="yes" value="yes">yes</button><button id="no" value="no">no</button></form></dialog>
+<p id="q" style="margin:0;height:0"></p>
+<dialog id="d">plain</dialog>
+<div id="p" popover>popover</div>
+<script>
+const $ = (i) => document.getElementById(i), say = (...a) => console.log('dialog:', ...a);
+const box = (e) => { const r = $(e).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(','); };
+const later = (f) => setTimeout(f, 60);
+for (const e of ['m', 'd', 'p']) for (const t of ['beforetoggle', 'toggle', 'close', 'cancel', 'command']) $(e).addEventListener(t, (v) => say(e, t, v.newState || v.command || ''));
+say('calc() in a width query', $('q').clientWidth);
+say('closed', box('m'), box('p'), $('m').open, document.querySelectorAll(':modal').length, getComputedStyle(document.documentElement).fontSize, document.body.clientHeight === innerHeight);
+$('open').onclick = () => { $('m').showModal(); say('open', box('m'), $('m').open, $('m').matches(':modal'), document.activeElement.id);
+  try { $('m').show(); } catch (e) { say(e.name); } };
+$('m').addEventListener('close', () => later(() => say('returned', $('m').returnValue, box('m'), document.activeElement.id)));
+$('p').addEventListener('toggle', () => say('popover', box('p'), $('p').matches(':popover-open')));
+document.addEventListener('click', (e) => say('click', e.target.id || e.target.localName));
+$('d').show(); say('shown', box('d'), $('d').matches(':modal')); $('d').close('x'); say('shut', $('d').returnValue, $('d').open);
+try { document.createElement('dialog').showModal(); } catch (e) { say(e.name); }
+try { $('d').showPopover(); } catch (e) { say(e.name); }
+</script>

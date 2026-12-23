@@ -338,6 +338,8 @@
   // attribute; states the engine never has (:visited, :fullscreen, ...) match nothing. Pages test
   // for these, and one exception stops their script.
   const NONE = ':not(*)';
+  // What is open above the page, the last on top: { el, modal, auto, from (what had the focus) }.
+  const layers = [];
   const fixSelector = (sel, scoped) => {
     let t = String(sel);
     if (!/:(?:focus|focus-within|focus-visible|scope|lang|dir|target|visited|invalid|valid|fullscreen|modal|popover-open|defined|host|user-invalid|user-valid|picture-in-picture|playing|paused)\b/.test(t)) return t;
@@ -346,7 +348,8 @@
       .replace(/:scope\b/g, scoped ? '[lwv-scope]' : ':root')
       .replace(/:lang\(\s*["']?([\w-]+)["']?\s*\)/g, (m, l) => `:is([lang|="${l}"], [lang|="${l}"] *)`)
       .replace(/:dir\(\s*rtl\s*\)/g, ':is([dir=rtl], [dir=rtl] *)').replace(/:dir\(\s*ltr\s*\)/g, ':not([dir=rtl], [dir=rtl] *)')
-      .replace(/:defined\b/g, '').replace(/:(?:host|target|visited|invalid|valid|fullscreen|modal|popover-open|user-invalid|user-valid|picture-in-picture|playing|paused)\b(\([^)]*\))?/g, NONE);
+      .replace(/:defined\b/g, ':not(lwv-none)').replace(/:(?:host|target|visited|invalid|valid|fullscreen|user-invalid|user-valid|picture-in-picture|playing|paused)\b(\([^)]*\))?/g, NONE)
+      .replace(/:popover-open\b/g, '[lwv-layer]').replace(/:modal\b/g, '[lwv-layer=modal]');
   };
   for (const name of ['querySelector', '_querySelectorAll', 'matches', 'closest']) {
     const original = Node.prototype[name];
@@ -360,9 +363,12 @@
       const focusMark = active && active.nodeType === 1 && active !== doc.body && !active.hasAttribute('lwv-focus');
       if (marked) this.setAttribute('lwv-scope', '');
       if (focusMark) active.setAttribute('lwv-focus', '');
+      const above = fixed.includes('[lwv-layer') ? layers.slice() : [];
+      for (const l of above) l.el.setAttribute('lwv-layer', l.modal ? 'modal' : 'popover');
       try { return original.call(this, fixed); } finally {
         if (marked) this.removeAttribute('lwv-scope');
         if (focusMark) active.removeAttribute('lwv-focus');
+        for (const l of above) l.el.removeAttribute('lwv-layer');
       }
     });
   }
@@ -663,7 +669,8 @@
       }
       if ((tag === 'button' && !/^(button|reset)$/i.test(el.getAttribute('type') || '')) || (tag === 'input' && /^(submit|image)$/i.test(el.getAttribute('type') || ''))) {
         const form = el.closest('form');
-        if (form && !el.disabled) form.requestSubmit();
+        if (form && !el.disabled && !commanded(el)) form.requestSubmit(el);
+        else if (!form) commanded(el);
         return;
       }
       if (tag === 'label') {
@@ -672,7 +679,8 @@
         if (control && control !== target) control.click();
         return;
       }
-      if (tag === 'summary' && el.parentNode && el.parentNode.localName === 'details') { el.parentNode.toggleAttribute('open'); return; }
+      if (tag === 'button' || tag === 'input') { if (commanded(el)) return; }
+      if (tag === 'summary' && el.parentNode && el.parentNode.localName === 'details') { el.parentNode.open = !el.parentNode.open; return; }
       // A media element with the browser's controls: a click (OK on the remote) plays or pauses it.
       if ((tag === 'video' || tag === 'audio') && el.hasAttribute('controls')) {
         if (el.paused || el.ended) el.play().catch(() => {});
@@ -711,6 +719,122 @@
     if (setup) setup(C.prototype);
     return C;
   };
+  html('HTMLDetailsElement', ['details'], (p) => {
+    reflect(p, 'name');
+    define(p, 'open', function () { return this.hasAttribute('open'); }, function (v) {
+      if (!!v === this.hasAttribute('open')) return;
+      this.toggleAttribute('open', !!v);
+      const group = v && this.getAttribute('name');
+      if (group) for (const o of this.ownerDocument.querySelectorAll('details[open]')) if (o !== this && o.getAttribute('name') === group) o.open = false;
+      native.post(() => dispatch(this, new ToggleEvent('toggle', { oldState: v ? 'closed' : 'open', newState: v ? 'open' : 'closed' })));
+    });
+  });
+  // --- what is above the page: dialogs and popovers ---
+  const layerOf = (el) => layers.find((l) => l.el === el);
+  const addLayer = (el, modal, auto) => {
+    layers.push({ el, modal, auto, from: focusedEl });
+    native.setLayer(el, modal ? 1 : 2);
+  };
+  const dropLayer = (el) => {
+    const l = layerOf(el);
+    if (!l) return;
+    layers.splice(layers.indexOf(l), 1);
+    native.setLayer(el, 0);
+    if (l.from && l.from.isConnected && (!focusedEl || el.contains(focusedEl))) focusTo(l.from);
+  };
+  const focusIn = (el) => {  // what asks for the focus, or the first that takes it
+    const to = el.querySelector('[autofocus]') || (el.hasAttribute('autofocus') ? el : [...el.querySelectorAll('*')].find((e) => focusable(e) && e.getAttribute('tabindex') !== '-1'));
+    focusTo(to || null);
+  };
+  const toggling = (el, name, open, cancelable = false) => new ToggleEvent(name, { cancelable, oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' });
+  html('HTMLDialogElement', ['dialog'], (p) => {
+    reflect(p, 'open', 'open', 'bool'); reflect(p, 'closedBy', 'closedby');
+    define(p, 'returnValue', function () { return this._returned || ''; }, function (v) { this._returned = String(v); });
+    const open = (el, modal) => {
+      if (!dispatch(el, toggling(el, 'beforetoggle', true, true)) || el.hasAttribute('open')) return;
+      el.setAttribute('open', '');
+      if (modal) addLayer(el, true, false);
+      focusIn(el);
+      native.post(() => dispatch(el, toggling(el, 'toggle', true)));
+    };
+    value(p, 'show', function () {
+      if (this.open && !layerOf(this)) return;
+      if (this.open) throw new DOMException("Failed to execute 'show' on 'HTMLDialogElement': The dialog is already open as modal.", 'InvalidStateError');
+      open(this, false);
+    });
+    value(p, 'showModal', function () {
+      if (this.open && layerOf(this)) return;
+      if (this.open) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as non-modal, and therefore cannot be opened as modal.", 'InvalidStateError');
+      if (!this.isConnected) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a Document.", 'InvalidStateError');
+      open(this, true);
+    });
+    value(p, 'close', function (result) {
+      if (!this.open) return;
+      dispatch(this, toggling(this, 'beforetoggle', false));
+      this.removeAttribute('open');
+      if (result !== undefined) this._returned = String(result);
+      if (layerOf(this)) dropLayer(this);
+      else if (focusedEl && this.contains(focusedEl)) focusTo(null);
+      native.post(() => { dispatch(this, new Event('close')); dispatch(this, toggling(this, 'toggle', false)); });
+    });
+    value(p, 'requestClose', function (result) { if (this.open && dispatch(this, new Event('cancel', { cancelable: true }))) this.close(result); });
+  });
+  const popoverKind = (el) => { const v = el.getAttribute('popover'); return v === null ? null : /^(manual|hint)$/i.test(v) ? v.toLowerCase() : /^(|auto)$/i.test(v) ? 'auto' : 'manual'; };
+  define(HTMLElement.prototype, 'popover', function () { return popoverKind(this); }, function (v) { if (v === null || v === undefined) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); });
+  const refuse = (el, what) => {
+    if (popoverKind(el) === null) throw new DOMException(`Failed to execute '${what}' on 'HTMLElement': Not supported on elements that do not have a valid value for the 'popover' attribute.`, 'NotSupportedError');
+    if (!el.isConnected) throw new DOMException(`Failed to execute '${what}' on 'HTMLElement': Invalid on disconnected popover elements.`, 'InvalidStateError');
+  };
+  // Those that close by themselves, but for what `el` is in (or was opened from).
+  const closePopovers = (el) => {
+    for (const l of layers.slice().reverse()) if (l.auto && !(el && (l.el.contains(el) || l.by === el || (l.by && l.by.contains(el))))) l.el.hidePopover();
+  };
+  value(HTMLElement.prototype, 'showPopover', function (o = {}) {
+    refuse(this, 'showPopover');
+    if (layerOf(this)) return;
+    if (!dispatch(this, toggling(this, 'beforetoggle', true, true)) || layerOf(this)) return;
+    const auto = popoverKind(this) === 'auto';
+    if (auto) closePopovers((o && o.source) || this);
+    addLayer(this, false, auto);
+    layerOf(this).by = (o && o.source) || null;
+    if (this.querySelector('[autofocus]') || this.hasAttribute('autofocus')) focusIn(this);
+    native.post(() => dispatch(this, toggling(this, 'toggle', true)));
+  });
+  value(HTMLElement.prototype, 'hidePopover', function () {
+    refuse(this, 'hidePopover');
+    if (!layerOf(this)) return;
+    dispatch(this, toggling(this, 'beforetoggle', false));
+    dropLayer(this);
+    native.post(() => dispatch(this, toggling(this, 'toggle', false)));
+  });
+  value(HTMLElement.prototype, 'togglePopover', function (o) {
+    const force = o && typeof o === 'object' ? o.force : o, is = !!layerOf(this);
+    if (is && force !== true) this.hidePopover(); else if (!is && force !== false) this.showPopover(o && typeof o === 'object' ? o : {});
+    return !!layerOf(this);
+  });
+  // A button that opens or closes something (popovertarget, command and commandfor); false for others.
+  function commanded(button) {
+    const doc = button.ownerDocument;
+    const by = (name) => { const id = button.getAttribute(name); return id ? doc.getElementById(id) : null; };
+    const command = (button.getAttribute('command') || '').toLowerCase(), at = command && by('commandfor');
+    if (at) {
+      if (!dispatch(at, Object.assign(new Event('command', { cancelable: true }), { command: button.getAttribute('command'), source: button }))) return true;
+      if (command === 'show-modal' && at.showModal) { if (!at.open) at.showModal(); }
+      else if (command === 'close' && at.close) at.close(button.hasAttribute('value') ? button.value : undefined);
+      else if (command === 'request-close' && at.requestClose) at.requestClose(button.hasAttribute('value') ? button.value : undefined);
+      else if (command === 'show-popover') at.showPopover({ source: button });
+      else if (command === 'hide-popover') at.hidePopover();
+      else if (command === 'toggle-popover') at.togglePopover({ source: button });
+      return true;
+    }
+    const target = by('popovertarget');
+    if (!target || popoverKind(target) === null) return false;
+    const action = (button.getAttribute('popovertargetaction') || 'toggle').toLowerCase();
+    if (action === 'show') target.showPopover({ source: button });
+    else if (action === 'hide') target.hidePopover();
+    else target.togglePopover({ source: button });
+    return true;
+  }
   html('HTMLDivElement', ['div']);
   html('HTMLSpanElement', ['span']);
   html('HTMLParagraphElement', ['p']);
@@ -741,6 +865,7 @@
     }
     value(p, 'toString', function () { return this.href; });
   };
+  value(G.HTMLScriptElement, 'supports', (type) => /^(classic|module|importmap)$/.test(type));
   html('HTMLAnchorElement', ['a'], anchorLike);
   html('HTMLAreaElement', ['area'], anchorLike);
   html('HTMLBaseElement', ['base'], (p) => reflect(p, 'href', 'href', 'url'));
@@ -800,7 +925,8 @@
       const method = (this.getAttribute('method') || 'get').toLowerCase();
       const action = this.action || native.url();
       if (method === 'get') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href); return; }
-      if (method !== 'post') return;  // dialog: nothing to send
+      if (method === 'dialog') { this.closest('dialog')?.close(); return; }
+      if (method !== 'post') return;
       const enctype = (this.getAttribute('enctype') || '').toLowerCase();
       let body;
       if (enctype === 'multipart/form-data') { const fd = new FormData(); for (const [k, v] of formFields(this)) fd.append(k, v); body = bodyOf(fd); }
@@ -808,7 +934,12 @@
       else body = { data: params.toString(), type: 'application/x-www-form-urlencoded' };
       native.navigate(action, 'POST', body.data, body.type);
     });
-    value(p, 'requestSubmit', function () { if (dispatch(this, new Event('submit', { bubbles: true, cancelable: true }))) this.submit(); });
+    value(p, 'requestSubmit', function (by = null) {
+      if (!dispatch(this, new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by }))) return;
+      const method = (by && by.getAttribute('formmethod')) || this.getAttribute('method') || '';
+      if (method.toLowerCase() === 'dialog') this.closest('dialog')?.close(by && by.hasAttribute('value') ? by.getAttribute('value') : undefined);
+      else this.submit();
+    });
     value(p, 'reset', function () {});
     // form.q: a control by name or id, as browsers' named properties (below the prototype's own:
     // form.action is still the action)
@@ -4974,7 +5105,7 @@
     .replace(/:host\(([^)]*)\)/g, `${tag}$1`)
     .replace(/:host\b/g, tag)
     .replace(/::slotted\(([^)]*)\)/g, '$1')
-    .replace(/:defined\b/g, '');
+    .replace(/:defined\b/g, ':not(lwv-none)');
   const sheetOwners = new WeakMap();  // sheet -> Set of documents and shadow roots using it
   const adoptedOf = new WeakMap();    // document or shadow root -> its adoptedStyleSheets array
   const pushAdopted = (owner) => {
@@ -5571,6 +5702,12 @@
     }
     if (what === 'down') {
       buttons = 1;
+      closePopovers(el);
+      const modal = layers.length && layers[layers.length - 1].modal ? layers[layers.length - 1].el : null;
+      if (modal && el === modal && /^any$/i.test(modal.getAttribute('closedby') || '')) {
+        const r = modal.getBoundingClientRect();
+        if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) modal.requestClose();
+      }
       pressed = { el, opens: null };
       const go = send(el, 'down');
       if (go) {
@@ -5647,6 +5784,15 @@
     },
     // The host's remote focus (null: none), and typing into the focused control.
     focus(el) { if (el === null || focusable(el) || native.elementScroll(el)) focusTo(el); },
+    // Back closes the dialog or popover on top; false when there is none.
+    closeTop() {
+      for (const l of layers.slice()) if (!l.el.isConnected || (l.modal && !l.el.open)) dropLayer(l.el);
+      const top = layers[layers.length - 1];
+      if (!top) return false;
+      if (!top.modal) top.el.hidePopover();
+      else if (!/^none$/i.test(top.el.getAttribute('closedby') || '')) top.el.requestClose();
+      return true;
+    },
     // An element was scrolled (scrolling is at once: it has also ended).
     scrolled(el) {
       dispatch(el, new Event('scroll'));
