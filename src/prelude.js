@@ -5354,7 +5354,9 @@
   value(D, 'createNodeIterator', (root, whatToShow, filter) => makeWalker(NodeIterator, root, whatToShow, filter));
 
   // <template>: one contents fragment per template, kept by the engine.
-  define(byTag.get('template'), 'content', function () { return this._templateContent; });
+  // What is in one is asleep: its custom elements are upgraded once they are in the page, or imported into it.
+  const asleep = new WeakSet();  // contents, and copies of what is in them
+  define(byTag.get('template'), 'content', function () { const c = this._templateContent; if (c) asleep.add(c); return c; });
 
   // Custom elements. HTMLElement becomes constructible by registered classes: a constructor run to
   // upgrade an element returns that element; any other creates a new one.
@@ -5432,10 +5434,28 @@
       }
     } finally { ce.syncing = false; }
   };
-  const ceAfter = (root) => { if (ce.defs.size) { ceScan(root); ceSync(); } };
+  // After a change below root (or of `added` alone): those in the page now are upgraded, others when they get there.
+  const awake = (n) => { while (n.parentNode) n = n.parentNode; return !asleep.has(n); };
+  // After markup was parsed into el: its elements are upgraded wherever it is, but for a template's.
+  const ceParsed = (el) => { if (ce.defs.size && el) { if (el.localName !== 'template' && awake(el)) ceScan(el); ceSync(); } };
+  const ceAfter = (root, added = root) => { if (ce.defs.size) { if (root && root.isConnected) ceScan(added); ceSync(); } };
   for (const m of ['appendChild', 'insertBefore', 'replaceChild']) {
     const raw = nodeProto[m];
-    value(nodeProto, m, function (...a) { const r = raw.apply(this, a); ceAfter(this); return r; });
+    value(nodeProto, m, function (...a) { const r = raw.apply(this, a); ceAfter(this, a[0] && a[0].nodeType === 1 ? a[0] : this); return r; });
+  }
+  {
+    const raw = nodeProto.cloneNode;
+    value(nodeProto, 'cloneNode', function (deep) {
+      const c = raw.call(this, deep);
+      if (!ce.defs.size && !asleep.has(this)) return c;
+      if (!awake(this)) asleep.add(c); else if (c.nodeType === 1 || c.nodeType === 11) ceScan(c);
+      return c;
+    });
+    value(D, 'importNode', function (n, deep) {
+      const c = raw.call(n, deep);
+      if (this === document && (c.nodeType === 1 || c.nodeType === 11)) ceScan(c);
+      return c;
+    });
   }
   for (const m of ['removeChild', 'remove']) {
     const raw = nodeProto[m];
@@ -5443,11 +5463,11 @@
   }
   {
     const raw = nodeProto.insertAdjacentHTML;
-    value(nodeProto, 'insertAdjacentHTML', function (...a) { const r = raw.apply(this, a); ceAfter(this.parentNode || this); return r; });
+    value(nodeProto, 'insertAdjacentHTML', function (...a) { const r = raw.apply(this, a); ceParsed(this.parentNode || this); return r; });
   }
   for (const p of ['innerHTML', 'outerHTML', 'textContent']) {
     const d = Object.getOwnPropertyDescriptor(nodeProto, p);
-    Object.defineProperty(nodeProto, p, { get: d.get, set(v) { const parent = this.parentNode; d.set.call(this, v); ceAfter(p === 'outerHTML' ? parent : this); }, configurable: true });
+    Object.defineProperty(nodeProto, p, { get: d.get, set(v) { const parent = this.parentNode; d.set.call(this, v); ceParsed(p === 'outerHTML' ? parent : this); }, configurable: true });
   }
   for (const m of ['setAttribute', 'removeAttribute']) {
     const raw = nodeProto[m];

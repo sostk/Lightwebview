@@ -26,6 +26,7 @@ CASES = {
     "iframe.html": (["/fixtures/frame-inner.html", "/fixtures/stream/frame.m3u8"], []),
     "docwrite.html": (["/fixtures/written.js", "/stream/written.m3u8"], []),
     "module.html": (["/fixtures/mod.js", "/fixtures/stream/module.m3u8"], []),
+    "upgrades.html": (["/stream/upgrades-pass.m3u8"], ["upgrades-fail"]),
     "importmap.html": (["/fixtures/lib/stream.js", "/stream/importmap-pass.m3u8"], ["importmap-fail", "never.js"]),
     "innerhtml.html": (["/img/poster.jpg", "/stream/dcl.m3u8", "/stream/onload.m3u8"], ["should-not"]),
     "apis.html": (["/stream/apis-pass.m3u8?sid=xyz"], ["apis-fail"]),

@@ -337,6 +337,8 @@ class Engine {
         auto prof_at = std::chrono::steady_clock::now();
         double script_ms = 0, update_ms = 0;
         render::Page::Stats seen;
+        // LWV_START=script: runs in each document before its own scripts (debugging).
+        if (const char *e = std::getenv("LWV_START")) browser_->set_user_scripts(e, "");
         // LWV_EVAL="MS:script": runs script MS ms after the engine starts and logs its value (debugging).
         std::string eval_script;
         auto eval_at = std::chrono::steady_clock::time_point::max();

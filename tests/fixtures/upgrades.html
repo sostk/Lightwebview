@@ -1,0 +1,26 @@
+<!doctype html><html><body>
+<template id="t"><x-a data-v="[[v]]"></x-a></template><div id="in"></div>
+<script>
+const log = [];
+customElements.define('x-a', class extends HTMLElement {
+  static observedAttributes = ['data-v'];
+  constructor() { super(); log.push('made'); }
+  connectedCallback() { log.push('connected ' + this.dataset.v); }
+  attributeChangedCallback(n, o, v) { log.push(v); }
+});
+const took = () => log.splice(0).join(',');
+const t = document.getElementById('t'), into = document.getElementById('in'), got = {}, x = () => t.content.firstElementChild;
+got.asleep = took(); x().dataset.v = 'one'; got.set = took();                         // in the template: nothing runs
+const copy = t.content.cloneNode(true); copy.firstElementChild.dataset.v = 'two'; got.copy = took() + (copy.firstElementChild.cloneNode(true) && took());
+into.append(copy); got.inserted = took();                                             // awake in the page, with what was set meanwhile
+const imported = document.importNode(t.content, true); got.imported = took(); into.append(imported); got.thenIn = took();
+const d = document.createElement('div'); d.innerHTML = '<x-a data-v="html"></x-a>'; got.html = took(); into.append(d); got.htmlIn = took();
+document.createElement('x-a'); got.created = took();
+into.querySelector('x-a').cloneNode(true); got.cloned = took();
+const other = document.createElement('template'); other.innerHTML = '<p><x-a></x-a></p>'; got.parsed = took();
+const want = { asleep: '', set: '', copy: '', inserted: 'made,two,connected two', imported: 'made,one', thenIn: 'connected one', html: 'made,html', htmlIn: 'connected html',
+  created: 'made', cloned: 'made,two', parsed: '' };
+const bad = Object.keys(want).filter((k) => want[k] !== got[k]);
+console.log(JSON.stringify(got), bad.join());
+fetch('/stream/upgrades-' + (bad.length ? 'fail' : 'pass') + '.m3u8');
+</script></body></html>
