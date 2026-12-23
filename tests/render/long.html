@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>long</title>
+<style>
+body { margin: 0; font: 20px/30px sans-serif; background: #fff }
+#bar { position: fixed; top: 0; left: 0; right: 0; height: 50px; background: #246; color: #fff; z-index: 5 }
+#side { position: sticky; top: 70px; float: left; width: 200px; height: 300px; background: #fc9 }
+#bottom { position: fixed; bottom: 10px; right: 10px; width: 120px; height: 40px; background: #2a4 }
+#main { margin-left: 220px }
+.s { height: 500px; border-top: 4px solid #888; position: relative }
+.s:nth-child(even) { background: #eef }
+.far { position: absolute; top: 9000px; left: 700px; width: 200px; height: 80px; background: #c2c }
+.moved { position: relative; top: 12000px; width: 150px; height: 60px; background: #0aa }
+.shift { transform: translateY(6000px); width: 150px; height: 60px; background: #a50; margin-left: 300px }
+.half { opacity: .5; background: #00f; width: 300px; height: 100px }
+iframe { width: 400px; height: 200px; border: 0 }
+.far, .moved, .shift { z-index: 1 }
+</style></head><body>
+<div id="bar">bar</div><div id="bottom">bottom</div>
+<div id="side">side</div><div id="main"></div>
+<script>
+const main = document.getElementById('main');
+for (let i = 0; i < 60; i++) {
+  const s = document.createElement('div');
+  s.className = 's';
+  s.innerHTML = '<a href="#n' + i + '">section ' + i + '</a> with some words in it' + (i % 7 == 3 ? '<div class="half">half</div>' : '');
+  main.append(s);
+}
+const at = (i, html) => main.children[i].insertAdjacentHTML('beforeend', html);
+at(2, '<div class="far">far</div>');
+at(4, '<div class="moved">moved</div>');
+at(6, '<div class="shift">shift</div>');
+at(40, '<iframe srcdoc="<body style=\'margin:0;background:#dfd\'>in a frame<script>parent.postMessage([innerWidth,innerHeight,document.body.getBoundingClientRect().width].join(),\'*\')<\/script>"></iframe>');
+onmessage = e => console.log('frame ' + e.data);  // far from the screen, laid out all the same
+at(44, '<canvas width="200" height="100"></canvas>');
+const c = document.querySelector('canvas').getContext('2d');
+c.fillStyle = '#e33';
+c.fillRect(20, 20, 160, 60);
+onload = () => setTimeout(() => {
+  const y = +new URLSearchParams(location.search).get('y');
+  if (y) scrollTo(0, y);
+  const r = document.querySelector('iframe').getBoundingClientRect();
+  console.log('height ' + document.documentElement.scrollHeight + ' frame at ' + Math.round(r.top + scrollY) + ' ' + r.width);
+}, 300);
+</script></body></html>

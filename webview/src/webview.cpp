@@ -423,7 +423,7 @@ class Engine {
                 drawn = now;
                 if (page_->update_canvases()) ctx_.dispatcher().post([] {});
             }
-            if (now - last >= gap || hurry_.exchange(false)) {
+            if (now - last >= gap || hurry_.exchange(false) || page_->nears_edge()) {
                 last = now;
                 if (page_->update()) {
                     ctx_.dispatcher().post([] {});  // wakes the UI to draw it

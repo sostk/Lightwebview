@@ -182,7 +182,10 @@ class Page {
 
     // Engine thread: lays the page out again if its DOM, styles or images changed since the last call.
     // True when a new display list was made.
+    // The list holds what is within some screens of the scroll position: call this too when nears_edge().
     bool update();
+    // Engine thread: the page was scrolled so far that update() should record what comes next. Quick.
+    bool nears_edge() const;
     std::shared_ptr<const DisplayList> display_list() const;
     // Engine thread: the canvases shown get what scripts drew on them since. True when one changed: the same
     // display list is to be drawn again. Quick when nothing did, so it may be called more often than update().

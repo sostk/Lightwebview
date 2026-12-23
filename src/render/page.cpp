@@ -390,6 +390,9 @@ struct Page::Impl {
         if (message) message.reset(), list_dirty = true;
     }
     bool list_dirty = false;
+    // The part of the document in the display list, from top to bottom: some screens around what is seen.
+    float window_top = 0, window_bottom = 0;
+    static constexpr float kAround = 3, kSpare = 1.5f;  // screens recorded each way; fewer than kSpare left: again
     size_t page_ops = 0;  // of the last display list: those before the open list's
     int list_fonts[2] = {0, 0};  // regular, bold
     FontInfo list_font_info[2];
@@ -647,8 +650,8 @@ class View : public litehtml::document_container {
 
     // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
     // Everything recorded is cut to clip: a frame's page draws nothing outside the frame's box.
-    // anchor: what the frame is itself in.
-    void record(std::vector<Op> &ops, float x, float y, const Box &clip, float opacity, Anchor anchor = {}) {
+    // What lies outside window (document coordinates too) is left out. anchor: what the frame is itself in.
+    void record(std::vector<Op> &ops, float x, float y, const Box &clip, const Box &window, float opacity, Anchor anchor = {}) {
         if (!doc_) return;
         out_ = &ops;
         origin_ = litehtml::position(x, y, 0, 0);
@@ -657,10 +660,30 @@ class View : public litehtml::document_container {
         opacity_ = {opacity};
         const auto saved = frame_clip_;
         frame_clip_ = clip;
-        litehtml::position c(clip.x, clip.y, clip.w, clip.h);
-        doc_->draw(0, x, y, &c);
+        // litehtml reads it as it goes: fixed and sticky boxes, which are not where they are laid out, widen it.
+        const Box near = window_of(window);
+        window_ = litehtml::position(near.x, near.y, near.w, near.h);
+        if (near.w > 0 && near.h > 0) doc_->draw(0, x, y, &window_);
         frame_clip_ = saved;
         out_ = nullptr;
+    }
+
+    // Lays out the frames in this one that the last recording did not come to (they are not near the screen):
+    // their scripts measure all the same.
+    void ensure_children(int depth = 0) {
+        if (depth >= 8) return;
+        for (const auto &[node, child] : frame_->children) {
+            if (child == nullptr || child->doc == nullptr) continue;
+            const auto it = el_of_.find(node);
+            if (it == el_of_.end() || !it->second->get_render_item()) continue;
+            const litehtml::position box = content_box(it->second);
+            const Box at = box_of(box);
+            if (at.w <= 0 || at.h <= 0) continue;
+            View *v = page_.view(child);
+            if (v == nullptr) continue;
+            v->ensure(at.w, at.h);
+            v->ensure_children(depth + 1);
+        }
     }
 
     float height() const { return doc_ ? static_cast<float>(doc_->height()) : 0; }
@@ -1760,12 +1783,14 @@ class View : public litehtml::document_container {
     // Only the main document scrolls, so in a child frame a fixed box is like any other in that frame.
     litehtml::position begin_fixed(litehtml::uint_ptr) override {
         anchors_.push_back(frame_ == page_.b.main ? Anchor{true, -1} : anchors_.front());
+        widen(frame_ == page_.b.main);
         return origin_;
     }
-    void end_fixed(litehtml::uint_ptr) override { anchors_.pop_back(); }
+    void end_fixed(litehtml::uint_ptr) override { leave_anchor(); }
     void begin_sticky(litehtml::uint_ptr, const std::shared_ptr<litehtml::render_item> &el, const litehtml::position &box,
                       const litehtml::position &limit) override {
         Anchor in = anchors_.back();
+        const int outer = in.stick;
         if (frame_ == page_.b.main && !in.fixed && !in_scroller(el)) {
             const auto &css = el->src_el()->css();
             litehtml::position vp;
@@ -1784,8 +1809,23 @@ class View : public litehtml::document_container {
             }
         }
         anchors_.push_back(in);
+        widen(in.stick != outer);
     }
-    void end_sticky(litehtml::uint_ptr) override { anchors_.pop_back(); }
+    void end_sticky(litehtml::uint_ptr) override { leave_anchor(); }
+    // The window while in such a box: all of the document, if the box moves with the screen.
+    void widen(bool all) {
+        windows_.push_back(window_);
+        if (all && frame_clip_) window_ = litehtml::position(frame_clip_->x, frame_clip_->y, frame_clip_->w, frame_clip_->h);
+    }
+    void leave_anchor() {
+        anchors_.pop_back();
+        window_ = windows_.back();
+        windows_.pop_back();
+    }
+    Box window_of(Box w) const {
+        if (frame_clip_ && !intersect(w, *frame_clip_)) return {};
+        return w;
+    }
     litehtml::position sticky_shift(const litehtml::render_item *el) override {
         auto it = stick_of_.find(el);
         if (it == stick_of_.end()) return {};
@@ -1820,6 +1860,8 @@ class View : public litehtml::document_container {
 
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
     std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
+    litehtml::position window_;      // while recording: what is outside it is not drawn
+    std::vector<litehtml::position> windows_;
 
     static RoundBox round_of(const litehtml::position &pos, const litehtml::border_radiuses &r) {
         return {box_of(pos),
@@ -1980,7 +2022,7 @@ class View : public litehtml::document_container {
                 std::vector<Op> &ops = *out_;
                 const float op_opacity = opacity();
                 auto saved = opacity_;
-                child->record(ops, box.x, box.y, c, op_opacity, anchors_.back());
+                child->record(ops, box.x, box.y, c, box_of(window_), op_opacity, anchors_.back());
                 out_ = &ops;
                 opacity_ = saved;
                 // Everything the child drew stays inside the iframe's box.
@@ -4242,7 +4284,9 @@ bool Page::update() {
             for (auto &[f, v] : p.views)
                 if (v->sync_focus()) p.rerecord = true;
     }
-    if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) {
+    bool slides = false;  // only what is near the screen is another part of the same page
+    if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) slides = nears_edge();
+    if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord && !slides) {
         if (!p.list_dirty) return false;
         DisplayList dl = *display_list();  // the page as it was, with the list as it is now
         dl.ops.resize(std::min(dl.ops.size(), p.page_ops));
@@ -4266,28 +4310,41 @@ bool Page::update() {
         p.relayout = false;
         dl.width = std::max(vw, v->width());
         dl.height = std::max(vh, v->height());
+        p.doc_width = dl.width;
+        p.doc_height = dl.height;
+        scroll_to(scroll_x(), scroll_y());  // clamp to the new size
+        const float at = scroll_y();
+        p.window_top = std::max(0.0f, at - vh * Impl::kAround);
+        p.window_bottom = std::min(dl.height, at + vh * (1 + Impl::kAround));
         dl.ops.reserve(1024);
         const auto t0 = std::chrono::steady_clock::now();
         p.sticks.clear();
-        v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, 1);
+        v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, Box{0, p.window_top, dl.width, p.window_bottom - p.window_top}, 1);
+        if (!slides) v->ensure_children();
         // Includes the layout of child frames, which record() lays out as it meets them.
         p.stats.record_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         dl.sticks = p.sticks;
         dl.background = v->background();
         dl.title = v->title();
+    } else {
+        p.doc_width = p.doc_height = p.window_top = p.window_bottom = 0;
+        scroll_to(0, 0);
     }
-    p.focus_dirty = true;
+    if (!slides) p.focus_dirty = true;
     p.relayout = false;
     p.rerecord = false;
-    p.doc_width = dl.width;
-    p.doc_height = dl.height;
-    scroll_to(scroll_x(), scroll_y());  // clamp to the new size
     p.page_ops = dl.ops.size();
     p.draw_list(dl);
     if (p.first_by == std::chrono::steady_clock::time_point{}) p.publish(std::move(dl));
     ++p.stats.updates;
-    p.tell_laid_out();
+    if (!slides) p.tell_laid_out();
     return true;
+}
+
+bool Page::nears_edge() const {
+    const Impl &p = *impl_;
+    const float vh = static_cast<float>(p.b.opt.viewport_height), y = p.sy.load(), spare = vh * Impl::kSpare;
+    return (p.window_top > 0 && y - spare < p.window_top) || (p.window_bottom < p.doc_height.load() && y + vh + spare > p.window_bottom);
 }
 
 Page::Stats Page::stats() const { return impl_->stats; }

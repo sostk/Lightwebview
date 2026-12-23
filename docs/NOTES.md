@@ -372,3 +372,9 @@ app asks for (`Engine::post`) shows at once; only a page's own changes wait thre
 Other classes on an element go through litehtml's `change_classes`: the rules that test those classes are matched
 before and after, and the elements that differ are styled again in place. Elements a `:first-child`, `+` or `:has()`
 rule matches differently after others came or went are made again, not the page. `LWV_PROF=1` says why a page was built whole.
+
+**Only what is near the screen is drawn.** The display list holds three screens above and below the scroll position
+(`Page::Impl::window_top`, `kAround`); litehtml skips what lies outside. When less than one and a half are left,
+`Page::nears_edge()` says so and `update()` records the same page again further on, with no layout and no new focus
+list. Boxes that move with the screen (fixed, sticky) are not where they are laid out, so inside them the window is
+the whole document. Frames that were skipped are laid out all the same (`View::ensure_children`): their scripts measure.
