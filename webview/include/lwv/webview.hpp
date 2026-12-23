@@ -19,8 +19,8 @@
 // on the UI thread too, except on_request (engine thread, see below). Call stop() from the app's
 // Delegate::on_stop (the destructor does it as well).
 //
-// Fonts: Atkinson Hyperlegible from the app's fonts/ directory unless the config names others; the
-// lwv_webview_add_fonts() CMake function copies the kit's fonts there.
+// Fonts: Liberation Sans, Serif and Mono (the widths of Arial, Times and Courier) from the app's fonts/
+// directory; the lwv_webview_add_fonts() CMake function copies them there.
 //
 // Licence: this links the native app kit, so it is GPL-3.0-or-later (the engine libraries it uses are
 // MIT; see the README).
@@ -43,8 +43,8 @@ struct WebViewConfig {
     std::string url;                 // opened as soon as the view has a size; empty: nothing until load()
     std::string user_agent;          // empty: a current desktop Chrome on Linux
     int viewport_width = 1280;       // CSS pixels across the view; the height follows the view's shape
-    std::string regular_font;        // empty: <app dir>/fonts/AtkinsonHyperlegible-Regular.ttf
-    std::string bold_font;           // empty: <app dir>/fonts/AtkinsonHyperlegible-Bold.ttf
+    std::string regular_font;        // for sans-serif text; empty: Liberation Sans
+    std::string bold_font;           // its bold; empty: regular_font
     bool load_images = true;
     std::string block_regex;         // requests whose URL matches are not made
     // TV: the UI is cleared to transparent so the hardware video plane under it shows through the

@@ -22,6 +22,9 @@ to find the stream URL a player page builds.
   wasm-bindgen's output needs, several results, bulk memory, streaming compilation.
 - WebSocket, and `crypto.subtle` on secure pages: SHA-1/2, HMAC, AES (CBC, CTR, GCM), PBKDF2 and HKDF; no
   public-key algorithms.
+- **Fonts:** Liberation Sans, Serif and Mono with their bold and italic, and pages' own (`@font-face`): WOFF2, WOFF, TrueType
+  and OpenType, variable weights, `unicode-range`. A page's font is read with every offset checked and written anew before
+  anything draws with it.
 - **HTML and CSS selectors** by [lexbor](https://github.com/lexbor/lexbor). **Layout** by
   [litehtml](https://github.com/litehtml/litehtml), patched so that a DOM change restyles only the
   part it touched.
@@ -142,8 +145,8 @@ HTTPS, say) instead of the system. See [`include/lightwebview.hpp`](include/ligh
 ## Limitations
 
 No DRM (EME), so Vimeo and other protected video don't play. WebAssembly has no vectors (SIMD) or threads.
-Also missing: text selection and a movable caret, italic and
-monospace fonts, icon fonts and CSS `scale` transforms. A page that changes all the time is laid out
+Also missing: text selection and a movable caret, kerning and ligatures in
+pages' fonts, and CSS `scale` transforms. A page that changes all the time is laid out
 whole on each change, which is the main cost on large pages.
 
 ## Licence

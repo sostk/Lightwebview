@@ -12,10 +12,12 @@ import http.server
 import os
 import re
 import shutil
+import struct
 import tempfile
 import subprocess
 import sys
 import threading
+import zlib
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render")
 
@@ -43,6 +45,26 @@ def make_media():
         ff("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame", "tone.mp3")
 
 
+def make_fonts():
+    """serif.woff (a bundled font packed as WOFF) and broken.woff2 (one cut short), for webfonts.html."""
+    fonts = os.path.join(HERE, "fonts")
+    with open(os.path.join(HERE, "..", "..", "third_party", "liberation", "LiberationSerif-Bold.ttf"), "rb") as f:
+        d = f.read()
+    n = struct.unpack(">H", d[4:6])[0]
+    dirs, body = b"", b""
+    for i in range(n):
+        tag, check, at, size = struct.unpack(">4sIII", d[12 + i * 16:28 + i * 16])
+        raw = d[at:at + size]
+        packed = zlib.compress(raw, 9)
+        packed = packed if len(packed) < size else raw
+        dirs += struct.pack(">4sIIII", tag, 44 + 20 * n + len(body), len(packed), size, check)
+        body += packed + b"\0" * (-len(packed) % 4)
+    with open(os.path.join(fonts, "serif.woff"), "wb") as f:
+        f.write(struct.pack(">4s4sIHHIHHIIIII", b"wOFF", d[:4], 44 + 20 * n + len(body), n, 0, len(d), 1, 0, 0, 0, 0, 0, 0) + dirs + body)
+    with open(os.path.join(fonts, "comfortaa.woff2"), "rb") as f, open(os.path.join(fonts, "broken.woff2"), "wb") as out:
+        out.write(f.read(9000))
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -51,7 +73,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 # (page, kit input script, log lines that must appear in order). Script coordinates are the kit's
 # 1920x1080 logical space: CSS px x 1.5 at the default 1280 px viewport.
 CASES = [
-    ("page.html", "wait@3000,move@873:795,click@873:795,wait@1500,wait@10",
+    ("page.html", "wait@3000,move@873:779,click@873:779,wait@1500,wait@10",
      [r"video loadedmetadata at 0\.00 size 1280x720 duration 8",
       r"video playing",
       r"button clicked; paused=true",
@@ -135,6 +157,11 @@ CASES = [
     ("focus-styles.html", "wait@2600,wait@10",
      [r"none: a 200x40 b 200x40 menu false", r": a: a 300x40 b 200x40 menu false", r": b: a 200x40 b 200x60 menu false",
       r": m: a 200x40 b 200x40 menu true", r": i: a 200x40 b 200x40 menu true", r"blur: a 200x40 b 200x40 menu false"]),
+    # The bundled families in their styles, then pages' own fonts in each format (widths as Chrome has them, but
+    # for kerning; "Fits" is Arial, which Chrome on Linux has not).
+    ("fonts.html", "wait@1200,F13", [r"fonts: 242\.2x\S+ 200\.1x\S+ 112\.2x\S+ 103\.4x\S+ 113\.3x\S+ 186\.1x\S+ 103\.9x\S+ 101\.6x\S+ 101\.7x\S+ 192\.0x\S+ 132\.0x\S+ 156\.0x\S+ 211\.2x\S+ 191\.6x"]),
+    ("webfonts.html", "wait@2500,F13",
+     [r"at first 233x32 271x32 247x32 420x\d+ 201x", r"font \S+broken\.woff2: bad WOFF2[\s\S]*then 265x32 304x32 261x32 420x36 218x32 207x41 147x32 190x32 259x32\n"]),
     ("hover.html", "wait@1200,move@150:30,wait@300,click@150:30,wait@500,move@500:30,wait@300,move@500:150,wait@300,click@500:150,wait@300,move@950:30,wait@300,move@1500:900,wait@300,F13",
      [r"a 200x50 menu 0x0 two rgba\(0, 0, 0, 0\) frame 200x100 in 200x50\n", r"in the event 220x50\n", r"hover: a 220x50 menu 0x0", r"pressed 220x60\n", r"click a\n",
       r"hover: a 200x50 menu 150x80 two rgba\(0, 0, 0, 0\)", r"menu 150x80 two rgb\(255, 204, 0\)", r"click two\n", r"menu 0x0 two rgba\(0, 0, 0, 0\) frame 200x120 in 200x70\n",
@@ -199,6 +226,7 @@ def main():
         print("SKIP: ffmpeg not found")
         return 77
     make_media()
+    make_fonts()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=HERE))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d/" % server.server_address[1]

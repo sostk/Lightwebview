@@ -9,7 +9,9 @@
 // "lwv-frame:<n>"), so litehtml sizes and places them as replaced elements; drawing such an "image"
 // emits a Video op, or the child frame's own drawing clipped to the box.
 #include "lightwebview_render.hpp"
+#include "render/faces.hpp"
 #include "render/svg.hpp"
+#include "render/webfont.hpp"
 
 #include <optional>
 
@@ -61,6 +63,8 @@ audio:not([controls]), noscript, template, dialog:not([open]) { display: none; }
 audio[controls] { display: inline-block; width: 300px; height: 54px; background: #f1f3f4; border-radius: 27px; }
 :focus-visible { outline: none; }
 details, summary, main, search, hgroup { display: block; }
+pre, code, kbd, samp, tt { font-size: 0.8125em; }
+pre code, pre kbd, pre samp, pre tt { font-size: 1em; }
 ol[lwv-type="a"] { list-style-type: lower-alpha; }
 ol[lwv-type="A_"] { list-style-type: upper-alpha; }
 ol[lwv-type="i"] { list-style-type: lower-roman; }
@@ -193,14 +197,49 @@ struct Page::Impl {
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading;
 
+    // An element's font: the page's own faces that suit it, in order, then the app's font for the rest.
+    struct FontPart {
+        FaceRule rule;
+        int weight = 400;
+        bool slant = false, thicken = false;  // the family has no italic, no bold: made up
+        int handle = 0;                       // 0: not there (yet)
+    };
     struct FontEntry {
         int handle;
         FontInfo info;
         int decoration;
         float size;
+        std::vector<FontPart> parts;
+        std::unordered_map<char32_t, int> choice{};  // which part draws a character; -1: the app's font
+        Frame *frame = nullptr;
     };
     std::vector<FontEntry> font_entries;
     std::map<std::string, size_t> font_index;
+    // The files of @font-face rules, by their sources. Loaded when a text needs them.
+    struct WebFont {
+        enum class State { None, Loading, Ready, Failed } state = State::None;
+        size_t source = 0;  // the one in use, in the rule's list
+        Frame *asked_by = nullptr;
+        uint64_t asked_gen = 0;
+        FontBytes file;     // unpacked; kept while other weights may be made of it
+        bool variable = false;
+        std::map<std::pair<int, bool>, int> faces;  // the app's, by weight (0: not variable) and slant; 0: being made, -1: cannot be
+    };
+    std::map<std::string, WebFont> web_fonts;
+    uint64_t fonts_version = 0;  // of what is loaded
+    int fonts_pending = 0;
+    bool fonts_arrived = false;
+    std::chrono::steady_clock::time_point fonts_arrived_at{};
+    void load_font(Frame *f, const FontPart &p);
+    void make_face(const std::string &key, int weight, bool slant);
+    void font_arrived();
+    int open_part(const FontPart &p, float size, FontInfo *info);
+    int part_for(FontEntry &e, char32_t c);
+    template <class Fn>
+    void each_run(FontEntry &e, std::string_view text, Fn fn);  // fn(part or -1, piece of the text)
+    float text_width(FontEntry &e, std::string_view text);
+    // Style sheets' @font-face rules, by the sheet's URL (or, in the page, its text)
+    std::map<std::string, std::shared_ptr<const SheetScan>> scans;
     // The media controls' font and icons (play, pause; light and dark), made when first drawn
     int controls_font = 0;
     FontInfo controls_info;
@@ -855,8 +894,25 @@ class View : public litehtml::document_container {
     litehtml::uint_ptr create_font(const litehtml::font_description &d, const litehtml::document *,
                                    litehtml::font_metrics *fm) override {
         const bool italic = d.style == litehtml::font_style_italic;
-        const std::string key = d.family + "|" + std::to_string(static_cast<float>(d.size)) + "|" + std::to_string(d.weight) +
-                                (italic ? "|i" : "") + "|" + std::to_string(d.decoration_line);
+        std::string key = d.family + "|" + std::to_string(static_cast<float>(d.size)) + "|" + std::to_string(d.weight) +
+                          (italic ? "|i" : "") + "|" + std::to_string(d.decoration_line);
+        std::vector<Page::Impl::FontPart> parts;
+        std::string families = d.family;
+        if (!faces_.empty()) {
+            const auto names = family_names(d.family);
+            size_t i = 0;
+            for (; i < names.size(); ++i) {
+                const auto rules = match_faces(faces_, names[i], d.weight, italic);
+                if (rules.empty() && page_.fonts.has(names[i])) break;
+                for (const FaceRule *r : rules)
+                    parts.push_back({*r, std::clamp(static_cast<int>(d.weight), r->weight_low, r->weight_high), italic && !r->italic, d.weight >= 600 && r->weight_high < 600, 0});
+            }
+            if (!parts.empty()) {
+                families.clear();
+                for (; i < names.size(); ++i) families += (families.empty() ? "\"" : ",\"") + names[i] + "\"";
+                key += "|" + std::to_string(faces_sig_) + "|" + std::to_string(page_.fonts_version);
+            }
+        }
         auto it = page_.font_index.find(key);
         size_t index;
         if (it != page_.font_index.end()) {
@@ -865,19 +921,34 @@ class View : public litehtml::document_container {
             Page::Impl::FontEntry e{};
             e.size = d.size;
             e.decoration = d.decoration_line;
-            e.handle = page_.fonts.open(d.family, d.size, d.weight, italic, &e.info);
+            e.handle = page_.fonts.open(families, d.size, d.weight, italic, &e.info);
+            e.frame = frame_;
+            e.parts = std::move(parts);
+            bool first = true;
+            for (auto &p : e.parts) {
+                FontInfo info;
+                p.handle = page_.open_part(p, d.size, &info);
+                if (p.handle > 0 && first && p.rule.has(' ')) {  // the lines are its height
+                    e.info = info;
+                    first = false;
+                }
+            }
+            // The line gap goes half above and half below, so that fonts with different ones share a baseline.
+            const float gap = e.info.height - e.info.ascent - e.info.descent;
+            e.info.ascent += std::floor(gap / 2);
+            e.info.descent = e.info.height - e.info.ascent;
             index = page_.font_entries.size();
             page_.font_entries.push_back(e);
             page_.font_index[key] = index;
         }
-        const auto &e = page_.font_entries[index];
+        auto &e = page_.font_entries[index];
         if (fm != nullptr) {
             fm->font_size = d.size;
             fm->ascent = e.info.ascent;
             fm->descent = e.info.descent;
             fm->height = e.info.height;
             fm->x_height = e.info.x_height;
-            fm->ch_width = page_.fonts.width(e.handle, "0");
+            fm->ch_width = page_.text_width(e, "0");
             fm->draw_spaces = e.decoration != 0;  // underlines run under the spaces too
             fm->sub_shift = d.size / 5;
             fm->super_shift = d.size / 3;
@@ -887,20 +958,16 @@ class View : public litehtml::document_container {
     void delete_font(litehtml::uint_ptr) override {}
     litehtml::pixel_t text_width(const char *text, litehtml::uint_ptr font) override {
         if (font == 0 || font > page_.font_entries.size()) return 0;
-        return page_.fonts.width(page_.font_entries[font - 1].handle, text);
+        return page_.text_width(page_.font_entries[font - 1], text);
     }
     void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color color,
                    const litehtml::position &pos, const litehtml::clipping *clip) override {
         if (font == 0 || font > page_.font_entries.size()) return;
-        const auto &e = page_.font_entries[font - 1];
+        auto &e = page_.font_entries[font - 1];
         Op op;
-        op.kind = Op::Kind::Text;
-        op.font = e.handle;
-        op.text = text;
-        const float baseline = pos.y + e.info.ascent;
-        op.box = Box{pos.x, baseline, pos.width, pos.height};
         op.color = color_of(color, opacity());
-        push(op, clip);
+        const float baseline = pos.y + e.info.ascent;
+        push_text(e, text, pos.x, baseline, pos.width, pos.height, op.color, clip);
         const float thick = std::max(1.0f, e.size / 14);
         auto line = [&](float y) {
             Op l;
@@ -913,9 +980,33 @@ class View : public litehtml::document_container {
         if (e.decoration & litehtml::text_decoration_line_line_through) line(baseline - e.info.x_height / 2);
         if (e.decoration & litehtml::text_decoration_line_overline) line(pos.y);
     }
+    // A text's pieces, each in the font that has its characters.
+    void push_text(Page::Impl::FontEntry &e, std::string_view text, float x, float baseline, float width, float height, Color color, const litehtml::clipping *clip) {
+        page_.each_run(e, text, [&](int part, std::string_view piece) {
+            const bool whole = piece.size() == text.size();
+            Op op;
+            op.kind = Op::Kind::Text;
+            op.font = part >= 0 ? e.parts[part].handle : e.handle;
+            const float w = whole ? width : page_.fonts.width(op.font, piece);
+            op.text = piece;
+            op.box = Box{x, baseline, w, height};
+            op.color = color;
+            x += w;
+            // An icon whose font is on its way: nothing, not the box for a missing character.
+            size_t at = 0;
+            const char32_t c = next_char(piece, at);
+            if (part < 0 && c >= 0xE000 && c < 0xF900 && !e.parts.empty() && page_.fonts_pending > 0) return;
+            if (part >= 0 && e.parts[part].thicken) {
+                Op again = op;
+                again.box.x += std::max(0.6f, e.size / 28);
+                push(again, clip);
+            }
+            push(op, clip);
+        });
+    }
     litehtml::pixel_t pt_to_px(float pt) const override { return pt * 96 / 72; }
     litehtml::pixel_t get_default_font_size() const override { return 16; }
-    const char *get_default_font_name() const override { return "sans-serif"; }
+    const char *get_default_font_name() const override { return "serif"; }
 
     // The arrow of a <select>: square, in the middle of the marker's box.
     void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position &pos, const litehtml::web_color &color,
@@ -954,13 +1045,10 @@ class View : public litehtml::document_container {
             case litehtml::list_style_type_none: return;
             default:
                 if (m.font != 0 && m.font <= page_.font_entries.size()) {
-                    const auto &e = page_.font_entries[m.font - 1];
-                    op.kind = Op::Kind::Text;
-                    op.font = e.handle;
-                    op.text = list_number(m.marker_type, m.index) + ".";
-                    const float w = page_.fonts.width(e.handle, op.text);
-                    op.box = Box{m.pos.x + m.pos.width - w, m.pos.y + e.info.ascent, w, m.pos.height};
-                    push(op, clip);
+                    auto &e = page_.font_entries[m.font - 1];
+                    const std::string number = list_number(m.marker_type, m.index) + ".";
+                    const float w = page_.text_width(e, number);
+                    push_text(e, number, m.pos.x + m.pos.width - w, m.pos.y + e.info.ascent, w, m.pos.height, op.color, clip);
                 }
                 return;
         }
@@ -1344,6 +1432,9 @@ class View : public litehtml::document_container {
             if (p->clips_overflow_x() || p->clips_overflow_y()) return true;
         return false;
     }
+    void gather_faces();
+    std::vector<FaceRule> faces_;  // the document's @font-face rules, as last built
+    uint64_t faces_sig_ = 0;
     bool pointer_in_ = false;  // at the last sync_pointer()
     lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
@@ -1659,6 +1750,7 @@ void View::build() {
         css += "\n";
         css += text;
     }
+    gather_faces();
     static const std::string agent = std::string(litehtml::master_css) + kAgentCss;
     doc_->finalize_from_external_root(top, agent, css);
     selector_attrs_.clear();
@@ -1683,6 +1775,47 @@ void View::build() {
     }
     nodes_ = el_of_.size();
     style_sig_ = style_signature();
+}
+
+// The @font-face rules of the document's style sheets, before any element asks for its font.
+void View::gather_faces() {
+    faces_.clear();
+    std::set<std::string> seen;
+    std::function<void(const std::string &, const std::string &, const std::string &)> sheet = [&](const std::string &key, const std::string &css, const std::string &base) {
+        if (!seen.insert(key).second || seen.size() > 256) return;
+        auto &scan = page_.scans[key];
+        if (!scan) scan = std::make_shared<const SheetScan>(scan_sheet(css, [&](const std::string &u) { return resolve_url(u, base); }));
+        const auto now = scan;  // (the map may grow below)
+        for (const std::string &u : now->imports)
+            if (auto it = page_.css.find(u); it != page_.css.end()) sheet(u, it->second, u);
+        faces_.insert(faces_.end(), now->faces.begin(), now->faces.end());
+    };
+    auto inlined = [&](const std::string &css) {
+        if (css.find("@font-face") != std::string::npos || css.find("@import") != std::string::npos) sheet(frame_->base_url + "\n" + css, css, frame_->base_url);
+    };
+    std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
+    while (!stack.empty()) {
+        lxb_dom_node_t *n = stack.back();
+        stack.pop_back();
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            if (n->local_name == LXB_TAG_STYLE) {
+                inlined(text_content(n));
+            } else if (n->local_name == LXB_TAG_LINK && attr(n, "rel").find("stylesheet") != std::string::npos) {
+                const std::string full = resolve_url(attr(n, "href"), frame_->base_url);
+                if (auto it = page_.css.find(full); it != page_.css.end() && !it->second.empty()) sheet(full, it->second, full);
+            }
+            if (auto sr = frame_->shadow_roots.find(n); sr != frame_->shadow_roots.end()) stack.push_back(sr->second);
+        }
+        for (lxb_dom_node_t *c = n->last_child; c != nullptr; c = c->prev) stack.push_back(c);
+    }
+    for (const auto &[node, text] : frame_->adopted_css) {
+        (void)node;
+        inlined(text);
+    }
+    faces_sig_ = faces_.size();
+    for (const FaceRule &f : faces_)
+        for (const std::string &s : {f.family, f.source_key(), std::to_string(f.weight_low) + (f.italic ? "i" : "") + std::to_string(f.weight_high)})
+            faces_sig_ = faces_sig_ * 1099511628211ull ^ std::hash<std::string>()(s);
 }
 
 // FNV-1a over the <style> texts, the stylesheet <link>s and the adopted style sheets, in document order
@@ -2400,6 +2533,170 @@ std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
     return decoder.decode(bytes);
 }
 
+// --- the pages' fonts ----------------------------------------------------------------------------------
+
+// Asks for a face's file, or for the next of its sources when one failed.
+void Page::Impl::load_font(Frame *f, const FontPart &p) {
+    const std::string key = p.rule.source_key();
+    WebFont &w = web_fonts[key];
+    if (w.state == WebFont::State::Loading) {
+        if (w.asked_by == nullptr || (live(w.asked_by) && w.asked_by->generation == w.asked_gen)) return;
+        --fonts_pending;  // whoever asked is gone, and the answer with it
+    } else if (w.state != WebFont::State::None) {
+        return;
+    }
+    while (w.source < p.rule.sources.size() && p.rule.sources[w.source].url.empty() && !fonts.has(p.rule.sources[w.source].local)) ++w.source;
+    if (w.source >= p.rule.sources.size()) {
+        w.state = WebFont::State::Failed;
+        return;
+    }
+    if (p.rule.sources[w.source].url.empty()) {  // one the app has
+        w.state = WebFont::State::Ready;
+        font_arrived();
+        return;
+    }
+    const std::string url = p.rule.sources[w.source].url;
+    w.state = WebFont::State::Loading;
+    w.asked_by = f;
+    w.asked_gen = f->generation;
+    ++fonts_pending;
+    std::weak_ptr<bool> still = alive;
+    const FontPart part = p;
+    // On a worker: the file unpacked and the first face made.
+    auto take = [this, still, key, part, f](std::string body) {
+        b.work([this, still, key, part, f, body = std::move(body)] {
+            std::string why;
+            bool variable = false;
+            const FontBytes file = unpack_font(body, &why);
+            const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), part.slant, &variable, &why) : nullptr;
+            b.enqueue([this, still, key, part, f, file, face, variable, why] {
+                if (still.expired()) return;
+                WebFont &w = web_fonts[key];
+                --fonts_pending;
+                const int id = face ? fonts.add(face) : 0;
+                if (id > 0) {
+                    w.state = WebFont::State::Ready;
+                    w.variable = variable;
+                    w.file = file;
+                    w.faces[{variable ? part.weight : 0, part.slant}] = id;
+                    font_arrived();
+                    return;
+                }
+                if (b.opt.on_console && !why.empty()) b.opt.on_console("warn", "font " + part.rule.sources[w.source].url.substr(0, 200) + ": " + why);
+                w.state = WebFont::State::None;
+                ++w.source;
+                if (live(f)) load_font(f, part);
+            });
+        });
+    };
+    if (url.rfind("data:", 0) == 0) {
+        take(data_url_bytes(url));
+        return;
+    }
+    HttpRequest req;
+    req.url = url;
+    req.headers.emplace_back("Accept", "*/*");
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    b.fetch_async(f, RequestKind::Other, req, [still, take](HttpResponse &r) {
+        if (still.expired()) return;
+        take(r.status >= 200 && r.status < 300 ? r.body : std::string());
+    });
+}
+
+// Another weight or slant of a font that is here.
+void Page::Impl::make_face(const std::string &key, int weight, bool slant) {
+    WebFont &w = web_fonts[key];
+    w.faces[{weight, slant}] = 0;
+    ++fonts_pending;
+    std::weak_ptr<bool> still = alive;
+    b.work([this, still, key, weight, slant, file = w.file] {
+        const FontBytes face = file ? build_font(*file, static_cast<float>(weight), slant, nullptr, nullptr) : nullptr;
+        b.enqueue([this, still, key, weight, slant, face] {
+            if (still.expired()) return;
+            --fonts_pending;
+            const int id = face ? fonts.add(face) : 0;
+            web_fonts[key].faces[{weight, slant}] = id > 0 ? id : -1;
+            font_arrived();
+        });
+    });
+}
+
+void Page::Impl::font_arrived() {
+    if (!std::exchange(fonts_arrived, true)) fonts_arrived_at = std::chrono::steady_clock::now();
+}
+
+// The app's handle for a face at a size, or 0 while it is not there.
+int Page::Impl::open_part(const FontPart &p, float size, FontInfo *info) {
+    const std::string key = p.rule.source_key();
+    auto it = web_fonts.find(key);
+    if (it == web_fonts.end() || it->second.state != WebFont::State::Ready) return 0;
+    WebFont &w = it->second;
+    size *= p.rule.size_adjust;
+    int handle = 0;
+    if (!w.file) {
+        handle = fonts.open(p.rule.sources[w.source].local, size, p.thicken ? 700 : p.weight, p.slant || p.rule.italic, info);
+    } else {
+        const std::pair<int, bool> which{w.variable ? p.weight : 0, p.slant};
+        auto face = w.faces.find(which);
+        if (face == w.faces.end()) {
+            make_face(key, which.first, which.second);
+            return 0;
+        }
+        if (face->second <= 0) return 0;
+        handle = fonts.open_added(face->second, size, info);
+    }
+    if (handle > 0 && (p.rule.ascent || p.rule.descent || p.rule.line_gap)) {
+        const float gap = p.rule.line_gap ? *p.rule.line_gap * size : info->height - info->ascent - info->descent;
+        if (p.rule.ascent) info->ascent = std::round(*p.rule.ascent * size);
+        if (p.rule.descent) info->descent = std::round(*p.rule.descent * size);
+        info->height = info->ascent + info->descent + std::round(gap);
+    }
+    return handle;
+}
+
+int Page::Impl::part_for(FontEntry &e, char32_t c) {
+    auto [it, fresh] = e.choice.try_emplace(c, -1);
+    if (!fresh) return it->second;
+    for (size_t i = 0; i < e.parts.size(); ++i) {
+        FontPart &p = e.parts[i];
+        if (!p.rule.has(c)) continue;
+        if (p.handle > 0) {
+            if (fonts.covers(p.handle, c)) return it->second = static_cast<int>(i);
+        } else if (live(e.frame)) {
+            load_font(e.frame, p);  // until it is here, what comes after it
+        }
+    }
+    return -1;
+}
+
+template <class Fn>
+void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
+    if (text.empty()) return;
+    if (e.parts.empty()) {
+        fn(-1, text);
+        return;
+    }
+    size_t from = 0;
+    int in = -2;
+    for (size_t at = 0; at < text.size();) {
+        const size_t start = at;
+        const char32_t c = next_char(text, at);
+        const bool joins = in != -2 && ((c >= 0x200B && c <= 0x200F) || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x300 && c < 0x370));
+        const int part = joins ? in : part_for(e, c);
+        if (part == in) continue;
+        if (in != -2) fn(in, text.substr(from, start - from));
+        in = part;
+        from = start;
+    }
+    fn(in, text.substr(from));
+}
+
+float Page::Impl::text_width(FontEntry &e, std::string_view text) {
+    float w = 0;
+    each_run(e, text, [&](int part, std::string_view piece) { w += fonts.width(part >= 0 ? e.parts[part].handle : e.handle, piece); });
+    return w;
+}
+
 void Page::Impl::publish(DisplayList dl) {
     dl.version = ++version;
     auto p = std::make_shared<const DisplayList>(std::move(dl));
@@ -3003,6 +3300,13 @@ bool Page::update() {
         update();
         return true;
     }
+    // Fonts that came: everything takes its font again. Those on their way together are waited for a little.
+    if (p.fonts_arrived && (p.fonts_pending <= 0 || std::chrono::steady_clock::now() - p.fonts_arrived_at > std::chrono::milliseconds(250))) {
+        p.fonts_arrived = false;
+        ++p.fonts_version;
+        for (auto &f : p.b.frames)
+            if (f->doc != nullptr && p.views.count(f.get())) p.b.dom_changed(f.get());
+    }
     if (p.seen_epoch != p.b.epoch) {
         p.seen_epoch = p.b.epoch;
         p.views.clear();
@@ -3010,6 +3314,14 @@ bool Page::update() {
         p.image_index.clear();
         p.css.clear();
         p.css_loading.clear();
+        p.scans.clear();
+        std::erase_if(p.web_fonts, [](const auto &w) {
+            for (const auto &face : w.second.faces)
+                if (face.second == 0) return true;  // being made for the page left
+            return w.second.state != Impl::WebFont::State::Ready;
+        });
+        p.fonts_pending = 0;
+        p.fonts_arrived = false;
         p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
         // The old document's focusables are freed: no list names them, and the new one comes at once.
         p.focus_nodes.clear(), p.focus_at.clear();

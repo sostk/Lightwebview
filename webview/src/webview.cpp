@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -40,61 +41,127 @@ constexpr const char *kCat = "view";
 // --- fonts ------------------------------------------------------------------------------------------
 
 // CSS sizes are em sizes; the kit's fonts are sized by pixel height (ascent - descent, stb_truetype's
-// ScaleForPixelHeight). The ratio comes from the font file's head and hhea tables.
-float em_ratio(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    auto u16 = [&](size_t o) { return o + 2 <= d.size() ? static_cast<unsigned>((d[o] << 8) | d[o + 1]) : 0u; };
-    auto u32 = [&](size_t o) { return o + 4 <= d.size() ? (u16(o) << 16) | u16(o + 2) : 0u; };
+// ScaleForPixelHeight). The ratio comes from the font's head and hhea tables. read(at, n): bytes of the file.
+template <class Read>
+float em_ratio(Read read) {
+    auto u16 = [](const std::vector<uint8_t> &d, size_t o) { return static_cast<unsigned>((d[o] << 8) | d[o + 1]); };
+    const unsigned tables = std::min(u16(read(0, 12), 4), 64u);
     unsigned upem = 0;
     int asc = 0, desc = 0;
-    const unsigned tables = u16(4);
+    const auto dir = read(12, tables * 16);
     for (unsigned i = 0; i < tables; ++i) {
-        const size_t rec = 12 + i * 16;
-        if (rec + 16 > d.size()) break;
-        const std::string tag(reinterpret_cast<const char *>(&d[rec]), 4);
-        const size_t off = u32(rec + 8);
-        if (tag == "head") upem = u16(off + 18);
+        const std::string tag(reinterpret_cast<const char *>(&dir[i * 16]), 4);
+        const size_t off = (static_cast<size_t>(u16(dir, i * 16 + 8)) << 16) | u16(dir, i * 16 + 10);
+        if (tag == "head") upem = u16(read(off, 20), 18);
         if (tag == "hhea") {
-            asc = static_cast<int16_t>(u16(off + 4));
-            desc = static_cast<int16_t>(u16(off + 6));
+            const auto h = read(off, 8);
+            asc = static_cast<int16_t>(u16(h, 4));
+            desc = static_cast<int16_t>(u16(h, 6));
         }
     }
     return upem > 0 && asc - desc > 0 ? static_cast<float>(asc - desc) / upem : 1.2f;
 }
+float file_em_ratio(const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return em_ratio([&](size_t at, size_t n) {
+        std::vector<uint8_t> d(n);
+        in.seekg(static_cast<std::streamoff>(at));
+        in.read(reinterpret_cast<char *>(d.data()), static_cast<std::streamsize>(n));
+        if (!in) d.assign(n, 0);
+        return d;
+    });
+}
 
 class KitFonts : public render::Fonts {
  public:
-    bool load(wnk::render::Renderer &r, const std::string &regular, const std::string &bold) {
-        const std::string paths[2] = {regular, bold};
-        for (int i = 0; i < 2; ++i) {
+    // The bundled families: sans-serif, serif and monospace, each regular, bold, italic and bold italic.
+    // regular and bold: the app's own for sans-serif, or empty. Those missing are drawn with what there is.
+    bool load(wnk::render::Renderer &r, const std::string &dir, const std::string &regular, const std::string &bold) {
+        static const char *const kFiles[kFaces] = {
+            "LiberationSans-Regular",  "LiberationSans-Bold",  "LiberationSans-Italic",  "LiberationSans-BoldItalic",
+            "LiberationSerif-Regular", "LiberationSerif-Bold", "LiberationSerif-Italic", "LiberationSerif-BoldItalic",
+            "LiberationMono-Regular",  "LiberationMono-Bold",  "LiberationMono-Italic",  "LiberationMono-BoldItalic"};
+        for (int i = 0; i < kFaces; ++i) {
+            const bool own = i < 4 && !regular.empty();
+            const std::string &app = (i & 1) != 0 && !bold.empty() ? bold : regular;
+            const std::string path = own ? app : dir + "/" + kFiles[i] + ".ttf";
             std::string err;
-            faces_[i] = wnk::render::FontFace::from_file(paths[i], &err);
-            ids_[i] = r.load_font_file(paths[i], &err);
-            ratio_[i] = em_ratio(paths[i]);
-            if (!faces_[i] || ids_[i] == wnk::render::kNoFont) {
-                WNK_LOGE(kCat, "font %s: %s", paths[i].c_str(), err.c_str());
-                return false;
-            }
+            faces_[i].face = wnk::render::FontFace::from_file(path, &err);
+            if (faces_[i].face) faces_[i].id = r.load_font_file(path, &err);
+            faces_[i].ratio = file_em_ratio(path);
+            if (faces_[i].face && faces_[i].id != wnk::render::kNoFont) continue;
+            WNK_LOGE(kCat, "font %s: %s", path.c_str(), err.c_str());
+            if (i == 0) return false;
+            faces_[i].face.reset();
         }
         return true;
     }
 
     // Engine thread.
-    int open(const std::string &, float size, int weight, bool, render::FontInfo *info) override {
-        const int face = weight >= 600 ? 1 : 0;
-        const float px = size * ratio_[face];
-        const auto m = faces_[face]->metrics(px);
-        if (info != nullptr) {
-            info->ascent = m.ascent;
-            info->descent = m.descent;
-            info->height = m.ascent + m.descent + m.line_gap;
-            info->x_height = size * 0.53f;
+    int open(const std::string &families, float size, int weight, bool italic, render::FontInfo *info) override {
+        int family = kSerif;  // what browsers use when nothing in the list is there
+        for (const std::string &n : render::family_names(families)) {
+            const int known = family_of(n);
+            if (known < 0) continue;
+            family = known;
+            break;
+        }
+        int face = family + (weight >= 600 ? 1 : 0) + (italic ? 2 : 0);
+        for (int other : {face, family, face % 4, 0}) {
+            face = other;
+            if (faces_[face].face) break;
+        }
+        return opened(face, size, info);
+    }
+    bool has(const std::string &family) override { return family_of(family) >= 0; }
+    int add(std::shared_ptr<const std::vector<uint8_t>> ttf) override {
+        Face f;
+        std::string err;
+        f.face = wnk::render::FontFace::from_bytes(*ttf, &err);
+        if (!f.face) return 0;
+        f.ratio = em_ratio([&](size_t at, size_t n) {
+            std::vector<uint8_t> d(n);
+            for (size_t i = 0; i < n && at + i < ttf->size(); ++i) d[i] = (*ttf)[at + i];
+            return d;
+        });
+        f.bytes = std::move(ttf);
+        std::lock_guard<std::mutex> lock(mutex_);
+        faces_.push_back(std::move(f));
+        return static_cast<int>(faces_.size() - 1);
+    }
+    int open_added(int face, float size, render::FontInfo *info) override {
+        return face >= kFaces && face < static_cast<int>(faces_.size()) ? opened(face, size, info) : 0;
+    }
+    bool covers(int font, char32_t c) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return font > 0 && font <= static_cast<int>(handles_.size()) && faces_[handles_[font - 1].face].face->covers(c);
+    }
+
+ private:
+    // sans-serif, serif or monospace for the names that stand for them; -1 for others.
+    static int family_of(const std::string &n) {
+        if (n == "sans-serif" || n == "arial" || n == "helvetica" || n == "liberation sans" || n == "system-ui" || n == "ui-sans-serif" ||
+            n == "-apple-system" || n == "blinkmacsystemfont" || n == "ui-rounded" || n == "cursive" || n == "fantasy")
+            return kSans;
+        if (n == "monospace" || n == "courier" || n == "courier new" || n == "liberation mono" || n == "ui-monospace") return kMono;
+        return n == "serif" || n == "times" || n == "times new roman" || n == "liberation serif" || n == "ui-serif" ? kSerif : -1;
+    }
+    int opened(int face, float size, render::FontInfo *info) {
+        const float px = size * faces_[face].ratio;
+        const auto m = faces_[face].face->metrics(px);
+        if (info != nullptr) {  // whole pixels, as browsers have them: lines come out the same height
+            info->ascent = std::round(m.ascent);
+            info->descent = std::round(m.descent);
+            info->height = info->ascent + info->descent + std::round(m.line_gap);
+            const auto x = faces_[face].face->rasterize(faces_[face].face->glyph_index('x'), 100 * faces_[face].ratio);
+            info->x_height = size * static_cast<float>(-x.y_offset) / 100;
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        handles_.push_back({face, px});
+        handles_.push_back({face, px, size});
         return static_cast<int>(handles_.size());
     }
+
+ public:
     float width(int font, std::string_view utf8) override {
         Handle h;
         {
@@ -102,26 +169,74 @@ class KitFonts : public render::Fonts {
             if (font <= 0 || font > static_cast<int>(handles_.size())) return 0;
             h = handles_[font - 1];
         }
-        return faces_[h.face]->measure(utf8, h.px);
+        return walk(*faces_[h.face].face, h, utf8, [](std::string_view, float) {});
+    }
+
+    // UI thread: each character of a text and how far along it goes, as width() has it. The kit draws at whole
+    // pixel sizes, a little wider or narrower: a text drawn at once would not fit where it was laid out.
+    template <class Fn>
+    void place(int font, std::string_view utf8, Fn fn) {
+        const wnk::render::FontFace *face = nullptr;
+        Handle h;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (font <= 0 || font > static_cast<int>(handles_.size())) return;
+            h = handles_[font - 1];
+            face = faces_[h.face].face.get();
+        }
+        walk(*face, h, utf8, fn);
     }
 
     // UI thread: the kit font and the size to draw a handle at (in CSS pixels).
-    bool style(int font, wnk::render::FontId *id, float *px) {
+    bool style(wnk::render::Renderer &r, int font, wnk::render::FontId *id, float *px) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (font <= 0 || font > static_cast<int>(handles_.size())) return false;
-        *id = ids_[handles_[font - 1].face];
+        Face &face = faces_[handles_[font - 1].face];
+        if (face.bytes) {  // the renderer loads fonts on this thread only
+            face.id = r.load_font(*face.bytes, nullptr);
+            face.bytes.reset();
+        }
+        *id = face.id;
         *px = handles_[font - 1].px;
         return true;
     }
 
  private:
+    static constexpr int kSans = 0, kSerif = 4, kMono = 8, kFaces = 12;
+    struct Face {
+        std::unique_ptr<wnk::render::FontFace> face;
+        wnk::render::FontId id = wnk::render::kNoFont;
+        float ratio = 1.2f;
+        std::shared_ptr<const std::vector<uint8_t>> bytes;  // a page's, until the renderer has it
+    };
     struct Handle {
         int face = 0;
-        float px = 16;
+        float px = 16, size = 16;
     };
-    std::unique_ptr<wnk::render::FontFace> faces_[2];
-    wnk::render::FontId ids_[2] = {};
-    float ratio_[2] = {1.2f, 1.2f};
+    // fn(character, its place) for each; the width of them all.
+    template <class Fn>
+    static float walk(const wnk::render::FontFace &face, const Handle &h, std::string_view utf8, Fn fn) {
+        float pen = 0;
+        int prev = 0;
+        for (size_t at = 0; at < utf8.size();) {
+            size_t to = at + 1;
+            while (to < utf8.size() && (static_cast<unsigned char>(utf8[to]) & 0xC0) == 0x80) ++to;
+            const std::string_view one = utf8.substr(at, to - at);
+            at = to;
+            const auto cps = wnk::render::decode_utf8(one);
+            const char32_t c = cps.empty() ? 0xFFFD : cps[0];
+            const int g = face.glyph_index(c);
+            if (prev != 0) pen += face.kerning(prev, g, h.px);
+            fn(one, pen);
+            // What none of ours has comes from the system's fonts (the kit's fallback): East Asian characters and
+            // emoji are an em wide there, whatever our font's empty box is.
+            const bool wide = (c >= 0x2E80 && c < 0xD7A4) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF01 && c < 0xFF61) || (c >= 0x1F300 && c < 0x1FB00) || c >= 0x20000;
+            pen += g == 0 && wide ? h.size : face.advance(g, h.px);
+            prev = g;
+        }
+        return pen;
+    }
+    std::deque<Face> faces_{kFaces};  // the bundled ones, then the pages'
     std::mutex mutex_;
     std::vector<Handle> handles_;
 };
@@ -394,9 +509,7 @@ WebView::WebView(wnk::app::Context &ctx, WebViewConfig config) : config_(std::mo
     set_focusable(true);
     set_focus_ring(false);
     const std::string dir = ctx.launch().app_dir;
-    const std::string regular = config_.regular_font.empty() ? dir + "/fonts/AtkinsonHyperlegible-Regular.ttf" : config_.regular_font;
-    const std::string bold = config_.bold_font.empty() ? dir + "/fonts/AtkinsonHyperlegible-Bold.ttf" : config_.bold_font;
-    impl_->fonts_ok = impl_->fonts.load(ctx.renderer(), regular, bold);
+    impl_->fonts_ok = impl_->fonts.load(ctx.renderer(), dir + "/fonts", config_.regular_font, config_.bold_font);
     impl_->media = std::make_shared<webview::KitMediaHost>(ctx);
     impl_->engine = std::make_unique<Engine>(ctx, impl_->fonts, impl_->media);
 #if !LWV_SOFT_VIDEO
@@ -681,12 +794,15 @@ void WebView::draw(wnk::ui::Ui &ui) {
             case render::Op::Kind::Text: {
                 wnk::render::FontId id;
                 float px;
-                if (!impl_->fonts.style(op.font, &id, &px)) break;
+                if (!impl_->fonts.style(r, op.font, &id, &px)) break;
                 wnk::render::TextStyle st;
                 st.font = id;
                 st.size = px * zoom;
                 st.color = kit_color(op.color);
-                r.draw_text(st, {frame.x + (op.box.x - ox) * zoom, frame.y + (op.box.y - oy) * zoom}, op.text);
+                const float x = frame.x + (op.box.x - ox) * zoom, y = frame.y + (op.box.y - oy) * zoom;
+                impl_->fonts.place(op.font, op.text, [&](std::string_view c, float at) {
+                    if (c != " ") r.draw_text(st, {x + at * zoom, y}, c);
+                });
                 break;
             }
             case render::Op::Kind::Image:

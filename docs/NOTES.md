@@ -145,9 +145,18 @@ or stop the page when a URL it wants appears.
   folder has to be the engine's alone: QuickJS trusts what it reads there. Inline scripts and modules are compiled
   each time.
 
+- **Fonts.** The view's: Liberation 2.1.5 (`tools/fetch-deps.sh`; 4.4 MB in a package), as wide as Arial, Times and
+  Courier; text without a font is serif, as in browsers. Pages' (`src/render/faces.cpp` reads `@font-face` and picks,
+  `src/render/webfont.cpp` makes the font): a file is loaded when a text needs one of its characters and the text is in
+  the next font until then. It becomes a plain TrueType font: unpacked (Google's WOFF2 decoder, our inflate), a
+  variable font's weight applied, CFF curves made quadratic, composites taken apart. stb_truetype, which the kit draws with,
+  checks nothing, so nothing of the file itself reaches it. `tests/fuzz/run.sh` damages fonts under the sanitizers. Not yet: kerning
+  and ligatures, axes other than weight, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
+  Letters are placed one by one, as the layout measured them: the kit draws at whole pixel sizes.
+
 Not yet: a caret that moves (typing and Backspace work at the end of the text),
-text selection, seeking from the media controls, italic and
-monospace fonts, icon fonts, per-element volume on the TV, CSS `scale`
+text selection, seeking from the media controls,
+per-element volume on the TV, CSS `scale`
 transforms (YouTube's progress bar is drawn full). A change to the page builds its styles and layout again for the
 whole page (parsed stylesheets are reused); the viewer waits three times as
 long as the last build took before the next, so pages that change all the time

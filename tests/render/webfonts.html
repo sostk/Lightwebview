@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- Pages' own fonts: variable WOFF2 at several weights, CFF outlines, WOFF, unicode-range, local() with size-adjust,
+     a broken file before a good one, a made-up italic. Widths measured as Chrome has them. -->
+<style>
+@font-face { font-family: 'Comfy'; font-weight: 300 700; src: url(fonts/comfortaa.woff2) format('woff2'); unicode-range: U+0-7F, U+2000-206F; }
+@font-face { font-family: Code; src: url("fonts/nothing.eot"); src: url("fonts/broken.woff2") format("woff2"), url('fonts/source-code-pro.woff2') format('woff2'); }
+@font-face { font-family: Old; src: url(fonts/serif.woff) format('woff'); }
+@font-face { font-family: Fits; src: local("Arial"); size-adjust: 120%; ascent-override: 100%; descent-override: 20%; line-gap-override: 0%; }
+@font-face { font-family: Gone; src: url(fonts/gone.woff2); }
+body { margin: 10px } p { margin: 6px 0 } span { font-size: 28px; white-space: nowrap; font-family: Comfy, sans-serif }
+</style>
+<p><span style="font-weight:300">Light quick fox 123</span> <span>Regular quick fox 123</span> <span style="font-weight:700">Bold quick fox 123</span></p>
+<p><span style="font-family:Code,monospace">Outlines: quick (fox) &amp; @</span> <span style="font-family:Old">Old format: quick</span></p>
+<p><span style="font-family:Fits">Adjusted Arial</span> <span style="font-family:Gone,serif">Never comes</span> <span>Mixed: Ж in it</span></p>
+<p><span style="font-style:italic">Leaning quick fox</span></p>
+<script>
+const w = () => [...document.querySelectorAll('span')].map((e) => { const r = e.getBoundingClientRect(); return r.width.toFixed(0) + 'x' + r.height.toFixed(0); }).join(' ');
+console.log('webfonts: at first ' + w());
+setTimeout(() => console.log('webfonts: then ' + w()), 1500);
+</script>

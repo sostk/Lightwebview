@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- The bundled families and their styles; boxes measured as Chrome (with Liberation fonts) has them. -->
+<style>body{margin:10px} span{white-space:nowrap} p{margin:4px 0} .s span{font-size:20px}</style>
+<div class="s">
+<p><span id="d">Default text: Quick brown fox</span>
+<p><span style="font-family:sans-serif">Sans: Quick brown fox</span> <span style="font-family:sans-serif;font-weight:bold">Bold: Quick</span> <span style="font-family:sans-serif;font-style:italic">Italic: Quick</span> <span style="font:italic bold 20px sans-serif">Both: Quick</span>
+<p><span style="font-family:Georgia,serif">Serif: Quick brown fox</span> <span style="font-family:'Times New Roman';font-weight:bold">Bold: Quick</span> <span style="font-family:serif;font-style:italic">Italic: Quick</span> <span style="font:italic bold 20px serif">Both: Quick</span>
+<p><span style="font-family:Menlo,monospace">Mono: Quick 0123</span> <span style="font-family:'Courier New';font-weight:bold">Bold: Quick</span> <span style="font-family:monospace;font-style:italic">Italic: Quick</span>
+<p><span style="font-family:Nothing Here, Arial">After an unknown name</span> <span style="font-family:Nope">Only an unknown name</span> <span>日本語 text</span>
+</div>
+<h1>Heading</h1><p id="p">A paragraph with <i>italic</i>, <b>bold</b>, <code>code()</code> and <em>emphasis</em>.</p>
+<pre>pre  text</pre><p><button>A button</button> <input value="field"> <textarea>area</textarea></p>
+<script>
+const r = (e) => { const b = e.getBoundingClientRect(); return b.width.toFixed(1) + 'x' + b.height.toFixed(1); };
+console.log('fonts: ' + [...document.querySelectorAll('.s span')].map(r).join(' '));
+console.log('fonts: ' + ['h1', '#p', 'i', 'b', 'code', 'pre', 'button', 'input', 'textarea'].map((q) => q + ' ' + r(document.querySelector(q))).join(', '));
+</script>

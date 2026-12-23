@@ -28,10 +28,16 @@ else ()
     target_link_libraries(lwv_webview PUBLIC lwv-softdec)
 endif ()
 
-# Copies the kit's fonts (the WebView's default fonts) next to an app's executable, as fonts/.
+# The kit's fonts and the WebView's (Liberation, tools/fetch-deps.sh) in one directory.
+set(LWV_FONT_DIR "${CMAKE_BINARY_DIR}/lwv-fonts/fonts" CACHE INTERNAL "The kit's fonts and the WebView's")
+file(GLOB _fonts "${WNK_FONT_DIR}/*" "${LWV_THIRD_PARTY}/liberation/*")
+file(MAKE_DIRECTORY "${LWV_FONT_DIR}")
+file(COPY ${_fonts} DESTINATION "${LWV_FONT_DIR}")
+
+# Copies them next to an app's executable, as fonts/.
 function(lwv_webview_add_fonts target)
     add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_directory "${WNK_FONT_DIR}" "$<TARGET_FILE_DIR:${target}>/fonts"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory "${LWV_FONT_DIR}" "$<TARGET_FILE_DIR:${target}>/fonts"
             VERBATIM)
 endfunction()
 
@@ -55,5 +61,5 @@ function(lwv_webview_add_package)
     if (NOT _n EQUAL 4)
         message(FATAL_ERROR "lwv_webview_add_package: expected the kit's 4 FFmpeg libraries, found: ${_libs}")
     endif ()
-    wnk_add_webos_package(${ARGN} EXTRA_DIRS "${WNK_FONT_DIR}" BUNDLED_LIBS ${_libs})
+    wnk_add_webos_package(${ARGN} EXTRA_DIRS "${LWV_FONT_DIR}" BUNDLED_LIBS ${_libs})
 endfunction()

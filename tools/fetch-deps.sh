@@ -5,6 +5,18 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/third_party"
+# The WebView's fonts: Liberation 2.1.5 (SIL Open Font License 1.1), the widths of Arial, Times and Courier.
+fonts="$root/third_party/liberation"
+if [ ! -f "$fonts/LICENSE-liberation.txt" ]; then
+    tmp=$(mktemp -d)
+    curl -fsSL -o "$tmp/fonts.tar.gz" https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz
+    echo "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0  $tmp/fonts.tar.gz" | sha256sum -c --quiet -
+    tar -xzf "$tmp/fonts.tar.gz" -C "$tmp"
+    mkdir -p "$fonts"
+    mv "$tmp"/liberation-fonts-ttf-2.1.5/*.ttf "$fonts/"
+    mv "$tmp/liberation-fonts-ttf-2.1.5/LICENSE" "$fonts/LICENSE-liberation.txt"
+    rm -rf "$tmp"
+fi
 grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
     [ -n "$name" ] || continue
     dest="$root/third_party/$name"
