@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- Colours and the keywords every property takes, drawn as the page draws them: read back from the shades Chrome gives. -->
+<style>body{margin:0;color:rgb(10,20,30);font:16px sans-serif;--v:oklch(97% 0.032 155deg)} i{display:block;height:8px;width:100px}
+a:link{} .u{color:unset} .n{color:inherit} .r{color:revert} .l{color:initial} .p{padding:5px} .p b{padding:unset;color:unset;display:unset}</style>
+<div id="c"></div><p><a class="u" href="#">u</a><a class="n" href="#">n</a><a class="r" href="#">r</a><a class="l" href="#">l</a></p><div class="p" style="color:red"><b>b</b></div>
+<script>
+const list = ['oklch(97% 0.032 155deg)', 'oklch(0.7 0.15 30)', 'oklch(70% 0.15 30 / 50%)', 'oklab(0.5 0.1 -0.1)', 'oklab(50% 0.1 -0.1)', 'lab(50% 40 59.5)', 'lch(52.2% 72.2 50)', 'hwb(194 0% 0%)', 'hwb(194 20% 40% / .5)',
+  'color(srgb 1 0.5 0)', 'color(display-p3 1 0 0)', 'color-mix(in srgb, red 30%, blue)', 'color-mix(in oklab, white, black 20%)', 'color-mix(in srgb, red 20%, transparent)', 'light-dark(tan, navy)', 'rgb(10 20 30 / 40%)',
+  'rgb(100% 0% 50%)', 'hsl(120deg 100% 25%)', 'hsl(120 100% 25% / 0.5)', '#1238', 'rebeccapurple', 'transparent', 'currentcolor', 'var(--v)', 'rgb(from red r g b / 50%)', 'color-mix(in srgb, var(--v), black)', 'CanvasText', 'oklch(none 0 0)', 'hsl(0.5turn 50% 50%)', 'rgba(255,0,0,.5)'];
+// To numbers whatever form a browser writes a colour in: drawn on one pixel, where there is a canvas.
+const shade = (s) => { const x = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); x.fillStyle = s; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].join(','); };
+const read = (e, p) => { const v = getComputedStyle(e)[p]; const m = /^rgba?\(([^)]*)\)$/.exec(v); if (m && !/from/.test(v)) { const n = m[1].split(/[ ,/]+/).map(Number); return [...n.slice(0, 3), n.length > 3 ? Math.round(n[3] * 255) : 255].join(','); } return shade(v); };
+for (const v of list) { const e = document.createElement('i'); e.style.background = v; document.getElementById('c').append(e); console.log('color ' + v + ' = ' + read(e, 'backgroundColor')); }
+console.log('color keywords ' + [...document.querySelectorAll('a')].map((a) => read(a, 'color')).join(' ') + ' ' + read(document.querySelector('b'), 'color') + ' ' + getComputedStyle(document.querySelector('b')).display);
+</script>

@@ -1,0 +1,14 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- aspect-ratio on boxes and pictures. -->
+<style>body{margin:0;font:16px/20px sans-serif} .b{background:#cde;aspect-ratio:16/9}</style>
+<div class="b" style="width:320px"></div><div class="b" style="width:320px;padding:10px"></div><div class="b" style="width:320px;padding:10px;box-sizing:border-box"></div>
+<div class="b" style="height:90px"></div><div class="b" style="width:160px;aspect-ratio:8">long text that takes more lines than fit</div><div class="b" style="width:160px;aspect-ratio:8;overflow:hidden">long text that takes more lines than fit</div>
+<div style="display:flex;width:600px;align-items:flex-start"><div class="b" style="flex:1"></div><div class="b" style="height:45px"></div></div>
+<div style="display:grid;grid-template-columns:1fr 2fr;width:600px;gap:10px;align-items:start"><div class="b"></div><div class="b" style="aspect-ratio:1"></div></div>
+<div class="b" style="width:200px;position:relative"><p style="height:100%;margin:0"></p><i style="position:absolute;inset:0"></i></div>
+<div style="position:relative;height:50px"><div class="b" style="position:absolute;height:50px"></div></div>
+<img class="b" src="logo.png" style="width:320px;object-fit:cover"><img class="b" src="none.png" style="width:320px;display:block"><img class="b" src="logo.png" style="width:100px;aspect-ratio:auto 4"><div class="b" style="width:320px;max-height:100px"></div>
+<script>
+onload = () => setTimeout(() => { let k = 0; for (const e of document.querySelectorAll('.b, .b p, .b i')) { const r = e.getBoundingClientRect(); console.log('ratio ' + ++k + ': ' + r.width.toFixed(0) + 'x' + r.height.toFixed(0)); }
+  console.log('all: ' + [typeof document.all, document.all == null, document.all === undefined, undefined !== document.all, document.all.length > 20, !!document.all].join()); }, 200);
+</script>

@@ -1,0 +1,948 @@
+CSS Color 4 and 5, initial, unset and all, aspect-ratio.
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -40,6 +40,7 @@
+         element_position m_el_position = element_position_static;
+         css_direction    m_direction   = css_direction_ltr;
+         text_align       m_text_align  = text_align_left;
++        float            m_aspect_ratio = 0;
+         overflow         m_overflow_x  = overflow_visible;
+         overflow         m_overflow_y  = overflow_visible;
+         white_space      m_white_space = white_space_normal;
+@@ -174,6 +175,15 @@
+         text_align get_text_align() const;
+         void       set_text_align(text_align mTextAlign);
+ 
++        // aspect-ratio: width by height, 0 when there is none; below zero with auto (a picture's own comes first).
++        bool     has_aspect_ratio() const
++        {
++            return m_aspect_ratio < 0 || m_aspect_ratio > 0;
++        }
++        float    get_aspect_ratio() const
++        {
++            return m_aspect_ratio;
++        }
+         overflow get_overflow_x() const;
+         overflow get_overflow_y() const;
+ 
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -193,6 +193,10 @@
+             {
+                 return value->get<Type>();
+             }
++            if(value->is<initial>())
++            {
++                return default_value;
++            }
+             if(inherited || value->is<inherit>())
+             {
+                 if(auto _parent = parent())
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -963,6 +963,14 @@
+             }
+             return true;
+         }
++        // Whether the height comes from the width by aspect-ratio. Content that is taller makes it taller, unless it
++        // may overflow.
++        bool height_from_ratio() const
++        {
++            return css().has_aspect_ratio() && !src_el()->is_replaced() && css().get_height().is_auto_or_none() &&
++                   !is_one_of(css().get_display(), display_table, display_inline_table, display_table_cell,
++                              display_table_row, display_inline);
++        }
+         bool clips_overflow_x() const
+         {
+             return uses_element_overflow() && css().get_overflow_x() != overflow_visible;
+--- a/include/litehtml/style.h
++++ b/include/litehtml/style.h
+@@ -23,6 +23,9 @@
+     struct inherit
+     {
+     }; // "inherit" was specified as the value of this property
++    struct initial
++    {
++    }; // "initial" was; "unset" is kept as invalid, which is that or inherit as the property is
+ 
+     // https://drafts.csswg.org/css-cascade-5/#cascade-sort
+     // Cascade scopes (origins and other separately sorted sources) in ascending precedence. Declarations from
+@@ -37,7 +40,7 @@
+     };
+ 
+     struct property_value
+-        : variant<invalid, inherit, int, int_vector, css_length, length_vector, float, web_color, color_vector,
++        : variant<invalid, inherit, initial, int, int_vector, css_length, length_vector, float, web_color, color_vector,
+                   std::vector<image>, std::string, std::vector<std::string>, size_vector, css_token_vector,
+                   grid_track_list, grid_track_size, grid_line, grid_template_areas, css_quotes, svg_paint>
+     {
+@@ -128,6 +131,8 @@
+ 
+       private:
+         void inherit_property(string_id name, bool important);
++        // To every longhand of a property (all: of every property known).
++        void set_everywhere(string_id name, const property_value& value);
+ 
+         void parse_background(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                               document_container* container);
+--- a/include/litehtml/web_color.h
++++ b/include/litehtml/web_color.h
+@@ -16,7 +16,7 @@
+         byte green            = 0;
+         byte blue             = 0;
+         byte alpha            = 255;
+-        bool is_current_color = false;
++        bool is_current_color = false; // its alpha then is how much of the current color's
+ 
+         static const web_color transparent;
+         static const web_color black;
+@@ -45,6 +45,17 @@
+             return !(*this == color);
+         }
+ 
++        // Itself, or for the current color that one, as thin as this says.
++        web_color resolved(web_color current) const
++        {
++            if(!is_current_color)
++            {
++                return *this;
++            }
++            current.alpha = static_cast<byte>(current.alpha * alpha / 255);
++            return current;
++        }
++
+         web_color   darken(double fraction) const;
+         std::string to_string() const;
+     };
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -364,6 +364,7 @@
+ 
+     m_z_index = el->get_property<css_length>(_z_index_, false, _auto, offset(m_z_index));
+     // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
++    m_aspect_ratio = el->get_property<float>(_aspect_ratio_, false, 0.0f, offset(m_aspect_ratio));
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+     m_transform = el->get_property<length_vector>(_transform_, false, {}, offset(m_transform));
+     for(auto& length : m_transform)
+@@ -472,10 +473,7 @@
+         {
+             shadow.blur = 0;
+         }
+-        if(shadow.color.is_current_color)
+-        {
+-            shadow.color = m_color;
+-        }
++        shadow.color = shadow.color.resolved(m_color);
+         m_box_shadows.push_back(shadow);
+     }
+ }
+@@ -485,11 +483,7 @@
+                                                                  web_color default_value, uint_ptr member_offset) const
+ {
+     web_color color = el->get_property<web_color>(name, inherited, default_value, member_offset);
+-    if(color.is_current_color)
+-    {
+-        color = m_color;
+-    }
+-    return color;
++    return color.resolved(m_color);
+ }
+ 
+ namespace litehtml
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -287,8 +287,14 @@
+     if(self_size.height.type != containing_block_context::cbc_value_type_auto &&
+        ((containing_block_size.size_mode & containing_block_context::size_mode_content) == 0))
+     {
+-        m_pos.height  = self_size.height;
+-        m_pos.height -= box_sizing_height();
++        const pixel_t content  = m_pos.height;
++        m_pos.height           = self_size.height;
++        m_pos.height          -= box_sizing_height();
++        if(height_from_ratio() && css().get_overflow_y() == overflow_visible &&
++           (containing_block_size.size_mode & containing_block_context::size_mode_exact_height) == 0)
++        {
++            m_pos.height = std::max(m_pos.height, content);
++        }
+     } else if(src_el()->is_block_formatting_context())
+     {
+         // add the floats' height to the block height
+--- a/src/render_grid.cpp
++++ b/src/render_grid.cpp
+@@ -1129,7 +1129,8 @@
+                 context.render_width.value  = context.width.value;
+                 context.size_mode          |= containing_block_context::size_mode_exact_width;
+             }
+-            if((child_subgrid_rows || (stretch_height && children[index]->css().get_height().is_auto_or_none())) &&
++            if((child_subgrid_rows || (stretch_height && children[index]->css().get_height().is_auto_or_none() &&
++                                         !children[index]->css().has_aspect_ratio())) &&
+                !children[index]->src_el()->is_replaced())
+             {
+                 context.height.value  = std::max(0_px, area_height - children[index]->content_offset_height() +
+--- a/src/render_image.cpp
++++ b/src/render_image.cpp
+@@ -19,6 +19,14 @@
+ 
+     litehtml::size sz;
+     src_el()->get_content_size(sz, containing_block_size.width);
++    if(const float ratio = css().get_aspect_ratio(); ratio > 0 || (ratio < 0 && (sz.width == 0_px || sz.height == 0_px)))
++    {
++        if(sz.width == 0_px)
++        {
++            sz.width = 0.01f; // nothing, but of that shape
++        }
++        sz.height = sz.width / std::abs(ratio);
++    }
+ 
+     m_pos.width  = sz.width;
+     m_pos.height = sz.height;
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -234,6 +234,14 @@
+     // Percent based outlines should be calculated to the zero
+     calc_outlines(0_px);
+     calc_intrinsic_size();
++    if(css().has_aspect_ratio() && css().get_width().is_auto_or_none() && !src_el()->is_replaced() &&
++       !css().get_height().is_predefined() && !css().get_height().has_percentage() &&
++       !is_one_of(css().get_display(), display_inline, display_inline_text))
++    {
++        const auto h = std::max(doc->to_pixels(css().get_height(), fm, 0_px), box_sizing_height());
++        m_intrinsic_max_size.width = m_intrinsic_min_size.width =
++            h * std::abs(css().get_aspect_ratio()) + render_offset_width();
++    }
+     // Replaced elements store the same outer intrinsic size as the other render items, so only the
+     // text has a content-only intrinsic size.
+     const auto intrinsic_offset   = src_el()->is_text() ? 0_px : content_offset_width();
+@@ -2787,6 +2795,14 @@
+         {
+             ret.height.type = containing_block_context::cbc_value_type_auto;
+         }
++        // aspect-ratio: the width by the height, when that is given and the width is not
++        if(css().has_aspect_ratio() && !src_el()->is_replaced() &&
++           css().get_width().is_auto_or_none() && ret.width.type == containing_block_context::cbc_value_type_auto &&
++           ret.height.type == containing_block_context::cbc_value_type_absolute)
++        {
++            ret.width.value = ret.height.value * std::abs(css().get_aspect_ratio());
++            ret.width.type  = containing_block_context::cbc_value_type_absolute;
++        }
+         if(ret.width.type != containing_block_context::cbc_value_type_auto && src_el()->is_root())
+         {
+             ret.width.value -= content_offset_width();
+@@ -2896,6 +2912,14 @@
+         ret.max_height.value -= box_sizing_height();
+     }
+ 
++    // aspect-ratio: the height by the width
++    if(height_from_ratio() && (cb_context.size_mode & (containing_block_context::size_mode_exact_height |
++                                                       containing_block_context::size_mode_ignore_css_height)) == 0)
++    {
++        ret.height.value = (ret.render_width.value + box_sizing_width()) / std::abs(css().get_aspect_ratio());
++        ret.height.type  = containing_block_context::cbc_value_type_absolute;
++    }
++
+     if(doc_mode == quirks_mode)
+     {
+         if(ret.height.type != containing_block_context::cbc_value_type_auto)
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -358,6 +358,51 @@
+         return false;
+     }
+ 
++    void style::set_everywhere(string_id name, const property_value& value)
++    {
++        static const string_id all = _id("all");
++        if(name == all)
++        {
++            static const std::set<string_id> longhands = [] {
++                std::set<string_id> out;
++                for(const auto& item : m_valid_values)
++                {
++                    out.insert(item.first);
++                }
++                for(const auto& item : shorthands)
++                {
++                    out.insert(item.second.begin(), item.second.end());
++                }
++                for(string_id more : {_color_, _width_, _height_, _min_width_, _min_height_, _max_width_, _max_height_, _opacity_,
++                                      _z_index_, _text_indent_, _transform_, _content_})
++                {
++                    out.insert(more);
++                }
++                for(const auto& item : shorthands)
++                {
++                    out.erase(item.first);
++                }
++                out.erase(_direction_);
++                return out;
++            }();
++            for(string_id longhand : longhands)
++            {
++                add_parsed_property(longhand, value);
++            }
++            return;
++        }
++        const auto it = shorthands.find(name);
++        if(it == shorthands.end())
++        {
++            add_parsed_property(name, value);
++            return;
++        }
++        for(string_id longhand : it->second)
++        {
++            set_everywhere(longhand, value);
++        }
++    }
++
+     void style::inherit_property(string_id name, bool important)
+     {
+         auto atomic_properties = at(shorthands, name);
+@@ -512,6 +557,14 @@
+         // nonempty if value is a single identifier
+         std::string ident = val.ident();
+ 
++        if(ident == "initial")
++        {
++            return set_everywhere(name, property_value(initial(), important));
++        }
++        if(ident == "unset")
++        {
++            return set_everywhere(name, property_value(invalid(), important));
++        }
+         if(ident == "inherit")
+         {
+             return inherit_property(name, important);
+@@ -707,6 +760,29 @@
+ 
+         // <opacity-value> = <number> | <percentage>
+         // https://drafts.csswg.org/css-color-4/#propdef-opacity
++        case _aspect_ratio_: // auto || <number [0,inf]> [ / <number [0,inf]> ]?
++            {
++                float number[2] = {0, 1};
++                int   count     = 0;
++                bool  own       = false;
++                for(const auto& tok : value)
++                {
++                    if(tok.type == IDENT && tok.ident() == "auto")
++                    {
++                        own = true;
++                    } else if(tok.type == NUMBER && tok.n.number >= 0 && count < 2)
++                    {
++                        number[count++] = tok.n.number;
++                    } else if(tok.ch != '/')
++                    {
++                        return;
++                    }
++                }
++                const float ratio = number[1] > 0 ? number[0] / number[1] : 0;
++                add_parsed_property(name, property_value(own ? -ratio : ratio, important));
++            }
++            break;
++
+         case _opacity_:
+             if(val.type == NUMBER)
+             {
+--- a/src/web_color.cpp
++++ b/src/web_color.cpp
+@@ -5,6 +5,11 @@
+ #include "css_parser.h"
+ #include "os_types.h"
+ #include "document_container.h"
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <map>
++#include <optional>
+ 
+ namespace litehtml
+ {
+@@ -477,9 +482,576 @@
+     }
+ 
+     // https://drafts.csswg.org/css-color-5/#typedef-color-function
+-    bool parse_func_color(const css_token& tok, web_color& color)
++    //
++    // The functions of CSS Color 4 and 5 besides plain rgb() and hsl(). A color is worked with as sRGB with its
++    // transfer curve, not cut to what sRGB can show until the end (browsers cut it the same way).
++    namespace
+     {
+-        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
++        struct color_value
++        {
++            std::array<double, 3> c{};
++            double                alpha   = 1;
++            bool                  current = false; // currentcolor: not known here
++        };
++        using channels = std::array<double, 3>;
++        using matrix   = std::array<double, 9>;
++
++        channels multiply(const matrix& m, const channels& v)
++        {
++            return {m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
++                    m[6] * v[0] + m[7] * v[1] + m[8] * v[2]};
++        }
++        channels each(const channels& v, double (*fn)(double))
++        {
++            return {fn(v[0]), fn(v[1]), fn(v[2])};
++        }
++        double to_linear(double v)
++        {
++            const double a = std::abs(v);
++            return std::copysign(a <= 0.04045 ? a / 12.92 : std::pow((a + 0.055) / 1.055, 2.4), v);
++        }
++        double from_linear(double v)
++        {
++            const double a = std::abs(v);
++            return std::copysign(a <= 0.0031308 ? a * 12.92 : 1.055 * std::pow(a, 1 / 2.4) - 0.055, v);
++        }
++        constexpr matrix xyz_to_srgb{3.2409699419045226,  -1.537383177570094, -0.4986107602930034,
++                                     -0.9692436362808796, 1.8759675015077202, 0.04155505740717559,
++                                     0.05563007969699366, -0.20397695888897652, 1.0569715142428786};
++        constexpr matrix srgb_to_xyz{0.41239079926595934, 0.357584339383878,  0.1804807884018343,
++                                     0.21263900587151027, 0.715168678767756,  0.07219231536073371,
++                                     0.01933081871559182, 0.11919477979462598, 0.9505321522496607};
++        constexpr matrix d50_to_d65{0.955473421488075,    -0.02309845494876471, 0.06325924320057072,
++                                    -0.0283697093338637,  1.0099953980813041,   0.021041441191917323,
++                                    0.012314014864481998, -0.020507649298898964, 1.330365926242124};
++        constexpr matrix d65_to_d50{1.0479297925449969,   0.022946870601609652, -0.05019226628920524,
++                                    0.02962780877005599,  0.9904344267538799,   -0.017073799063418826,
++                                    -0.009243040646204504, 0.015055191490298152, 0.7518742814281371};
++        constexpr matrix p3_to_xyz{0.4865709486482162, 0.26566769316909306, 0.1982172852343625,
++                                   0.2289745640697488, 0.6917385218365064,  0.079286914093745,
++                                   0.0,                0.04511338185890264, 1.043944368900976};
++        constexpr matrix a98_to_xyz{0.5766690429101305,  0.1855582379065463,  0.1882286462349947,
++                                    0.29734497525053605, 0.6273635662554661,  0.07529145849399788,
++                                    0.02703136138641234, 0.07068885253582723, 0.9913375368376388};
++        constexpr matrix rec2020_to_xyz{0.6369580483012914, 0.14461690358620832,  0.1688809751641721,
++                                        0.2627002120112671, 0.6779980715188708,   0.05930171646986196,
++                                        0.0,                0.028072693049087428, 1.060985057710791};
++        constexpr matrix prophoto_to_xyz_d50{0.7977666449006423, 0.13518129740053308, 0.0313477341283922,
++                                             0.2880748288194013, 0.711835234241873,   0.00008993693872564,
++                                             0.0,                0.0,                 0.8251046025104602};
++        constexpr double pi = 3.14159265358979323846;
++
++        double wrap_hue(double h)
++        {
++            h = std::fmod(h, 360);
++            return h < 0 ? h + 360 : h;
++        }
++
++        // From and to what the functions' numbers mean: rgb 0-255, hsl and hwb in degrees and percents, the others
++        // as they are written.
++        channels to_srgb(const std::string& space, const channels& v)
++        {
++            if(space == "rgb")
++            {
++                return {v[0] / 255, v[1] / 255, v[2] / 255};
++            }
++            if(space == "hsl" || space == "hwb")
++            {
++                float r, g, b;
++                if(space == "hsl")
++                {
++                    hsl_to_rgb(static_cast<float>(v[0]), static_cast<float>(std::max(0.0, v[1])), static_cast<float>(v[2]), r, g, b);
++                    return {r, g, b};
++                }
++                const double white = v[1] / 100, black = v[2] / 100;
++                if(white + black >= 1)
++                {
++                    const double gray = white / (white + black);
++                    return {gray, gray, gray};
++                }
++                hsl_to_rgb(static_cast<float>(v[0]), 100, 50, r, g, b);
++                const double k = 1 - white - black;
++                return {r * k + white, g * k + white, b * k + white};
++            }
++            if(space == "lch" || space == "oklch")
++            {
++                const double h = v[2] * pi / 180;
++                return to_srgb(space == "lch" ? "lab" : "oklab", {v[0], v[1] * std::cos(h), v[1] * std::sin(h)});
++            }
++            if(space == "oklab")
++            {
++                const double l = v[0] + 0.3963377773761749 * v[1] + 0.2158037573099136 * v[2];
++                const double m = v[0] - 0.1055613458156586 * v[1] - 0.0638541728258133 * v[2];
++                const double s = v[0] - 0.0894841775298119 * v[1] - 1.2914855480194092 * v[2];
++                const double l3 = l * l * l, m3 = m * m * m, s3 = s * s * s;
++                return each({4.0767416360759574 * l3 - 3.3077115392580616 * m3 + 0.2309699031821044 * s3,
++                             -1.2684379732850317 * l3 + 2.6097573492876887 * m3 - 0.3413193760026573 * s3,
++                             -0.0041960761386756 * l3 - 0.7034186179359362 * m3 + 1.7076146940746117 * s3},
++                            from_linear);
++            }
++            if(space == "lab")
++            {
++                constexpr double kappa = 24389.0 / 27, epsilon = 216.0 / 24389;
++                const double     fy = (v[0] + 16) / 116, fx = v[1] / 500 + fy, fz = fy - v[2] / 200;
++                const auto       cube = [&](double f) { return f * f * f > epsilon ? f * f * f : (116 * f - 16) / kappa; };
++                const channels   xyz{cube(fx) * 0.9642956764295677,
++                                     v[0] > kappa * epsilon ? fy * fy * fy : v[0] / kappa, cube(fz) * 0.8251046025104602};
++                return each(multiply(xyz_to_srgb, multiply(d50_to_d65, xyz)), from_linear);
++            }
++            if(space == "srgb-linear")
++            {
++                return each(v, from_linear);
++            }
++            const auto xyz = [&](const channels& d65) { return each(multiply(xyz_to_srgb, d65), from_linear); };
++            if(space == "display-p3")
++            {
++                return xyz(multiply(p3_to_xyz, each(v, to_linear)));
++            }
++            if(space == "a98-rgb")
++            {
++                return xyz(multiply(a98_to_xyz, each(v, [](double x) { return std::copysign(std::pow(std::abs(x), 563.0 / 256), x); })));
++            }
++            if(space == "rec2020")
++            {
++                return xyz(multiply(rec2020_to_xyz, each(v, [](double x) { return std::copysign(std::pow(std::abs(x), 2.4), x); })));
++            }
++            if(space == "prophoto-rgb")
++            {
++                const auto linear = each(v, [](double x) {
++                    return std::abs(x) <= 16.0 / 512 ? x / 16 : std::copysign(std::pow(std::abs(x), 1.8), x);
++                });
++                return xyz(multiply(d50_to_d65, multiply(prophoto_to_xyz_d50, linear)));
++            }
++            if(space == "xyz" || space == "xyz-d65")
++            {
++                return xyz(v);
++            }
++            if(space == "xyz-d50")
++            {
++                return xyz(multiply(d50_to_d65, v));
++            }
++            return v; // srgb
++        }
++
++        channels from_srgb(const std::string& space, const channels& v)
++        {
++            if(space == "rgb")
++            {
++                return {v[0] * 255, v[1] * 255, v[2] * 255};
++            }
++            if(space == "hsl" || space == "hwb")
++            {
++                const double most = std::max({v[0], v[1], v[2]}), least = std::min({v[0], v[1], v[2]}), d = most - least;
++                double       h = 0;
++                if(d > 1e-9)
++                {
++                    h = most <= v[0]   ? (v[1] - v[2]) / d + (v[1] < v[2] ? 6 : 0)
++                        : most <= v[1] ? (v[2] - v[0]) / d + 2
++                                       : (v[0] - v[1]) / d + 4;
++                }
++                if(space == "hwb")
++                {
++                    return {h * 60, least * 100, (1 - most) * 100};
++                }
++                const double l = (most + least) / 2;
++                return {h * 60, d <= 1e-9 ? 0 : d / (1 - std::abs(2 * l - 1)) * 100, l * 100};
++            }
++            if(space == "lch" || space == "oklch")
++            {
++                const auto   lab = from_srgb(space == "lch" ? "lab" : "oklab", v);
++                const double c   = std::hypot(lab[1], lab[2]);
++                return {lab[0], c, c < (space == "lch" ? 0.0015 : 0.000004) ? 0 : wrap_hue(std::atan2(lab[2], lab[1]) * 180 / pi)};
++            }
++            const auto linear = each(v, to_linear);
++            if(space == "oklab")
++            {
++                const double l = std::cbrt(0.4122214694707629 * linear[0] + 0.5363325372617349 * linear[1] + 0.0514459932675022 * linear[2]);
++                const double m = std::cbrt(0.2119034958178251 * linear[0] + 0.6806995506452345 * linear[1] + 0.1073969535369405 * linear[2]);
++                const double s = std::cbrt(0.0883024591900564 * linear[0] + 0.2817188391361215 * linear[1] + 0.6299787016738222 * linear[2]);
++                return {0.210454268309314 * l + 0.7936177747023054 * m - 0.0040720430116193 * s,
++                        1.9779985324311684 * l - 2.4285922420485799 * m + 0.450593709617411 * s,
++                        0.0259040424655478 * l + 0.7827717124575296 * m - 0.8086757549230774 * s};
++            }
++            if(space == "srgb-linear")
++            {
++                return linear;
++            }
++            if(space == "lab" || space == "xyz-d50")
++            {
++                const auto xyz = multiply(d65_to_d50, multiply(srgb_to_xyz, linear));
++                if(space == "xyz-d50")
++                {
++                    return xyz;
++                }
++                const auto f = [](double t) { return t > 216.0 / 24389 ? std::cbrt(t) : (24389.0 / 27 * t + 16) / 116; };
++                const double fx = f(xyz[0] / 0.9642956764295677), fy = f(xyz[1]), fz = f(xyz[2] / 0.8251046025104602);
++                return {116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)};
++            }
++            if(space == "xyz" || space == "xyz-d65")
++            {
++                return multiply(srgb_to_xyz, linear);
++            }
++            return v; // srgb; the other RGB spaces are taken for it
++        }
++
++        // The names and the 100% of a function's channels.
++        struct channel
++        {
++            const char* name;
++            double      whole;
++            bool        hue = false;
++        };
++        const std::array<channel, 3>* channels_of(const std::string& function)
++        {
++            static const std::map<std::string, std::array<channel, 3>> all{
++                {"rgb",   {{{"r", 255}, {"g", 255}, {"b", 255}}}      },
++                {"hsl",   {{{"h", 360, true}, {"s", 100}, {"l", 100}}}},
++                {"hwb",   {{{"h", 360, true}, {"w", 100}, {"b", 100}}}},
++                {"lab",   {{{"l", 100}, {"a", 125}, {"b", 125}}}      },
++                {"lch",   {{{"l", 100}, {"c", 150}, {"h", 360, true}}}},
++                {"oklab", {{{"l", 1}, {"a", 0.4}, {"b", 0.4}}}        },
++                {"oklch", {{{"l", 1}, {"c", 0.4}, {"h", 360, true}}}  },
++                {"color", {{{"r", 1}, {"g", 1}, {"b", 1}}}            },
++            };
++            const auto it = all.find(function);
++            return it != all.end() ? &it->second : nullptr;
++        }
++
++        using names = std::map<std::string, double>;
++
++        std::optional<double> number(const css_token& tok, double whole, const names& known);
++
++        // calc()'s sums and products
++        std::optional<double> sum(const css_token_vector& tokens, size_t& at, double whole, const names& known, bool product)
++        {
++            const auto skip = [&] {
++                while(at < tokens.size() && tokens[at].type == ' ')
++                {
++                    ++at;
++                }
++            };
++            const auto part = [&]() -> std::optional<double> {
++                if(!product)
++                {
++                    return sum(tokens, at, whole, known, true);
++                }
++                skip();
++                return at < tokens.size() ? number(tokens[at++], whole, known) : std::nullopt;
++            };
++            auto total = part();
++            for(skip(); total && at < tokens.size(); skip())
++            {
++                const auto op = tokens[at].ch;
++                if(product ? op != '*' && op != '/' : op != '+' && op != '-')
++                {
++                    break;
++                }
++                ++at;
++                const auto next = part();
++                if(!next)
++                {
++                    return std::nullopt;
++                }
++                *total = op == '*' ? *total * *next : op == '/' ? *total / *next : op == '+' ? *total + *next : *total - *next;
++            }
++            return total;
++        }
++
++        std::optional<double> number(const css_token& tok, double whole, const names& known)
++        {
++            if(tok.type == NUMBER)
++            {
++                return tok.n.number;
++            }
++            if(tok.type == PERCENTAGE)
++            {
++                return tok.n.number * whole / 100;
++            }
++            if(tok.type == DIMENSION)
++            {
++                const auto   unit = lowcase(tok.unit());
++                const double v    = tok.n.number;
++                return unit == "deg"    ? std::optional<double>(v)
++                       : unit == "grad" ? std::optional<double>(v * 0.9)
++                       : unit == "rad"  ? std::optional<double>(v * 180 / pi)
++                       : unit == "turn" ? std::optional<double>(v * 360)
++                                        : std::nullopt;
++            }
++            if(tok.type == IDENT)
++            {
++                const auto it = known.find(lowcase(tok.name()));
++                return it != known.end() ? std::optional<double>(it->second) : lowcase(tok.name()) == "none" ? std::optional<double>(0) : std::nullopt;
++            }
++            if(tok.type == ROUND_BLOCK || (tok.type == CV_FUNCTION && lowcase(tok.name()) == "calc"))
++            {
++                size_t     at = 0;
++                const auto v  = sum(tok.value, at, whole, known, false);
++                return at == tok.value.size() ? v : std::nullopt;
++            }
++            return std::nullopt;
++        }
++
++        bool parse_value(const css_token& tok, color_value& out, document_container* container, int depth);
++
++        css_token_vector without_spaces(const css_token_vector& tokens)
++        {
++            css_token_vector out;
++            for(const auto& t : tokens)
++            {
++                if(t.type != ' ')
++                {
++                    out.push_back(t);
++                }
++            }
++            return out;
++        }
++
++        // rgb(), hsl(), hwb(), lab(), lch(), oklab(), oklch() and color(), of numbers or `from` another color
++        bool parse_channels(const css_token& tok, color_value& out, document_container* container, int depth)
++        {
++            auto function = lowcase(tok.name());
++            function      = function == "rgba" ? "rgb" : function == "hsla" ? "hsl" : function;
++            const auto* wanted = channels_of(function);
++            if(!wanted)
++            {
++                return false;
++            }
++            const auto  args = without_spaces(tok.value);
++            size_t      at   = 0;
++            names       known;
++            color_value origin;
++            const bool  relative = at < args.size() && args[at].type == IDENT && lowcase(args[at].name()) == "from";
++            if(relative)
++            {
++                if(args.size() < 2 || !parse_value(args[1], origin, container, depth + 1))
++                {
++                    return false;
++                }
++                at = 2;
++            }
++            std::string space = function;
++            if(function == "color")
++            {
++                if(at >= args.size() || args[at].type != IDENT)
++                {
++                    return false;
++                }
++                space = lowcase(args[at++].name());
++                if(!is_one_of(space, "srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "xyz", "xyz-d50", "xyz-d65"))
++                {
++                    return false;
++                }
++            }
++            if(relative)
++            {
++                const auto from = from_srgb(space, origin.c);
++                for(size_t i = 0; i < 3; ++i)
++                {
++                    const char* name = space.rfind("xyz", 0) == 0 ? (i == 0 ? "x" : i == 1 ? "y" : "z") : (*wanted)[i].name;
++                    known[name]      = from[i];
++                }
++                known["alpha"] = origin.alpha;
++            }
++            channels c{};
++            for(size_t i = 0; i < 3; ++i)
++            {
++                const auto v = at < args.size() ? number(args[at++], (*wanted)[i].whole, known) : std::nullopt;
++                if(!v || !std::isfinite(*v))
++                {
++                    return false;
++                }
++                c[i] = *v;
++            }
++            out.alpha = relative ? origin.alpha : 1;
++            if(at < args.size())
++            {
++                const auto a = args[at].ch == '/' && at + 2 == args.size() ? number(args[at + 1], 1, known) : std::nullopt;
++                if(!a)
++                {
++                    return false;
++                }
++                out.alpha = std::clamp(*a, 0.0, 1.0);
++            }
++            if(is_one_of(space, "lab", "lch", "oklab", "oklch"))
++            {
++                c[0] = std::clamp(c[0], 0.0, (*wanted)[0].whole);
++            }
++            if(space == "lch" || space == "oklch")
++            {
++                c[1] = std::max(0.0, c[1]);
++            }
++            out.c = to_srgb(space, c);
++            return true;
++        }
++
++        // color-mix( in <space> [<how> hue]?, <color> <percentage>?, <color> <percentage>? )
++        bool parse_mix(const css_token& tok, color_value& out, document_container* container, int depth)
++        {
++            const auto list = parse_comma_separated_list(tok.value);
++            if(list.size() != 3)
++            {
++                return false;
++            }
++            const auto method = without_spaces(list[0]);
++            if(method.size() < 2 || method[0].type != IDENT || lowcase(method[0].name()) != "in" || method[1].type != IDENT)
++            {
++                return false;
++            }
++            const auto  space = lowcase(method[1].name());
++            const auto  how   = method.size() > 2 && method[2].type == IDENT ? lowcase(method[2].name()) : std::string("shorter");
++            color_value color[2];
++            double      share[2] = {-1, -1};
++            for(int i = 0; i < 2; ++i)
++            {
++                for(const auto& part : without_spaces(list[static_cast<size_t>(i) + 1]))
++                {
++                    if(part.type == PERCENTAGE)
++                    {
++                        share[i] = std::clamp(static_cast<double>(part.n.number), 0.0, 100.0) / 100;
++                    } else if(!parse_value(part, color[i], container, depth + 1))
++                    {
++                        return false;
++                    }
++                }
++            }
++            double strength = 1;
++            if(share[0] < 0 && share[1] < 0)
++            {
++                share[0] = share[1] = 0.5;
++            } else if(share[0] < 0)
++            {
++                share[0] = 1 - share[1];
++            } else if(share[1] < 0)
++            {
++                share[1] = 1 - share[0];
++            } else
++            {
++                const double both = share[0] + share[1];
++                if(both <= 0)
++                {
++                    return false;
++                }
++                strength  = std::min(1.0, both);
++                share[0] /= both;
++                share[1] /= both;
++            }
++            // The current color with something transparent is that color, thinner: the one mix that needs not know it.
++            for(int i = 0; i < 2; ++i)
++            {
++                if(color[i].current && color[1 - i].alpha <= 0)
++                {
++                    out       = color[i];
++                    out.alpha = share[i] * strength * color[i].alpha;
++                    return true;
++                }
++            }
++            channels  c[2]  = {from_srgb(space, color[0].c), from_srgb(space, color[1].c)};
++            const int hue   = space == "hsl" || space == "hwb" ? 0 : space == "lch" || space == "oklch" ? 2 : -1;
++            if(hue >= 0)
++            {
++                // A gray has no hue: it takes the other's.
++                const auto gray = [&](const channels& v) {
++                    return space == "hwb" ? v[1] + v[2] >= 99.999 : v[1] < (space == "oklch" ? 0.000004 : 0.0015);
++                };
++                const bool first = gray(c[0]), second = gray(c[1]);
++                auto &     a = c[0][static_cast<size_t>(hue)], &b = c[1][static_cast<size_t>(hue)];
++                if(first && !second)
++                {
++                    a = b;
++                } else if(second && !first)
++                {
++                    b = a;
++                }
++                const double d = b - a;
++                if(how == "longer")
++                {
++                    if(d > 0 && d < 180)
++                    {
++                        a += 360;
++                    } else if(d > -180 && d <= 0)
++                    {
++                        b += 360;
++                    }
++                } else if(how == "increasing")
++                {
++                    b += d < 0 ? 360 : 0;
++                } else if(how == "decreasing")
++                {
++                    a += d > 0 ? 360 : 0;
++                } else if(d > 180)
++                {
++                    a += 360;
++                } else if(d < -180)
++                {
++                    b += 360;
++                }
++            }
++            const double alpha = color[0].alpha * share[0] + color[1].alpha * share[1];
++            channels     mixed{};
++            for(size_t i = 0; i < 3; ++i)
++            {
++                mixed[i] = static_cast<int>(i) == hue ? c[0][i] * share[0] + c[1][i] * share[1]
++                           : alpha > 0 ? (c[0][i] * color[0].alpha * share[0] + c[1][i] * color[1].alpha * share[1]) / alpha
++                                       : 0;
++            }
++            out.c     = to_srgb(space, mixed);
++            out.alpha = alpha * strength;
++            return true;
++        }
++
++        bool parse_value(const css_token& tok, color_value& out, document_container* container, int depth)
++        {
++            if(depth > 16)
++            {
++                return false;
++            }
++            if(tok.type == CV_FUNCTION)
++            {
++                const auto name = lowcase(tok.name());
++                if(name == "color-mix")
++                {
++                    return parse_mix(tok, out, container, depth);
++                }
++                if(name == "light-dark")
++                {
++                    const auto list = parse_comma_separated_list(tok.value);
++                    const auto one  = list.size() == 2 ? without_spaces(list[0]) : css_token_vector();
++                    return one.size() == 1 && parse_value(one[0], out, container, depth + 1);
++                }
++                if(parse_channels(tok, out, container, depth))
++                {
++                    return true;
++                }
++            }
++            web_color plain;
++            const bool known = tok.type == CV_FUNCTION ? parse_rgb_func(tok, plain) || parse_hsl_func(tok, plain)
++                                                       : parse_color(tok, plain, container);
++            if(!known)
++            {
++                return false;
++            }
++            out = {{plain.red / 255.0, plain.green / 255.0, plain.blue / 255.0}, plain.alpha / 255.0, plain.is_current_color};
++            return true;
++        }
++    } // namespace
++
++    bool parse_func_color(const css_token& tok, web_color& color, document_container* container)
++    {
++        if(parse_rgb_func(tok, color) || parse_hsl_func(tok, color))
++        {
++            return true;
++        }
++        color_value v;
++        if(tok.type != CV_FUNCTION || !parse_value(tok, v, container, 0))
++        {
++            return false;
++        }
++        const auto whole = [](double x) {
++            return static_cast<byte>(std::lround(std::clamp(std::isfinite(x) ? x : 0.0, 0.0, 1.0) * 255));
++        };
++        color                  = web_color(whole(v.c[0]), whole(v.c[1]), whole(v.c[2]), whole(v.alpha));
++        color.is_current_color = v.current;
++        return true;
+     }
+ 
+     std::string resolve_name(const std::string& name, document_container* container)
+@@ -523,7 +1095,7 @@
+     // https://drafts.csswg.org/css-color-5/#typedef-color
+     bool parse_color(const css_token& tok, web_color& color, document_container* container)
+     {
+-        return parse_hash_color(tok, color) || parse_func_color(tok, color) || parse_name_color(tok, color, container);
++        return parse_hash_color(tok, color) || parse_func_color(tok, color, container) || parse_name_color(tok, color, container);
+     }
+ 
+     web_color web_color::darken(double fraction) const

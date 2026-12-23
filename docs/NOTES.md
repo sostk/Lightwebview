@@ -151,6 +151,10 @@ or stop the page when a URL it wants appears.
   There is no real top layer: they are fixed boxes with the highest `z-index`, so an ancestor with its own stacking
   context keeps them in it. A backdrop is an element after its dialog (`::backdrop` is rewritten to match it).
 - **Import maps**, also several and with scopes, and `data:` modules. JSON and CSS modules are not there yet.
+- **Colours:** `oklch()`, `oklab()`, `lab()`, `lch()`, `hwb()`, `color()`, `color-mix()`, `light-dark()` (the light one), relative
+  colours; cut to sRGB as browsers do. `currentcolor` mixes only with something transparent. `initial`, `unset` and `all:`
+  work, `revert` is ignored. **Box shadows** are one small picture per shape, stretched from its middle. `aspect-ratio`
+  works on boxes and pictures. Not yet: `letter-spacing`, `clip-path`, a radius of its own for each corner.
 - **Fonts.** The view's: Liberation 2.1.5 (`tools/fetch-deps.sh`; 4.4 MB in a package), as wide as Arial, Times and
   Courier; text without a font is serif, as in browsers. Pages' (`src/render/faces.cpp` reads `@font-face` and picks,
   `src/render/webfont.cpp` makes the font): a file is loaded when a text needs one of its characters and the text is in
