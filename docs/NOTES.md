@@ -151,6 +151,9 @@ or stop the page when a URL it wants appears.
   There is no real top layer: they are fixed boxes with the highest `z-index`, so an ancestor with its own stacking
   context keeps them in it. A backdrop is an element after its dialog (`::backdrop` is rewritten to match it).
 - **Import maps**, also several and with scopes, and `data:` modules. JSON and CSS modules are not there yet.
+- **Modules together:** when a module's text arrives, the imports at its top (`imports_of`) are asked for at once, as are
+  `<link rel=modulepreload>`; `module_load` then finds them there. `import()` waits in the background until its whole
+  tree is there (`finish_imports`), and waiting for the network does not count as script time.
 - **Colours:** `oklch()`, `oklab()`, `lab()`, `lch()`, `hwb()`, `color()`, `color-mix()`, `light-dark()` (the light one), relative
   colours; cut to sRGB as browsers do. `currentcolor` mixes only with something transparent. `initial`, `unset` and `all:`
   work, `revert` is ignored. **Box shadows** are one small picture per shape, stretched from its middle. `aspect-ratio`
@@ -194,6 +197,11 @@ its markup wait for them too, as they may measure the page.
 
 **Gradients** are pictures made once and kept (`draw_gradient`): one pixel wide where they run straight, small where
 they are smooth, at full size where they have edges or round corners.
+
+`src/render/effects.cpp`: the kit clips to rectangles only, so what a box with `overflow: hidden` and round corners
+cuts is drawn as a round fill where it is a fill of the whole box, and else as a picture with the corners taken away
+(kept by picture and shape). Text, borders and video are not cut. `filter` changes the colours of what was drawn
+(brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia); blur and drop-shadow do nothing.
 
 **Nodes and scripts.** Every node a script has seen has one JavaScript object, which `Frame::wrappers` holds. When an
 element is emptied (`innerHTML`, `textContent`), content that a script still reaches is taken out and kept
