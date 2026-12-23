@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!-- Elements that scroll what is in them: from scripts, scrollIntoView, the observers, and (run_viewer.py) the
+     wheel, clicks and the remote. The same numbers as Chrome's. -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+#list { position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; overflow: auto; border: 5px solid #888; padding: 10px; background: #eee }
+#list button { display: block; width: 200px; height: 50px; margin: 0 0 10px; border: 0; padding: 0 }
+#row { position: absolute; left: 500px; top: 100px; width: 400px; height: 80px; overflow-x: auto; overflow-y: hidden; white-space: nowrap }
+#row div { display: inline-block; width: 150px; height: 60px; background: #cde }
+#cut { position: absolute; left: 500px; top: 250px; width: 200px; height: 100px; overflow: hidden }
+#cut p { margin: 0; height: 300px; background: #fdd }
+#text { position: absolute; left: 100px; top: 400px; width: 300px; height: 100px; overflow-y: scroll }
+#text p { margin: 0; height: 400px; background: #dfd }
+#end { position: absolute; left: 100px; top: 1500px; height: 20px }
+</style>
+<div id="list"></div>
+<div id="row"></div>
+<div id="cut"><p>cut</p></div>
+<div id="text"><p>text</p></div>
+<button id="after" style="position:absolute;left:100px;top:560px;width:200px;height:40px">after</button>
+<div id="end">end</div>
+<script>
+const $ = (id) => document.getElementById(id), say = (...a) => console.log('scroller:', ...a);
+for (let i = 0; i < 10; ++i) { const b = document.createElement('button'); b.id = 'b' + i; b.textContent = 'button ' + i; $('list').append(b); }
+$('row').innerHTML = Array.from({ length: 8 }, (_, i) => `<div id="r${i}">r${i}</div>`).join('');
+const list = $('list'), row = $('row'), cut = $('cut');
+const top_ = (id) => Math.round($(id).getBoundingClientRect().top), left_ = (id) => Math.round($(id).getBoundingClientRect().left);
+const frame = () => new Promise((r) => setTimeout(r, 120));
+(async () => {
+  await frame();
+  say('sizes', list.clientHeight, list.scrollHeight, list.scrollTop, cut.clientHeight, cut.scrollHeight, row.clientWidth);
+  const events = [];
+  for (const e of [list, row, cut]) e.addEventListener('scroll', (v) => events.push(v.target.id + (v.bubbles ? ' bubbles' : '')));
+  document.addEventListener('scroll', (v) => { if (v.target === document) events.push('document'); });
+  const seen = [];
+  new IntersectionObserver((all) => { for (const e of all) seen.push(e.target.id + ' ' + e.isIntersecting + ' ' + e.intersectionRatio.toFixed(2)); }).observe($('b5'));
+  await frame();
+  list.scrollTop = 100;
+  say('top 100:', list.scrollTop, top_('b0'), $('b5').offsetTop);
+  list.scrollBy(0, 1e6);
+  say('end:', list.scrollTop, top_('b9'));
+  list.scrollTo({ top: -5 });
+  say('start:', list.scrollTop, top_('b0'));
+  row.scrollLeft = 120; row.scrollBy({ left: 30 });
+  say('row:', row.scrollLeft, left_('r1'));
+  cut.scrollTop = 50;
+  say('hidden scrolls by script:', cut.scrollTop);
+  document.body.scrollTo(0, 50); $('after').scrollTop = 9;
+  say('others do not:', document.body.scrollTop, $('after').scrollTop);
+  await frame();
+  say('events:', events.splice(0).join(', '));
+  $('b5').scrollIntoView();
+  say('into view:', list.scrollTop, top_('b5'), scrollY);
+  await frame();
+  $('b5').scrollIntoView({ block: 'center' });
+  say('centre:', list.scrollTop);
+  list.scrollTop = 0;
+  $('b4').scrollIntoView({ block: 'nearest' });
+  say('nearest:', list.scrollTop, scrollY);
+  await frame();
+  say('observer:', seen.join(', '));
+  // It stays where it was when the page is laid out again, and is kept to what is left.
+  list.scrollTop = 250;
+  $('after').textContent = 'after it';
+  $('b9').remove();
+  say('after a change:', list.scrollTop);
+  $('b8').className = 'x'; document.body.append(document.createElement('hr'));
+  await frame();
+  say('and later:', list.scrollTop, top_('b5'));
+  for (const i of [5, 6, 7, 8]) $('b' + i).remove();
+  say('less in it:', list.scrollTop);
+  list.style.display = 'none'; void list.offsetTop; list.style.display = '';
+  say('hidden and shown:', list.scrollTop);
+  for (const i of [5, 6, 7, 8, 9]) { const b = document.createElement('button'); b.id = 'b' + i; b.textContent = 'button ' + i; list.append(b); }
+  scrollTo(0, 0); row.scrollLeft = 0; cut.scrollTop = 0;
+  await frame();
+  events.length = 0;
+  document.addEventListener('click', (e) => say('click', e.target.id, list.scrollTop));
+  document.addEventListener('focusin', (e) => say('focus', e.target.id, list.scrollTop, $('text').scrollTop, scrollY));
+  document.addEventListener('wheel', (e) => { if (e.target.closest('#cut')) e.preventDefault(); }, { passive: false });
+  setInterval(() => { if (events.length) say('at', list.scrollTop, row.scrollLeft, scrollY, events.splice(0).join(',')); }, 100);
+  say('ready');
+})();
+</script>

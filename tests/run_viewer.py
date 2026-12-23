@@ -102,7 +102,8 @@ CASES = [
       r"nav: page got pong: hello from page", r"title changed: Nav one", r"url \S+/nav\.html\?step=",
       r"nav: pushed \?step=1 length 2", r"url \S+#part", r"nav: scrolled true", r"nav: hashchange to #part", r"nav: onmessage calls 1\n",
       r"nav: popstate \{\"n\":1\} at \?step=1", r"url \S+/nav\.html\n", r"nav: popstate null at",
-      r"nav2\.html\?blocked cancelled", r"nav2\.html allowed", r"nav: still here at /nav\.html",
+      r"nav2\.html\?blocked cancelled", # (the app hears of the navigation on another thread than the page's log comes on)
+      r"nav2\.html allowed[\s\S]*nav: still here at /nav\.html|nav: still here at /nav\.html[\s\S]*nav2\.html allowed",
       r"load started \S+/nav2\.html", # (the title and the end of the load come in either order)
       r"load finished \S+/nav2\.html[\s\S]*title changed: Nav two|title changed: Nav two[\s\S]*load finished \S+/nav2\.html"]),
     # Remote focus in the page: the arrows move between links and the field, OK on the field opens the
@@ -134,6 +135,14 @@ CASES = [
     ("focus-styles.html", "wait@2600,wait@10",
      [r"none: a 200x40 b 200x40 menu false", r": a: a 300x40 b 200x40 menu false", r": b: a 200x40 b 200x60 menu false",
       r": m: a 200x40 b 200x40 menu true", r": i: a 200x40 b 200x40 menu true", r"blur: a 200x40 b 200x40 menu false"]),
+    # Elements that scroll: from scripts (the numbers are Chrome's), then the wheel and a click in one, then the remote.
+    ("scroller.html", "wait@3000,move@375:300,wheel@-1,wait@400,click@375:300,wait@300,wheel@-9,wait@300,wheel@-1,wait@400,F13",
+     [r"sizes 220 620 0 100 300 400\n", r"top 100: 100 15 310\n", r"end: 400 255\n", r"start: 0 115\n", r"row: 150 500\n", r"by script: 50\n",
+      r"do not: 0 0\n", r"events: list, row, cut\n", r"into view: 310 0 105\n", r"centre: 225\n", r"nearest: 80 0\n",
+      r"observer: b5 false 0.00, b5 true 1.00, b5 false 0.00\n", r"after a change: 250\n", r"and later: 250 165\n", r"less in it: 100\n",
+      r"hidden and shown: 100\n", r"at 220 0 0 list\n", r"focus b5 220 0 0\n", r"click b5 220\n", r"at 400 0 0 list\n", r"at 400 0 120 document\n"]),
+    ("scroller.html", "wait@3000," + "Down,wait@300," * 10 + "Down,wait@400,F13",
+     [r"focus row 100 0 0\n", r"focus b2 100", r"at 90 0 0 list\n", r"focus b5 120", r"focus b9 360", r"at 400 0 0 list\n", r"focus text 400 0 0\n"]),
     # position: sticky: where the boxes are at each scroll position (a header, section titles pushed out by the
     # next section, one kept by its bottom edge, one in an element that cuts its content, which stays), and
     # clicks on a link in the moved header and in an iframe in it.

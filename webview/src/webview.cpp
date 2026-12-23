@@ -597,6 +597,22 @@ static render::Box in_document(const render::FocusList::Item &i, const render::B
     return b;
 }
 
+// The same for what shows of an element that scrolls.
+static render::Box in_document(const render::FocusList::Scroller &i, const render::Box &screen, const std::vector<render::Shift> &shifts) {
+    render::FocusList::Item at;
+    at.box = i.box;
+    at.fixed = i.fixed;
+    at.stick = i.stick;
+    return in_document(at, screen, shifts);
+}
+// What of `b` is inside `in`; false when nothing is.
+static bool cut(render::Box &b, const render::Box &in) {
+    const float x0 = std::max(b.x, in.x), y0 = std::max(b.y, in.y);
+    const float x1 = std::min(b.x + b.w, in.x + in.w), y1 = std::min(b.y + b.h, in.y + in.h);
+    b = {x0, y0, x1 - x0, y1 - y0};
+    return b.w > 0 && b.h > 0;
+}
+
 void WebView::draw(wnk::ui::Ui &ui) {
     if (impl_->stopped) return;
     Engine &engine = *impl_->engine;
@@ -685,10 +701,31 @@ void WebView::draw(wnk::ui::Ui &ui) {
         auto fl = page->focus_list();
         impl_->sync_focus(*fl);
         if (const auto *f = impl_->focused_in(*fl)) {
-            const render::Box at = in_document(*f, {sx, sy, frame.w / zoom, vh}, render::sticky_shifts(fl->sticks, {sx, sy, frame.w / zoom, vh}));
+            const render::Box screen{sx, sy, frame.w / zoom, vh};
+            const auto now = render::sticky_shifts(fl->sticks, screen);
+            render::Box at = in_document(*f, screen, now);
+            bool shows = true;  // of it, past the edges of what scrolls it
+            for (int i = f->scroller; i >= 0 && shows; i = fl->scrollers[i].parent) shows = cut(at, in_document(fl->scrollers[i], screen, now));
+            // How far what it is in is scrolled: a thin bar along that one's edge.
+            for (int i = f->scroller; i >= 0; i = fl->scrollers[i].parent) {
+                const auto &sc = fl->scrollers[i];
+                const render::Box in = in_document(sc, screen, now);
+                const wnk::render::Color ink{0.5f, 0.5f, 0.5f, 0.7f};
+                auto bar = [&](float x, float y, float w, float h) {
+                    r.fill_rect({frame.x + (x - sx) * zoom, frame.y + (y - sy) * zoom, w * zoom, h * zoom}, ink, 2 * zoom);
+                };
+                if (sc.max_top > 0) {
+                    const float len = std::max(20.0f, in.h * in.h / (in.h + sc.max_top));
+                    bar(in.x + in.w - 6, in.y + (in.h - len) * sc.top / sc.max_top, 4, len);
+                }
+                if (sc.max_left > sc.min_left) {
+                    const float range = sc.max_left - sc.min_left, len = std::max(20.0f, in.w * in.w / (in.w + range));
+                    bar(in.x + (in.w - len) * (sc.left - sc.min_left) / range, in.y + in.h - 6, len, 4);
+                }
+            }
             const wnk::Rect b{frame.x + (at.x - sx) * zoom, frame.y + (at.y - sy) * zoom, at.w * zoom, at.h * zoom};
             const float pad = 3;
-            r.stroke_rect(wnk::Rect{b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad}, ui.theme().accent, 3, 4);
+            if (shows) r.stroke_rect(wnk::Rect{b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad}, ui.theme().accent, 3, 4);
         }
     }
     // Textures of images no longer in any display list.
@@ -888,35 +925,85 @@ bool WebView::move_focus(int dx, int dy, float reach) {
         cur = {sx + vw + 1, sy, 0, vh};
     }
     const float ccx = cur.x + cur.w / 2, ccy = cur.y + cur.h / 2;
-    const render::FocusList::Item *best = nullptr;
-    float best_d = 0;
-    for (const auto &c : dl->items) {
-        if (on_screen && c.id == f->id) continue;
-        const render::Box b = in_document(c, screen, shifts);
-        // Fixed and off the screen (a menu that slides in): scrolling does not bring it
-        if (c.fixed && (b.x >= sx + vw || b.x + b.w <= sx || b.y >= sy + vh || b.y + b.h <= sy)) continue;
-        const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-        float primary, ortho;
-        if (dy != 0) {
-            // Below (above): starts past the current one's top (bottom) and its centre is further.
-            if (dy > 0 ? (b.y < cur.y + 1 || cy <= ccy) : (b.y + b.h > cur.y + cur.h - 1 || cy >= ccy)) continue;
-            primary = dy > 0 ? b.y - (cur.y + cur.h) : cur.y - (b.y + b.h);
-            ortho = std::max({0.0f, b.x - (cur.x + cur.w), cur.x - (b.x + b.w)});
-        } else {
-            if (dx > 0 ? (b.x < cur.x + 1 || cx <= ccx) : (b.x + b.w > cur.x + cur.w - 1 || cx >= ccx)) continue;
-            primary = dx > 0 ? b.x - (cur.x + cur.w) : cur.x - (b.x + b.w);
-            ortho = std::max({0.0f, b.y - (cur.y + cur.h), cur.y - (b.y + b.h)});
+    const auto &scrollers = dl->scrollers;
+    auto within = [&](const render::FocusList::Item &c, int scroller) {
+        for (int i = c.scroller; i >= 0; i = scrollers[i].parent)
+            if (i == scroller) return true;
+        return false;
+    };
+    // The nearest that way: of what is in `scroller`, shown or scrolled out of sight; of the whole page (-1)
+    // what shows in whatever scrolls it.
+    auto nearest = [&](int scroller) {
+        const render::FocusList::Item *best = nullptr;
+        float best_d = 0;
+        for (const auto &c : dl->items) {
+            if (on_screen && c.id == f->id) continue;
+            render::Box b = in_document(c, screen, shifts);
+            if (scroller >= 0) {
+                if (!within(c, scroller) || (c.scrolls && c.scroller == scroller)) continue;
+            } else {
+                bool shows = true;
+                for (int i = c.scroller; i >= 0 && shows; i = scrollers[i].parent) shows = cut(b, in_document(scrollers[i], screen, shifts));
+                if (!shows) continue;
+            }
+            // Fixed and off the screen (a menu that slides in): scrolling does not bring it
+            if (c.fixed && (b.x >= sx + vw || b.x + b.w <= sx || b.y >= sy + vh || b.y + b.h <= sy)) continue;
+            const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+            float primary, ortho;
+            if (dy != 0) {
+                // Below (above): starts past the current one's top (bottom) and its centre is further.
+                if (dy > 0 ? (b.y < cur.y + 1 || cy <= ccy) : (b.y + b.h > cur.y + cur.h - 1 || cy >= ccy)) continue;
+                primary = dy > 0 ? b.y - (cur.y + cur.h) : cur.y - (b.y + b.h);
+                ortho = std::max({0.0f, b.x - (cur.x + cur.w), cur.x - (b.x + b.w)});
+            } else {
+                if (dx > 0 ? (b.x < cur.x + 1 || cx <= ccx) : (b.x + b.w > cur.x + cur.w - 1 || cx >= ccx)) continue;
+                primary = dx > 0 ? b.x - (cur.x + cur.w) : cur.x - (b.x + b.w);
+                ortho = std::max({0.0f, b.y - (cur.y + cur.h), cur.y - (b.y + b.h)});
+            }
+            const float d = std::max(0.0f, primary) + 2 * ortho;
+            if (best == nullptr || d < best_d) {
+                best = &c;
+                best_d = d;
+            }
         }
-        const float d = std::max(0.0f, primary) + 2 * ortho;
-        if (best == nullptr || d < best_d) {
-            best = &c;
-            best_d = d;
+        return best;
+    };
+    auto take = [&](const render::FocusList::Item *item) {
+        const uintptr_t id = impl_->focus_id = item->id;
+        impl_->engine->post([page, id] {
+            page->focus(id);
+            page->reveal(id, 40);
+        });
+        impl_->ctx.dispatcher().post([] {});
+        return true;
+    };
+    // In something that scrolls: first what is in it, then it scrolls to its end, then what is around it.
+    for (int i = on_screen ? f->scroller : -1; i >= 0; i = scrollers[i].parent) {
+        const auto &sc = scrollers[i];
+        const render::Box in = in_document(sc, screen, shifts);
+        const auto *to = nearest(i);
+        const float left = dy != 0 ? 0 : dx > 0 ? sc.max_left - sc.left : sc.left - sc.min_left;
+        const float down = dx != 0 ? 0 : dy > 0 ? sc.max_top - sc.top : sc.top;
+        const bool more = left > 0.5f || down > 0.5f;
+        if (to != nullptr) {
+            const render::Box b = in_document(*to, screen, shifts);
+            const float rx = in.w * 0.3f, ry = in.h * 0.3f;
+            const bool near = b.y <= in.y + in.h + ry && b.y + b.h >= in.y - ry && b.x <= in.x + in.w + rx && b.x + b.w >= in.x - rx;
+            if (near || !more) return take(to);
+        }
+        if (more) {
+            const uintptr_t id = sc.id;
+            const float by_x = dx * in.w * 0.3f, by_y = dy * in.h * 0.3f;
+            impl_->engine->post([page, id, by_x, by_y] { page->scroll_element(id, by_x, by_y); });
+            return true;
         }
     }
+    const render::FocusList::Item *best = nearest(-1);
     if (best == nullptr) return false;
     // Too far: scroll towards it first.
     const render::Box b = in_document(*best, screen, shifts);
     if (b.y > sy + vh + reach || b.y + b.h < sy - reach || b.x > sx + vw + reach || b.x + b.w < sx - reach) return false;
+    if (best->scroller >= 0 && !best->scrolls) return take(best);
     impl_->focus_id = best->id;
     const uintptr_t id = best->id;
     impl_->engine->post([page, id] { page->focus(id); });
@@ -974,11 +1061,18 @@ void WebView::on_focus_changed(wnk::ui::Ui &ui, bool focused) {
     impl_->ctx.dispatcher().post([] {});  // the ring shows or goes
 }
 
-bool WebView::on_wheel(wnk::ui::Ui &, float notches) {
+bool WebView::on_wheel(wnk::ui::Ui &ui, float notches) {
     if (impl_->stopped) return false;
     if (render::Page *page = impl_->engine->page(); page != nullptr && page->list_open()) {
         const int rows = notches > 0 ? -1 : 1;
         impl_->engine->post([page, rows] { page->list_move(rows); });
+        return true;
+    }
+    if (render::Page *page = impl_->engine->page(); page != nullptr && page->wheel_is_ours() && ui.pointer_active()) {
+        const wnk::Rect frame = screen_rect();
+        const wnk::Point p = ui.pointer_position();
+        const float zoom = impl_->zoom(frame), x = (p.x - frame.x) / zoom, y = (p.y - frame.y) / zoom;
+        impl_->engine->post([page, x, y, notches] { page->wheel(x, y, 0, -notches * 120); });
         return true;
     }
     scroll_by(0, -notches * 120);

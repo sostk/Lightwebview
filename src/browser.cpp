@@ -245,6 +245,7 @@ enum Native {
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE,
+    N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
@@ -1139,6 +1140,54 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             return a;
         }
+        case N_ELEMENT_SCROLL: {  // (element): [left, top], or null when it does not scroll
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            double x = 0, y = 0;
+            if (of == nullptr || !b->element_scroll || !b->element_scroll(of, n, x, y)) return JS_NULL;
+            JSValue a = JS_NewArray(ctx);
+            JS_SetPropertyUint32(ctx, a, 0, JS_NewFloat64(ctx, x));
+            JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, y));
+            return a;
+        }
+        case N_SCROLL_ELEMENT: {  // (element, left, top)
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            double x = 0, y = 0;
+            if (argc > 1) JS_ToFloat64(ctx, &x, argv[1]);
+            if (argc > 2) JS_ToFloat64(ctx, &y, argv[2]);
+            if (of != nullptr && b->scroll_element && std::isfinite(x) && std::isfinite(y)) b->scroll_element(of, n, x, y);
+            return JS_UNDEFINED;
+        }
+        case N_SCROLLED_WITHIN: {  // (element, one it is in): [x, y]
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr, *up = argc > 1 ? node_of(b, argv[1]) : nullptr;
+            Frame *of = frame_of_node(n);
+            const auto p = of != nullptr && b->scrolled_within ? b->scrolled_within(of, n, up) : std::pair<double, double>{0, 0};
+            JSValue a = JS_NewArray(ctx);
+            JS_SetPropertyUint32(ctx, a, 0, JS_NewFloat64(ctx, p.first));
+            JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, p.second));
+            return a;
+        }
+        case N_SCROLL_INTO_VIEW: {  // (element, block, inline)
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = frame_of_node(n);
+            using Align = Browser::Impl::Align;
+            auto align = [](const std::string &s) {
+                return s == "center" ? Align::Center : s == "end" ? Align::End : s == "nearest" ? Align::Nearest : Align::Start;
+            };
+            if (of != nullptr && b->scroll_into_view) b->scroll_into_view(of, n, align(arg(1)), align(arg(2)));
+            return JS_UNDEFINED;
+        }
+        case N_VISIBLE_BOX: {  // (element, root or null): [x, y, w, h], or null when nothing of it shows
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr, *up = argc > 1 ? node_of(b, argv[1]) : nullptr;
+            Frame *of = frame_of_node(n);
+            double r[4];
+            if (of == nullptr || !b->visible_box || !b->visible_box(of, n, up, r)) return JS_NULL;
+            JSValue a = JS_NewArray(ctx);
+            for (uint32_t i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, r[i]));
+            return a;
+        }
+        case N_WHEEL_LISTENED: b->wheel_listened = true; return JS_UNDEFINED;
         case N_SCROLL_TO: {
             double x = 0, y = 0;
             if (argc > 0) JS_ToFloat64(ctx, &x, argv[0]);
@@ -1235,6 +1284,12 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("scriptAsync", 2, native, N_SCRIPT_ASYNC),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),
+    JS_CFUNC_MAGIC_DEF("elementScroll", 1, native, N_ELEMENT_SCROLL),
+    JS_CFUNC_MAGIC_DEF("scrollElement", 3, native, N_SCROLL_ELEMENT),
+    JS_CFUNC_MAGIC_DEF("scrolledWithin", 2, native, N_SCROLLED_WITHIN),
+    JS_CFUNC_MAGIC_DEF("scrollIntoView", 3, native, N_SCROLL_INTO_VIEW),
+    JS_CFUNC_MAGIC_DEF("visibleBox", 2, native, N_VISIBLE_BOX),
+    JS_CFUNC_MAGIC_DEF("wheelListened", 0, native, N_WHEEL_LISTENED),
 };
 
 // Modules: import specifiers resolve against the importing module's URL and load through the network.

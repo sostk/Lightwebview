@@ -30,6 +30,7 @@
 #include <set>
 #include <cctype>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "impl.hpp"
 
@@ -163,6 +164,11 @@ struct Page::Impl {
 
     uint64_t seen_dom = ~0ull, seen_epoch = ~0ull;
     bool relayout = false;  // an image arrived
+    bool rerecord = false;  // an element was scrolled: drawn again as it is laid out
+    std::vector<std::pair<Frame *, lxb_dom_node_t *>> scrolled;  // those whose scroll events are due
+    bool scroll_element(Frame *f, lxb_dom_node_t *node, float left, float top);
+    void reveal(Frame *f, lxb_dom_node_t *node, Browser::Impl::Align block, Browser::Impl::Align line, float margin);
+    std::atomic<bool> has_scrollers{false};  // in the last focus list
     uint64_t version = 0;
     std::map<Frame *, std::unique_ptr<View>> views;
 
@@ -205,15 +211,16 @@ struct Page::Impl {
     void publish(DisplayList dl);
     void collect_focusables(View *v, FocusList &list);
     // A frame's focusables, offset by where its document starts in the main one and kept to `clip`
-    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth, Anchor in);
+    void collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &list, int depth, Anchor in, int outer);
     // The last list's focusables, each with its frame and that frame's document (and generation) then
     struct FocusNode {
         Frame *frame;
-        lxb_dom_node_t *node;
+        lxb_dom_node_t *node;  // null once it is freed
         lxb_html_document_t *doc;
         uint64_t gen;
     };
     std::vector<FocusNode> focus_nodes;
+    std::unordered_multimap<lxb_dom_node_t *, size_t> focus_at;  // where in focus_nodes
     const FocusNode *focus_entry(uintptr_t id) const;  // of the last list, still in its document, or null
     bool live(const Frame *f) const;
     Frame *focus_frame = nullptr;  // the frame the remote's focus is in (null: the main one)
@@ -334,7 +341,126 @@ class View : public litehtml::document_container {
             redo = true;
         }
         sync_focus();
+        if (redo) restore_scrolls();
         return redo;
+    }
+
+    void node_gone(lxb_dom_node_t *n) {
+        scrolls_.erase(n);
+        scrollers_.erase(n);
+    }
+
+    // --- elements that scroll ------------------------------------------------------------------------
+    // litehtml draws and places what is in one by its scroll position; which it is scrolled to is kept here by
+    // node, as the elements are built again.
+    std::shared_ptr<litehtml::render_item> scroll_item(lxb_dom_node_t *node) const {
+        auto it = el_of_.find(node);
+        auto ri = it != el_of_.end() ? it->second->get_render_item() : nullptr;
+        return ri && ri->uses_overflow_scroll_view() ? ri : nullptr;
+    }
+    lxb_dom_node_t *node_of(const std::shared_ptr<litehtml::render_item> &ri) const {
+        auto it = node_of_.find(ri->src_el().get());
+        return it != node_of_.end() ? it->second : nullptr;
+    }
+    bool scroll_node(lxb_dom_node_t *node, float left, float top) {
+        auto ri = scroll_item(node);
+        if (!ri) return false;
+        const float x = ri->get_scroll_left(), y = ri->get_scroll_top();
+        ri->h_scroll(left - x);
+        ri->v_scroll(top - y);
+        const Shift now{static_cast<float>(ri->get_scroll_left()), static_cast<float>(ri->get_scroll_top())};
+        if (now.x == x && now.y == y) return false;
+        scrolls_[node] = now;
+        return true;
+    }
+    void restore_scrolls() {
+        for (auto it = scrolls_.begin(); it != scrolls_.end();) {
+            auto ri = scroll_item(it->first);
+            if (!ri) {  // hidden, it comes back where it was; gone, or scrolling no more, it starts anew
+                auto el = el_of_.find(it->first);
+                it = el != el_of_.end() && !el->second->get_render_item() ? std::next(it) : scrolls_.erase(it);
+                continue;
+            }
+            ri->h_scroll(it->second.x - static_cast<float>(ri->get_scroll_left()));
+            ri->v_scroll(it->second.y - static_cast<float>(ri->get_scroll_top()));
+            it->second = Shift{static_cast<float>(ri->get_scroll_left()), static_cast<float>(ri->get_scroll_top())};  // kept to its new size
+            ++it;
+        }
+        scrollers_.clear();
+        for (const auto &[node, el] : el_of_) {
+            auto ri = el->get_render_item();
+            if (!ri || !ri->uses_overflow_scroll_view()) continue;
+            using namespace litehtml;
+            const bool x = is_one_of(ri->css().get_overflow_x(), overflow_auto, overflow_scroll) && (ri->is_h_scrollable(1e7f) || ri->is_h_scrollable(-1e7f));
+            const bool y = is_one_of(ri->css().get_overflow_y(), overflow_auto, overflow_scroll) && (ri->is_v_scrollable(1e7f) || ri->is_v_scrollable(-1e7f));
+            if (x || y) scrollers_.insert(node);
+        }
+    }
+    // Whether a person can scroll it, and how far it goes.
+    bool scrollable(lxb_dom_node_t *node) const { return scrollers_.count(node) != 0; }
+    bool has_scrollers() const { return !scrollers_.empty(); }
+    void scroll_range(lxb_dom_node_t *node, FocusList::Scroller &s) const {
+        auto ri = scroll_item(node);
+        if (!ri) return;
+        using namespace litehtml;
+        const float x = ri->get_scroll_left(), y = ri->get_scroll_top();
+        s.left = s.min_left = s.max_left = x;
+        s.top = s.max_top = y;
+        if (is_one_of(ri->css().get_overflow_x(), overflow_auto, overflow_scroll)) {
+            s.min_left = x + static_cast<float>(ri->h_scroll(-1e7f));
+            s.max_left = s.min_left + static_cast<float>(ri->h_scroll(1e7f));
+            ri->h_scroll(x - static_cast<float>(ri->get_scroll_left()));
+        }
+        if (is_one_of(ri->css().get_overflow_y(), overflow_auto, overflow_scroll)) {
+            s.max_top = y + static_cast<float>(ri->v_scroll(1e7f));
+            ri->v_scroll(y - static_cast<float>(ri->get_scroll_top()));
+        }
+    }
+    // The elements the node is in that scroll it, innermost first, until fn says no.
+    template <class Fn>
+    void each_scroller(lxb_dom_node_t *node, bool self, Fn fn) const {
+        auto it = el_of_.find(node);
+        auto ri = it != el_of_.end() ? it->second->get_render_item() : nullptr;
+        for (bool own = true; ri; ri = ri->parent(), own = false) {
+            if ((self || !own) && ri->uses_overflow_scroll_view()) {
+                if (lxb_dom_node_t *n = node_of(ri); n != nullptr && !fn(n, ri)) return;
+            }
+            if (ri->is_viewport_fixed()) return;
+        }
+    }
+    struct Placements;
+    // An element's box inside its borders, in the document.
+    bool inner_box(lxb_dom_node_t *node, double out[4], Placements *memo = nullptr) {
+        if (!rect_of(node, out, memo)) return false;
+        const auto &bd = el_of_.find(node)->second->get_render_item()->get_borders();
+        const double l = bd.left, t = bd.top, rt = bd.right, btm = bd.bottom;
+        out[0] += l;
+        out[1] += t;
+        out[2] = std::max(0.0, out[2] - l - rt);
+        out[3] = std::max(0.0, out[3] - t - btm);
+        return true;
+    }
+    // Cuts a box in the document to the elements the node is in that cut what is in them, up to root.
+    bool cut(lxb_dom_node_t *node, lxb_dom_node_t *root, double r[4]) {
+        auto it = el_of_.find(node);
+        auto ri = it != el_of_.end() ? it->second->get_render_item() : nullptr;
+        for (; ri && !ri->is_viewport_fixed(); ri = ri->parent()) {
+            auto up = ri->parent();
+            if (!up || (!up->clips_overflow_x() && !up->clips_overflow_y())) continue;
+            lxb_dom_node_t *n = node_of(up);
+            if (n == nullptr) continue;
+            if (n == root) return true;
+            double c[4];
+            if (!inner_box(n, c)) continue;
+            for (int i = 0; i < 2; ++i) {
+                if (!(i == 0 ? up->clips_overflow_x() : up->clips_overflow_y())) continue;
+                const double from = std::max(r[i], c[i]), to = std::min(r[i] + r[i + 2], c[i] + c[i + 2]);
+                if (to < from) return false;
+                r[i] = from;
+                r[i + 2] = to - from;
+            }
+        }
+        return true;
     }
 
     // Records the drawing at offset (x, y) into ops, clipped to clip (document coordinates).
@@ -675,6 +801,14 @@ class View : public litehtml::document_container {
             out.scroll_w = std::max<double>(out.scroll_w, pd.left + c->bounds().right());
             const bool in_flow = !litehtml::is_one_of(c->css().get_position(), litehtml::element_position_absolute, litehtml::element_position_fixed);
             out.scroll_h = std::max<double>(out.scroll_h, pd.top + c->bounds().bottom() + (in_flow ? static_cast<float>(pd.bottom) : 0.0f));
+        }
+        if (ri->uses_overflow_scroll_view()) {  // as far as it scrolls, to agree with scrollTop
+            const float x = ri->get_scroll_left(), y = ri->get_scroll_top();
+            const float most_x = ri->h_scroll(1e7f), most_y = ri->v_scroll(1e7f);
+            ri->h_scroll(-most_x);
+            ri->v_scroll(-most_y);
+            out.scroll_w = std::max(0.0, out.w - out.left - out.right) + x + most_x;
+            out.scroll_h = std::max(0.0, out.h - out.top - out.bottom) + y + most_y;
         }
         if (!ri->parent()) {  // the page itself
             out.scroll_w = width();
@@ -1197,6 +1331,8 @@ class View : public litehtml::document_container {
     lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
     std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
+    std::unordered_map<lxb_dom_node_t *, Shift> scrolls_;  // the elements scrolled, and where to
+    std::unordered_set<lxb_dom_node_t *> scrollers_;       // those a person can scroll, as last laid out
     litehtml::position origin_;  // while recording: where this frame's document starts
 
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
@@ -2288,21 +2424,66 @@ static bool typed_into(lxb_dom_node_t *n) {
 }
 
 void Page::Impl::collect_focusables(View *v, FocusList &dl) {
-    focus_nodes.clear();
+    focus_nodes.clear(), focus_at.clear();
     const double all[4] = {-1e9, -1e9, 2e9, 2e9};
-    collect_in(b.main, v, 0, 0, all, dl, 0, {});
+    collect_in(b.main, v, 0, 0, all, dl, 0, {}, -1);
     dl.sticks = sticks;
+    // One with nothing in it to focus takes the focus itself, as in browsers: the arrows then scroll it.
+    std::vector<bool> used(dl.scrollers.size());
+    for (const auto &i : dl.items)
+        for (int s = i.scroller; s >= 0 && !used[s]; s = dl.scrollers[s].parent) used[s] = true;
+    Frame *active = active_frame();
+    for (size_t s = dl.scrollers.size(); s-- > 0;) {  // the inner ones first
+        if (used[s]) continue;
+        const auto &sc = dl.scrollers[s];
+        dl.items.push_back({sc.box, sc.id, false, sc.fixed, sc.stick, static_cast<int>(s), true});
+        if (active != nullptr && active->focused != nullptr && sc.id == reinterpret_cast<uintptr_t>(active->focused)) dl.focused = sc.id;
+        for (int up = static_cast<int>(s); up >= 0 && !used[up]; up = dl.scrollers[up].parent) used[up] = true;
+    }
+    has_scrollers = !dl.scrollers.empty();
+    for (size_t i = 0; i < focus_nodes.size(); ++i) focus_at.emplace(focus_nodes[i].node, i);
 }
 
 // Elements in frames come into the list as the main document's are: in document order, the frame's
 // in place of its <iframe>, placed where the frame shows them and only where it shows them.
-void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth, Anchor in) {
+void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const double clip[4], FocusList &dl, int depth, Anchor in, int outer) {
     Frame *active = active_frame();
     View::Placements memo;
+    std::unordered_map<lxb_dom_node_t *, int> scroller_at;  // in dl.scrollers
+    auto scroller_of = [&](lxb_dom_node_t *n) {
+        int at = outer;
+        if (!scroller_at.empty()) {
+            v->each_scroller(n, false, [&](lxb_dom_node_t *s, const auto &) {
+                auto it = scroller_at.find(s);
+                if (it == scroller_at.end()) return true;
+                at = it->second;
+                return false;
+            });
+        }
+        return at;
+    };
     for (lxb_dom_node_t *n = lxb_dom_interface_node(f->doc); n != nullptr;) {
         bool descend = true;
         if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
             const auto t = n->local_name;
+            double s[4];
+            if (v->scrollable(n) && v->shown(n) && v->inner_box(n, s, &memo)) {
+                const double x0 = std::max(clip[0], s[0] + ox), y0 = std::max(clip[1], s[1] + oy);
+                const double x1 = std::min(clip[0] + clip[2], s[0] + ox + s[2]), y1 = std::min(clip[1] + clip[3], s[1] + oy + s[3]);
+                if (x1 > x0 && y1 > y0) {
+                    FocusList::Scroller sc;
+                    sc.box = Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0), static_cast<float>(y1 - y0)};
+                    sc.id = reinterpret_cast<uintptr_t>(n);
+                    v->scroll_range(n, sc);
+                    sc.parent = scroller_of(n);
+                    const Anchor at = f == b.main ? v->anchor(n) : in;
+                    sc.fixed = at.fixed;
+                    sc.stick = at.stick;
+                    scroller_at[n] = static_cast<int>(dl.scrollers.size());
+                    dl.scrollers.push_back(sc);
+                    focus_nodes.push_back({f, n, f->doc, f->generation});
+                }
+            }
             if (t == LXB_TAG_HEAD || t == LXB_TAG_TEMPLATE || t == LXB_TAG_SCRIPT || t == LXB_TAG_STYLE || t == LXB_TAG_SVG) {
                 descend = false;  // nothing the remote focuses
             } else if (t == LXB_TAG_IFRAME || t == LXB_TAG_FRAME) {
@@ -2317,7 +2498,7 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                     if (x1 > x0 && y1 > y0) {
                         const double inner[4] = {x0, y0, x1 - x0, y1 - y0};
                         collect_in(ch->second, cv->second.get(), box[0] + ox, box[1] + oy, inner, dl, depth + 1,
-                                   f == b.main ? v->anchor(n) : in);
+                                   f == b.main ? v->anchor(n) : in, scroller_of(n));
                     }
                 }
             } else if (focusable(n)) {
@@ -2331,7 +2512,7 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                         const Anchor at = f == b.main ? v->anchor(n) : in;
                         dl.items.push_back({Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0),
                                                 static_cast<float>(y1 - y0)},
-                                            reinterpret_cast<uintptr_t>(n), typed_into(n), at.fixed, at.stick});
+                                            reinterpret_cast<uintptr_t>(n), typed_into(n), at.fixed, at.stick, scroller_of(n), false});
                         focus_nodes.push_back({f, n, f->doc, f->generation});
                         if (f == active && n == f->focused) dl.focused = reinterpret_cast<uintptr_t>(n);
                     }
@@ -2367,7 +2548,7 @@ bool Page::update_focus_list(int interval_ms) {
     Frame *f = p.b.main;
     auto it = f != nullptr ? p.views.find(f) : p.views.end();
     if (it != p.views.end() && f->doc != nullptr) p.collect_focusables(it->second.get(), *list);
-    else p.focus_nodes.clear();
+    else p.focus_nodes.clear(), p.focus_at.clear();
     Frame *af = p.active_frame();
     lxb_dom_node_t *now_focused = af != nullptr ? af->focused : nullptr;
     if (now_focused != p.focus_seen) {
@@ -2682,6 +2863,11 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         const bool scrolled = x != p->told_x || y != p->told_y;
         p->told_x = x;
         p->told_y = y;
+        const auto epoch = p->b.epoch;
+        for (const auto &[f, node] : std::exchange(p->scrolled, {})) {
+            if (p->b.epoch != epoch) return;  // a script left the page
+            if (p->live(f)) p->call("scrolled", p->b.wrap(f, node), f);
+        }
         for (size_t i = 0; i < p->b.frames.size(); ++i) {
             Frame *f = p->b.frames[i].get();
             if (f->ctx == nullptr || f->worker || (f != p->b.main && f->parent == nullptr)) continue;
@@ -2695,8 +2881,57 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
             p->b.run_jobs();
         }
     };
+    p->b.node_gone = [p](Frame *f, lxb_dom_node_t *n) {
+        for (auto [it, end] = p->focus_at.equal_range(n); it != end; ++it) p->focus_nodes[it->second].node = nullptr;
+        p->focus_at.erase(n);
+        std::erase_if(p->scrolled, [n](const auto &s) { return s.second == n; });
+        if (auto v = p->views.find(f); v != p->views.end()) v->second->node_gone(n);
+    };
     p->b.scroll_to = [this](Frame *f, double x, double y) {
         if (f == impl_->b.main) scroll_to(static_cast<float>(x), static_cast<float>(y));
+    };
+    p->b.element_scroll = [p](Frame *f, lxb_dom_node_t *n, double &left, double &top) {
+        p->lay_out_for_script(f);
+        auto it = p->views.find(f);
+        auto ri = it != p->views.end() ? it->second->scroll_item(n) : nullptr;
+        if (!ri) return false;
+        left = ri->get_scroll_left();
+        top = ri->get_scroll_top();
+        return true;
+    };
+    p->b.scroll_element = [p](Frame *f, lxb_dom_node_t *n, double left, double top) {
+        p->lay_out_for_script(f);
+        p->scroll_element(f, n, static_cast<float>(left), static_cast<float>(top));
+    };
+    p->b.scrolled_within = [p](Frame *f, lxb_dom_node_t *n, lxb_dom_node_t *up) {
+        std::pair<double, double> sum{0, 0};
+        auto it = p->views.find(f);
+        if (it == p->views.end()) return sum;
+        it->second->each_scroller(n, false, [&](lxb_dom_node_t *s, const auto &ri) {
+            if (up != nullptr && s != up) {  // past it: no part of the way
+                bool in = false;
+                for (lxb_dom_node_t *a = s; a != nullptr && !in; a = a->parent) in = a == up;
+                if (!in) return false;
+            }
+            sum.first += static_cast<float>(ri->get_scroll_left());
+            sum.second += static_cast<float>(ri->get_scroll_top());
+            return s != up;
+        });
+        return sum;
+    };
+    p->b.scroll_into_view = [p](Frame *f, lxb_dom_node_t *n, Browser::Impl::Align block, Browser::Impl::Align line) {
+        p->lay_out_for_script(f);
+        p->reveal(f, n, block, line, 0);
+    };
+    p->b.visible_box = [p](Frame *f, lxb_dom_node_t *n, lxb_dom_node_t *root, double out[4]) {
+        p->lay_out_for_script(f);
+        auto it = p->views.find(f);
+        if (it == p->views.end() || !it->second->rect_of(n, out) || !it->second->cut(n, root, out)) return false;
+        if (f == p->b.main && !it->second->fixed(n)) {
+            out[0] -= p->sx.load();
+            out[1] -= p->sy.load();
+        }
+        return true;
     };
     p->b.scroll_position = [p](Frame *f) {
         return f == p->b.main ? std::pair<double, double>{p->sx.load(), p->sy.load()} : std::pair<double, double>{0, 0};
@@ -2720,7 +2955,13 @@ Page::~Page() {
     impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
     impl_->b.scroll_to = nullptr;
+    impl_->b.node_gone = nullptr;
     impl_->b.scroll_position = nullptr;
+    impl_->b.element_scroll = nullptr;
+    impl_->b.scroll_element = nullptr;
+    impl_->b.scrolled_within = nullptr;
+    impl_->b.scroll_into_view = nullptr;
+    impl_->b.visible_box = nullptr;
 }
 
 void Page::Impl::lay_out_for_script(Frame *f) {
@@ -2754,7 +2995,7 @@ bool Page::update() {
         p.css_loading.clear();
         p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
         // The old document's focusables are freed: no list names them, and the new one comes at once.
-        p.focus_nodes.clear();
+        p.focus_nodes.clear(), p.focus_at.clear();
         p.focus_frame = nullptr;
         {
             std::lock_guard<std::mutex> lock(p.list_mutex);
@@ -2766,11 +3007,14 @@ bool Page::update() {
         p.focus_seen = p.focus_asked = nullptr;
         p.open_list.reset();
         p.list_is_open = false;
+        p.scrolled.clear();
+        p.has_scrollers = false;
+        p.b.wheel_listened = false;
         p.sx = 0;
         p.sy = 0;
         p.seen_dom = ~0ull;
     }
-    if (p.seen_dom == p.b.dom_version && !p.relayout) {
+    if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) {
         if (!p.list_dirty) return false;
         DisplayList dl = *display_list();  // the page as it was, with the list as it is now
         dl.ops.resize(std::min(dl.ops.size(), p.page_ops));
@@ -2806,6 +3050,7 @@ bool Page::update() {
     }
     p.focus_dirty = true;
     p.relayout = false;
+    p.rerecord = false;
     p.doc_width = dl.width;
     p.doc_height = dl.height;
     scroll_to(scroll_x(), scroll_y());  // clamp to the new size
@@ -2903,6 +3148,129 @@ void Page::Impl::pointer(const char *what, float x, float y) {
     if (was != nullptr && was != f) tell(was, "leave", nullptr);
     pointer_frame = f;
     if (f != nullptr) tell(f, what, node);
+}
+
+bool Page::Impl::scroll_element(Frame *f, lxb_dom_node_t *node, float left, float top) {
+    auto it = views.find(f);
+    if (it == views.end() || !it->second->scroll_node(node, left, top)) return false;
+    rerecord = true;
+    if (std::find(scrolled.begin(), scrolled.end(), std::pair{f, node}) == scrolled.end()) scrolled.emplace_back(f, node);
+    tell_laid_out();
+    return true;
+}
+
+// Scrolls each element the node is in, then the page (and out of a frame, what the frame is in), so that it
+// is where the alignment says in each.
+void Page::Impl::reveal(Frame *f, lxb_dom_node_t *node, Browser::Impl::Align block, Browser::Impl::Align line, float margin) {
+    using Align = Browser::Impl::Align;
+    // how far to scroll for [at, at + size) in a window [from, from + room)
+    auto move = [margin](Align a, double at, double size, double from, double room) {
+        const double m = std::max(0.0, std::min<double>(margin, (room - size) / 2));
+        const double start = at - m - from, end = at + size + m - (from + room);
+        if (a == Align::Start) return start;
+        if (a == Align::End) return end;
+        if (a == Align::Center) return at + size / 2 - (from + room / 2);
+        if (start >= 0 && end <= 0) return 0.0;
+        return (start < 0) == (size + 2 * m <= room) ? start : end;
+    };
+    double r[4];
+    auto v = views.find(f);
+    if (v == views.end() || !v->second->rect_of(node, r)) return;
+    for (int depth = 0; depth < 8; ++depth) {
+        std::vector<lxb_dom_node_t *> in;
+        v->second->each_scroller(node, false, [&](lxb_dom_node_t *n, const auto &) {
+            in.push_back(n);
+            return true;
+        });
+        for (lxb_dom_node_t *n : in) {
+            double c[4], left = 0, top = 0, left2 = 0, top2 = 0;
+            if (!v->second->inner_box(n, c) || !b.element_scroll(f, n, left, top)) continue;
+            scroll_element(f, n, static_cast<float>(left + move(line, r[0], r[2], c[0], c[2])),
+                           static_cast<float>(top + move(block, r[1], r[3], c[1], c[3])));
+            b.element_scroll(f, n, left2, top2);
+            r[0] -= left2 - left;
+            r[1] -= top2 - top;
+        }
+        if (v->second->fixed(node)) return;
+        if (f == b.main) break;
+        Frame *up = f->parent;
+        auto uv = up != nullptr ? views.find(up) : views.end();
+        double box[4];
+        if (uv == views.end() || !uv->second->frame_box(f->element, box)) return;
+        r[0] += box[0];
+        r[1] += box[1];
+        node = f->element;
+        f = up;
+        v = uv;
+    }
+    if (f == b.main) {
+        const float x = sx.load(), y = sy.load();
+        page->scroll_to(x + static_cast<float>(move(line, r[0], r[2], x, b.opt.viewport_width)),
+                        y + static_cast<float>(move(block, r[1], r[3], y, b.opt.viewport_height)));
+    }
+}
+
+void Page::scroll_element(uintptr_t id, float dx, float dy) {
+    Impl &p = *impl_;
+    const Impl::FocusNode *e = p.focus_entry(id);
+    double left = 0, top = 0;
+    if (e == nullptr || !p.b.element_scroll(e->frame, e->node, left, top)) return;
+    if (p.scroll_element(e->frame, e->node, static_cast<float>(left) + dx, static_cast<float>(top) + dy)) p.focus_made = {};
+}
+
+void Page::reveal(uintptr_t id, float margin) {
+    Impl &p = *impl_;
+    const Impl::FocusNode *e = p.focus_entry(id);
+    if (e == nullptr) return;
+    p.reveal(e->frame, e->node, Browser::Impl::Align::Nearest, Browser::Impl::Align::Nearest, margin);
+    p.focus_made = {};  // the ring goes with it at once
+}
+
+bool Page::wheel_is_ours() const { return impl_->has_scrollers || impl_->b.wheel_listened; }
+
+void Page::wheel(float x, float y, float dx, float dy) {
+    Impl &p = *impl_;
+    if (p.open_list) return;
+    update();
+    Frame *f = nullptr;
+    float fx = 0, fy = 0;
+    lxb_dom_node_t *node = hit_test(p, x, y, &f, &fx, &fy);
+    if (node != nullptr && p.live(f)) {
+        const auto epoch = p.b.epoch;
+        JSValue el = p.b.wrap(f, node);
+        JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "wheel");
+        JSValue args[7] = {el, JS_NewFloat64(f->ctx, fx), JS_NewFloat64(f->ctx, fy), JS_NewFloat64(f->ctx, x), JS_NewFloat64(f->ctx, y),
+                           JS_NewFloat64(f->ctx, dx), JS_NewFloat64(f->ctx, dy)};
+        p.b.active = f;
+        JSContext *ctx = f->ctx;
+        JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 7, args);
+        const bool kept = JS_IsBool(r) && !JS_ToBool(ctx, r);
+        if (JS_IsException(r)) p.b.report_exception(f);
+        JS_FreeValue(ctx, r);
+        JS_FreeValue(ctx, fn);
+        for (JSValue v : args) JS_FreeValue(ctx, v);
+        p.b.run_jobs();
+        if (kept || p.b.epoch != epoch) return;
+        // Out through the frames, the innermost that still can.
+        for (int depth = 0; depth < 8 && p.live(f) && node != nullptr; ++depth) {
+            auto v = p.views.find(f);
+            if (v == p.views.end()) break;
+            bool done = false;
+            v->second->each_scroller(node, true, [&](lxb_dom_node_t *n, const auto &ri) {
+                if (!(dy != 0 && ri->is_v_scrollable(dy)) && !(dx != 0 && ri->is_h_scrollable(dx))) return true;
+                done = p.scroll_element(f, n, static_cast<float>(ri->get_scroll_left()) + (ri->is_h_scrollable(dx) ? dx : 0),
+                                        static_cast<float>(ri->get_scroll_top()) + (ri->is_v_scrollable(dy) ? dy : 0));
+                return !done;
+            });
+            if (done) {
+                return;
+            }
+            if (f == p.b.main) break;
+            node = f->element;
+            f = f->parent;
+        }
+    }
+    scroll_by(dx, dy);
 }
 
 void Page::pointer_move(float x, float y) {

@@ -142,6 +142,7 @@
   class EventTarget {
     addEventListener(type, cb, opts) {
       if (this == null) return G.addEventListener(type, cb, opts);  // a bare call means the window
+      if (type === 'wheel') native.wheelListened();
       if (!cb) return;
       const self = windowViews ? native.realWindow(this) : this;
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
@@ -553,13 +554,22 @@
   define(E, 'clientTop', rounded((b) => b[5]));
   define(E, 'scrollWidth', rounded(function (b) { return isRoot(this) ? Math.max(vw, b[2], b[8]) : b[8]; }, (r) => r.width));
   define(E, 'scrollHeight', rounded(function (b) { return isRoot(this) ? Math.max(vh, b[3], b[9]) : b[9]; }, (r) => r.height));
-  for (const [p, i] of [['scrollLeft', 0], ['scrollTop', 1]]) {  // only the page itself scrolls
-    define(E, p, function () { return isRoot(this) ? native.scrollPosition()[i] : 0; }, function (v) {
-      if (!isRoot(this)) return;
-      const at = native.scrollPosition(); at[i] = +v || 0;
-      native.scrollTo(at[0], at[1]);
+  // Where an element is scrolled to: the root's is the page's; null when it does not scroll.
+  const scrolledTo = (el) => (isRoot(el) ? native.scrollPosition() : native.elementScroll(el));
+  const scrollElement = (el, x, y) => { if (isRoot(el)) native.scrollTo(x, y); else native.scrollElement(el, x, y); };
+  for (const [p, i] of [['scrollLeft', 0], ['scrollTop', 1]]) {
+    define(E, p, function () { return (scrolledTo(this) || [0, 0])[i]; }, function (v) {
+      const at = scrolledTo(this);
+      if (!at) return;
+      at[i] = +v || 0;
+      scrollElement(this, at[0], at[1]);
     });
   }
+  const scrollBySteps = (add) => function (a, b) {
+    const at = scrolledTo(this), [x, y] = a && typeof a === 'object' ? [a.left, a.top] : [a, b];
+    if (at) scrollElement(this, x === undefined ? at[0] : (add ? at[0] : 0) + (+x || 0), y === undefined ? at[1] : (add ? at[1] : 0) + (+y || 0));
+  };
+  value(E, 'scrollTo', scrollBySteps(false)); value(E, 'scroll', scrollBySteps(false)); value(E, 'scrollBy', scrollBySteps(true));
   const offsetParent = (el) => {
     if (el === el.ownerDocument.body || isRoot(el)) return null;
     const own = native.layoutRect(el);
@@ -579,11 +589,14 @@
       if (b[11]) return b[i];  // fixed: from the viewport
       const in_ = up && native.layoutRect(up);
       if (!in_ || (up.localName === 'body' && !in_[10])) return b[i] + native.scrollPosition()[i];  // from the document
-      return b[i] - in_[i] - in_[4 + i];
+      return b[i] - in_[i] - in_[4 + i] + native.scrolledWithin(this, up)[i];
     }));
   }
-  value(E, 'scrollIntoView', function () { const r = native.layoutRect(this); if (r && native.isTop) native.scrollTo(native.scrollPosition()[0], Math.max(0, r[1] + native.scrollPosition()[1])); });
-  for (const m of ['scrollTo', 'scrollBy', 'scroll', 'releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
+  value(E, 'scrollIntoView', function (how) {
+    const o = how && typeof how === 'object' ? how : { block: how === false ? 'end' : 'start' };
+    native.scrollIntoView(this, String(o.block || 'start'), String(o.inline || 'nearest'));
+  });
+  for (const m of ['releasePointerCapture', 'setPointerCapture']) value(E, m, function () {});
   value(E, 'focus', function () { if (focusable(this)) focusTo(this); });
   value(E, 'blur', function () { if (focusedEl === this) focusTo(null); });
   value(E, 'requestFullscreen', function () { return Promise.resolve(); });
@@ -4124,8 +4137,10 @@
       const top = box.top - by(t, box.height), right = box.right + by(r, box.width), bottom = box.bottom + by(b, box.height), left = box.left - by(l, box.width);
       for (const [el, was] of it.seen) {
         const e = rect(el), there = el.isConnected && (!native.drawn || (native.layoutRect(el) || []).slice(0, 4).some((v) => v));
-        const x0 = Math.max(e.left, left), y0 = Math.max(e.top, top), x1 = Math.min(e.right, right), y1 = Math.min(e.bottom, bottom);
-        const meets = !native.drawn ? el.isConnected : there && x1 >= x0 && y1 >= y0;
+        const shows = native.drawn && there ? native.visibleBox(el, it.root instanceof Element ? it.root : null) : null;  // of it, where elements that scroll cut it
+        const s = shows ? new DOMRect(...shows) : e;
+        const x0 = Math.max(s.left, left), y0 = Math.max(s.top, top), x1 = Math.min(s.right, right), y1 = Math.min(s.bottom, bottom);
+        const meets = !native.drawn ? el.isConnected : there && !!shows && x1 >= x0 && y1 >= y0;
         const at = !native.drawn ? e : meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect();
         const area = e.width * e.height, ratio = !meets ? 0 : !native.drawn || !area ? 1 : (at.width * at.height) / area;
         const step = meets ? it.thresholds.filter((v) => ratio >= v).length : -1;
@@ -5596,7 +5611,10 @@
         dispatch(G, new Event('resize'));
         mediaChanged();
       }
-      if (scrolled) dispatch(document, new Event('scroll', { bubbles: true }));
+      if (scrolled) {
+        dispatch(document, new Event('scroll', { bubbles: true }));
+        dispatch(document, new Event('scrollend', { bubbles: true }));
+      }
       for (const o of [...resizeObservers]) o._look();
       for (const o of [...intersectionObservers]) o._look();
     },
@@ -5628,7 +5646,17 @@
       }
     },
     // The host's remote focus (null: none), and typing into the focused control.
-    focus(el) { if (el === null || focusable(el)) focusTo(el); },
+    focus(el) { if (el === null || focusable(el) || native.elementScroll(el)) focusTo(el); },
+    // An element was scrolled (scrolling is at once: it has also ended).
+    scrolled(el) {
+      dispatch(el, new Event('scroll'));
+      dispatch(el, new Event('scrollend'));
+    },
+    // The wheel turned over el; false when the page keeps it for itself.
+    wheel(el, x, y, sx, sy, dx, dy) {
+      const o = { bubbles: true, cancelable: true, composed: true, view: G, clientX: x, clientY: y, screenX: sx, screenY: sy, deltaX: dx, deltaY: dy, buttons };
+      return dispatch(el, new WheelEvent('wheel', o));
+    },
     type(text) {
       const el = editable();
       if (!el) return;

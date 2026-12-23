@@ -80,6 +80,14 @@ or stop the page when a URL it wants appears.
   masks are drawn unmasked), and `body`'s overflow is the
   viewport's when the root's is visible (pages with `html, body { height:
   100% }` scroll whole).
+  Elements that scroll (`overflow`) do: from scripts (`scrollTop`,
+  `scrollTo()`, `scrollIntoView()`, `scroll` events), with the wheel (a `wheel` event first, which the page may
+  keep; then the innermost element under the pointer that can still move) and with the remote (the
+  arrows go through what is in one, scroll it to its end, then leave it; one with nothing to focus
+  takes the focus itself). A position is kept through layouts and `display: none`; scrolling one only
+  records the drawing again.  Not yet: a
+  document in a frame does not scroll, nor does a sticky box stick inside an element that scrolls;
+  `scroll-behavior: smooth` jumps.
 * **lwv-view** (`viewer/`): one WebView filling the screen.
   **lwv-embed** (`examples/embed/`): a WebView below a row of kit buttons and a
   label, showing `load()`, `go_back()`, `evaluate()` and `on_console`.

@@ -110,8 +110,20 @@ struct FocusList {
         bool text = false;  // typed into (text inputs, textareas)
         bool fixed = false; // box is in the viewport: it stays where it is when the page scrolls
         int stick = -1;     // as Op::stick, in the list's sticks
+        int scroller = -1;  // the innermost element that scrolls it, in the list's scrollers
+        bool scrolls = false;  // it is that scroller itself, with nothing in it to focus
+    };
+    // An element that scrolls what is in it (overflow: auto or scroll, with more than fits).
+    struct Scroller {
+        Box box;            // what shows of it, as Item::box
+        uintptr_t id = 0;
+        float left = 0, top = 0, min_left = 0, max_left = 0, max_top = 0;  // where it is scrolled to, and how far it goes
+        int parent = -1;    // the one it is in, earlier in the list
+        bool fixed = false;
+        int stick = -1;
     };
     std::vector<Item> items;
+    std::vector<Scroller> scrollers;
     std::vector<Sticky> sticks;
     uintptr_t focused = 0;
     // Bumped when the page moved the focus itself (a click, focus(), a new document), not Page::focus().
@@ -157,6 +169,16 @@ class Page {
     void scroll_by(float dx, float dy);
     float scroll_x() const;
     float scroll_y() const;
+    // Engine thread: scrolls the element (a Scroller's id) in a FocusList by dx, dy.
+    void scroll_element(uintptr_t id, float dx, float dy);
+    // Engine thread: scrolls what a FocusList item is in, elements and the page, until it shows with a margin.
+    void reveal(uintptr_t id, float margin);
+    // Engine thread: the wheel turned at a viewport point: a wheel event, which the page may keep, then the
+    // innermost element there that scrolls that way moves, else the page.
+    void wheel(float x, float y, float dx, float dy);
+    // Any thread: whether wheel() must be asked: scripts listen for the wheel, or elements scroll. If not,
+    // scroll_by() does the same without waiting for the page's scripts.
+    bool wheel_is_ours() const;
 
     // Engine thread: a click at viewport CSS pixels, as a pointer would make it (mousedown, mouseup,
     // click, then the default action: links navigate, buttons submit, checkboxes toggle).

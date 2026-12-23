@@ -274,6 +274,17 @@ struct Browser::Impl {
     std::function<std::vector<std::pair<std::string, std::string>>(Frame *, lxb_dom_node_t *)> computed_style;
     std::function<std::string(Frame *, lxb_dom_node_t *, const std::string &)> custom_property;
     std::function<void(Frame *, double, double)> scroll_to;
+    std::function<void(Frame *, lxb_dom_node_t *)> node_gone;  // about to be freed
+    // An element's own scrolling: where it is scrolled to (false: it does not scroll), and to scroll it.
+    std::function<bool(Frame *, lxb_dom_node_t *, double &left, double &top)> element_scroll;
+    std::function<void(Frame *, lxb_dom_node_t *, double left, double top)> scroll_element;
+    // How far the elements between a node and one it is in (that one too) are scrolled, together.
+    std::function<std::pair<double, double>(Frame *, lxb_dom_node_t *, lxb_dom_node_t *)> scrolled_within;
+    enum class Align { Start, Center, End, Nearest };
+    std::function<void(Frame *, lxb_dom_node_t *, Align block, Align line)> scroll_into_view;
+    // What shows of a node's box, in the viewport, past the elements that cut it (up to `root`, not that one).
+    std::function<bool(Frame *, lxb_dom_node_t *, lxb_dom_node_t *root, double out[4])> visible_box;
+    std::atomic<bool> wheel_listened{false};  // a script asked for wheel events
     // A frame's viewport: its size, and the part of it that is on screen (in its own coordinates).
     struct FrameView {
         double w = 0, h = 0, x = 0, y = 0, seen_w = 0, seen_h = 0;
