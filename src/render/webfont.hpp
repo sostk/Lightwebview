@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+// A site's font file made into one any renderer may trust: WOFF2, WOFF, TrueType or OpenType (CFF) in, a plain
+// TrueType font out. Nothing of the file is passed on: its outlines, widths and character map are read with every
+// offset checked, and written anew, with a variable font's weight applied and composite glyphs taken apart. Hints,
+// kerning and layout features (ligatures) are dropped.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace lwv::render {
+
+using FontBytes = std::shared_ptr<const std::vector<uint8_t>>;
+
+// Unpacks WOFF2 and WOFF; TrueType and OpenType come back as they are. Null, with why, when it is none of them.
+FontBytes unpack_font(std::string_view file, std::string *error);
+
+// A clean TrueType font from what unpack_font() gave. weight: for a variable font, its place on the wght axis.
+// slant: leaned over, for italics of a family that has none.
+// *variable: whether there is one (another weight then makes another font).
+FontBytes build_font(const std::vector<uint8_t> &font, float weight, bool slant, bool *variable, std::string *error);
+
+}  // namespace lwv::render

@@ -5,3 +5,5 @@ litehtml https://github.com/litehtml/litehtml.git 2a106e4e7fb9472e30296693e26c49
 curl https://github.com/curl/curl.git curl-8_11_1 curl-8_11_1
 kit https://github.com/Native-Webos/webos-native-app-kit.git a487bdc677fa90e1f54a21f7458326f42cc09530 main-2026-12-11
 nanosvg https://github.com/memononen/nanosvg.git 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 master-239e102
+woff2 https://github.com/google/woff2.git 116d85cea28f27754acda0d0469ff8c0cc92e593 master-116d85c
+brotli https://github.com/google/brotli.git 028fb5a23661f123017c060daa546b55cf4bde29 v1.2.0

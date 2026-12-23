@@ -21,7 +21,7 @@ option(LWV_BUILD_TESTS "Build the tests" ON)
 
 # Third-party sources, pinned in deps.lock and fetched by tools/fetch-deps.sh.
 set(LWV_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
-foreach (dep quickjs lexbor curl litehtml nanosvg)
+foreach (dep quickjs lexbor curl litehtml nanosvg woff2 brotli)
     if (NOT EXISTS "${LWV_THIRD_PARTY}/${dep}")
         message(FATAL_ERROR "third_party/${dep} is missing: run tools/fetch-deps.sh")
     endif ()
@@ -78,11 +78,20 @@ target_compile_options(lightwebview PRIVATE -Wall -Wextra -Wno-missing-field-ini
 target_compile_features(lightwebview PUBLIC cxx_std_20)
 
 if (LWV_BUILD_RENDER)
-    add_library(lightwebview_render STATIC src/render/page.cpp src/render/svg.cpp)
+    # WOFF2 (MIT): its decoder, and Brotli's (MIT).
+    file(GLOB _brotli "${LWV_THIRD_PARTY}/brotli/c/common/*.c" "${LWV_THIRD_PARTY}/brotli/c/dec/*.c")
+    set(_woff2 ${_brotli})
+    foreach (f table_tags variable_length woff2_common woff2_dec woff2_out)
+        list(APPEND _woff2 "${LWV_THIRD_PARTY}/woff2/src/${f}.cc")
+    endforeach ()
+    add_library(lwv_woff2 STATIC ${_woff2})
+    target_include_directories(lwv_woff2 SYSTEM PUBLIC "${LWV_THIRD_PARTY}/woff2/include" "${LWV_THIRD_PARTY}/brotli/c/include")
+    target_compile_options(lwv_woff2 PRIVATE -w)
+    add_library(lightwebview_render STATIC src/render/page.cpp src/render/svg.cpp src/render/faces.cpp src/render/webfont.cpp)
     target_include_directories(lightwebview_render PUBLIC include PRIVATE src)
     # nanosvg (zlib): SVG images. A system include: its own code is not held to our warnings.
     target_include_directories(lightwebview_render SYSTEM PRIVATE "${LWV_THIRD_PARTY}/nanosvg/src")
-    target_link_libraries(lightwebview_render PUBLIC lightwebview PRIVATE litehtml)
+    target_link_libraries(lightwebview_render PUBLIC lightwebview PRIVATE litehtml lwv_woff2)
     target_compile_definitions(lightwebview_render PRIVATE LEXBOR_STATIC)
     target_compile_options(lightwebview_render PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif ()

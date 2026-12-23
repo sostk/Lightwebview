@@ -45,7 +45,17 @@ class Fonts {
     // handle > 0 that Op::font carries back to the app.
     virtual int open(const std::string &families, float size, int weight, bool italic, FontInfo *info) = 0;
     virtual float width(int font, std::string_view utf8) = 0;
+    // For the pages' own fonts (@font-face). Without these, pages have the app's fonts only.
+    // Whether the app has a family itself (a name from family_names()): the generic ones and what it maps to them.
+    virtual bool has(const std::string &family) { return !family.empty(); }
+    // Takes a TrueType font, made by the engine and safe to read; its number, or 0 if it does not take fonts.
+    virtual int add(std::shared_ptr<const std::vector<uint8_t>>) { return 0; }
+    // As open(), for a font added.
+    virtual int open_added(int /*face*/, float /*size*/, FontInfo *) { return 0; }
+    virtual bool covers(int /*font*/, char32_t) { return true; }
 };
+// The names in a font-family list, in lower case and without quotes.
+std::vector<std::string> family_names(const std::string &list);
 
 // Provided by the app; called on network worker threads (several at once).
 class ImageDecoder {
