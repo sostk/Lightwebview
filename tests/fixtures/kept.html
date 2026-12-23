@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<title>kept</title>
+<!-- What scripts hold of an element's content outlives emptying the element (jQuery builds all it makes so). -->
+<div id="box"></div>
+<script>
+const bad = [], is = (what, got, want) => { if (got !== want) bad.push(what + '=' + got); };
+const div = () => document.createElement('div');
+for (const [name, empty] of [['text', (d) => { d.textContent = ''; }], ['html', (d) => { d.innerHTML = ''; }], ['more', (d) => { d.innerHTML = '<u>new</u>'; }]]) {
+  const d = document.createDocumentFragment().appendChild(div());
+  d.innerHTML = 'a<p><b title="t">x</b></p><i>y</i>';
+  const [t, p] = d.childNodes, b = p.firstChild;
+  empty(d);
+  is(name + ' owner', b.ownerDocument, document); is(name + ' markup', p.outerHTML, '<p><b title="t">x</b></p>'); is(name + ' text', t.data, 'a');
+  is(name + ' parent', p.parentNode, null); is(name + ' inner', b.parentNode, p);
+  box.appendChild(p); is(name + ' back', b.isConnected, true); p.remove();
+}
+const held = [];
+for (let i = 0; i < 2000; i++) { box.innerHTML = '<p><b>' + i + '</b></p>'; const b = box.querySelector('b'); if (i % 500 === 7) held.push(b); }
+setTimeout(() => {
+  is('held', held.map((b) => b.textContent + b.parentNode.nodeName).join(), '7P,507P,1007P,1507P');
+  // the history of another window, borrowed for this one's
+  const f = document.body.appendChild(document.createElement('iframe'));
+  f.contentWindow.history.replaceState.call(history, { a: 1 }, '', '?moved'); is('moved', location.search + history.state.a, '?moved1');
+  for (const k of ['oninput', 'onsubmit', 'onselectionchange', 'onpointerdown']) for (const [n, o] of [['document', document], ['window', window], ['element', box]]) is(n + k, k in o, true);
+  fetch('/stream/kept-' + (bad.length ? 'fail?' + encodeURIComponent(bad.join(';')) : 'pass') + '.m3u8');
+}, 50);
+</script>

@@ -1,0 +1,181 @@
+Text fields tell which place in their text is nearest to a point (element::text_offset_at), for a caret set by a
+pointer. The caret is two pixels wide.
+
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -219,6 +219,8 @@
+         virtual bool set_class(const char* pclass, bool add);
+         virtual bool is_replaced() const;
+         virtual void compute_styles(bool recursive = true);
++        // For a control text is typed into: the place in its text (a byte offset) nearest to a point of its content box.
++        virtual std::optional<size_t> text_offset_at(pixel_t /*x*/, pixel_t /*y*/) { return std::nullopt; }
+         virtual void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                           const std::shared_ptr<render_item>& ri);
+         virtual void draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
+--- a/include/litehtml/el_input.h
++++ b/include/litehtml/el_input.h
+@@ -44,6 +44,7 @@
+         void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                   const std::shared_ptr<render_item>& ri) override;
+         void get_content_size(size& sz, pixel_t max_width) override;
++        std::optional<size_t> text_offset_at(pixel_t x, pixel_t y) override;
+         void on_click() override;
+         void reset() override;
+         void append_form_fields(std::vector<form_field>& fields, bool submitted) override;
+--- a/include/litehtml/el_textarea.h
++++ b/include/litehtml/el_textarea.h
+@@ -27,6 +27,7 @@
+         void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                   const std::shared_ptr<render_item>& ri) override;
+         void get_content_size(size& sz, pixel_t max_width) override;
++        std::optional<size_t> text_offset_at(pixel_t x, pixel_t y) override;
+ 
+         void                      reset() override;
+         void                      append_form_fields(std::vector<form_field>& fields, bool submitted) override;
+@@ -44,6 +45,7 @@
+         std::string               m_name;
+         std::string               m_placeholder;
+         size_t                    m_first_line = 0;
++        pixel_t                   m_text_width = 0_px;
+         style                     m_placeholder_style;
+         std::unique_ptr<html_tag> m_placeholder_el;
+ 
+--- a/src/control_text_layout.cpp
++++ b/src/control_text_layout.cpp
+@@ -130,6 +130,38 @@
+             return lines;
+         }
+ 
++        size_t offset_at(const document& doc, uint_ptr font, const std::string& text, size_t start, size_t end, pixel_t x)
++        {
++            pixel_t before = 0_px;
++            size_t  at     = start;
++            while(at < end)
++            {
++                const auto next  = std::min(end, next_offset(text, at));
++                const auto after = measure(doc, font, text, start, next);
++                if(x < (before + after) / 2_px)
++                {
++                    break;
++                }
++                before = after;
++                at     = next;
++            }
++            return at;
++        }
++
++        size_t unmasked_offset(const std::string& text, bool masked, size_t offset)
++        {
++            if(!masked)
++            {
++                return offset;
++            }
++            size_t at = 0;
++            for(size_t n = offset / 3; n > 0 && at < text.size(); n--)
++            {
++                at = next_offset(text, at);
++            }
++            return at;
++        }
++
+         caret caret_position(const document& doc, uint_ptr font, const std::vector<line>& lines,
+                              const std::string& text, size_t caret)
+         {
+--- a/src/control_text_layout.h
++++ b/src/control_text_layout.h
+@@ -41,6 +41,12 @@
+         caret caret_position(const document& doc, uint_ptr font, const std::vector<line>& lines,
+                              const std::string& text, size_t caret);
+ 
++        // The offset in text[start, end) whose place is nearest to x.
++        size_t offset_at(const document& doc, uint_ptr font, const std::string& text, size_t start, size_t end, pixel_t x);
++
++        // An offset in masked_text(text) as one in text.
++        size_t unmasked_offset(const std::string& text, bool masked, size_t offset);
++
+         // Replaces every UTF-8 codepoint with U+2022 (used by password inputs).
+         std::string masked_text(const std::string& text);
+ 
+--- a/src/el_input.cpp
++++ b/src/el_input.cpp
+@@ -594,6 +594,18 @@
+         get_document()->container()->draw_solid_fill(hdc, layer, color, clip_chain);
+     }
+ 
++    std::optional<size_t> el_input::text_offset_at(pixel_t x, pixel_t)
++    {
++        if(!is_text_control())
++        {
++            return std::nullopt;
++        }
++        const bool        masked = m_type == input_type::password;
++        const std::string shown  = masked ? control_text::masked_text(m_text.text) : m_text.text;
++        return control_text::unmasked_offset(
++            m_text.text, masked, control_text::offset_at(*get_document(), css().get_font(), shown, 0, shown.size(), x + m_text_scroll));
++    }
++
+     void el_input::draw_text_control(uint_ptr hdc, const position& pos, const clipping* clip_chain)
+     {
+         if(pos.width <= 0_px || pos.height <= 0_px)
+@@ -640,7 +652,7 @@
+         }
+ 
+         const auto caret_x  = control_text::measure(*get_document(), font, text, 0, caret);
+-        const auto caret_px = std::max(0_px, pos.width - 1_px);
++        const auto caret_px = std::max(0_px, pos.width - 2_px);
+         if(caret_x < m_text_scroll)
+         {
+             m_text_scroll = caret_x;
+@@ -690,7 +702,7 @@
+         const bool focused = get_document()->get_focused_element().get() == this;
+         if(focused && data.caret_visible)
+         {
+-            position caret(pos.x + caret_x - m_text_scroll, text_y, 1_px, line_h);
++            position caret(pos.x + caret_x - m_text_scroll, text_y, 2_px, line_h);  // seen across a room
+             fill_rect(hdc, caret, color, &text_clipping);
+         }
+     }
+--- a/src/el_textarea.cpp
++++ b/src/el_textarea.cpp
+@@ -222,6 +222,22 @@
+         get_document()->container()->draw_solid_fill(hdc, layer, color, clip_chain);
+     }
+ 
++    std::optional<size_t> el_textarea::text_offset_at(pixel_t x, pixel_t y)
++    {
++        if(m_text_width <= 0_px)
++        {
++            return m_text.text.size();
++        }
++        const auto lines = control_text::layout_lines(*get_document(), css().get_font(), m_text.text, m_text_width);
++        if(lines.empty())
++        {
++            return 0;
++        }
++        const auto down = std::max(0, static_cast<int>(y / text_line_height(*this)));
++        const auto line = std::min(lines.size() - 1, m_first_line + static_cast<size_t>(down));
++        return control_text::offset_at(*get_document(), css().get_font(), m_text.text, lines[line].start, lines[line].end, x);
++    }
++
+     void el_textarea::draw_text_control(uint_ptr hdc, const position& pos, const clipping* clip_chain)
+     {
+         if(pos.width <= 0_px || pos.height <= 0_px)
+@@ -251,7 +267,8 @@
+             color = m_placeholder_el->css().get_color();
+         }
+ 
+-        auto lines = control_text::layout_lines(*get_document(), font, data.text, pos.width);
++        m_text_width = pos.width;
++        auto lines   = control_text::layout_lines(*get_document(), font, data.text, pos.width);
+         auto caret = control_text::caret_position(*get_document(), font, lines, data.text, data.caret);
+ 
+         const auto visible_lines =
+@@ -334,7 +351,7 @@
+             const auto y = pos.y + pixel_t(static_cast<int>(caret.line - m_first_line)) * line_h;
+             if(y < pos.bottom())
+             {
+-                position caret_pos(pos.x + caret.x, y, 1_px, line_h);
++                position caret_pos(pos.x + caret.x, y, 2_px, line_h);
+                 fill_rect(hdc, caret_pos, color, &text_clipping);
+             }
+         }
