@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<title>history</title>
+<!-- Back and forward within a document, and what ends "forward". -->
+<script>
+const seen = [];
+addEventListener('popstate', (e) => { seen.push(location.search + ':' + JSON.stringify(e.state)); next(); });
+const steps = [() => history.back(), () => history.back(), () => history.go(1), () => history.forward(),
+  () => { history.back(); }, () => { history.pushState('new', '', '?new'); history.forward(); setTimeout(done, 200); }];
+const next = () => { const s = steps.shift(); if (s) setTimeout(s, 10); };
+const done = () => {
+  const got = seen.join(' ') + ' | ' + history.length + history.state + location.search;
+  const want = '?a:"a" :null ?a:"a" ?b:"b" ?a:"a" | 3new?new';
+  console.log('history:', got === want ? 'pass' : got);
+};
+onload = () => { history.pushState('a', '', '?a'); history.pushState('b', '', '?b'); next(); };
+</script>

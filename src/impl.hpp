@@ -218,7 +218,9 @@ struct Browser::Impl {
         uint64_t generation = 0;
         std::shared_ptr<const std::string> html;
     };
-    std::vector<HistoryEntry> history;
+    std::vector<HistoryEntry> history, forward;  // behind the page shown, and ahead of it (the nearest last)
+    void leave_for_new();  // the page shown goes behind, and nothing is ahead any more
+    bool traverse(std::vector<HistoryEntry> &from, std::vector<HistoryEntry> &to, int by);
     std::shared_ptr<const std::string> main_html;  // the main document's markup, when the app gave it
     // The app's scripts for each main document (Browser::set_user_scripts): at its start, at its load.
     std::string user_start, user_end;
@@ -236,6 +238,7 @@ struct Browser::Impl {
     StorageArea &storage_area(Frame *frame, bool local);
     void flush();
     bool go_back();
+    bool go_forward();
     uint64_t dom_version = 0;   // any frame's DOM changed, or a frame came or went
 
     // Media elements, when opt.media is set.

@@ -91,6 +91,14 @@ class WebView : public wnk::ui::View {
     void reload();
     // Goes back in the page's history; `done` (UI thread, may be empty) gets whether it could.
     void go_back(std::function<void(bool)> done = {});
+    void go_forward(std::function<void(bool)> done = {});
+    // To another address from the page shown, as a link would (load() starts a new history).
+    void go_to(const std::string &url);
+    // The page's history (UI thread), and one opened again: for a tab put aside.
+    void get_history(std::function<void(const PageHistory &)> done);
+    void open_history(const PageHistory &history);
+    // CSS pixels across the view: fewer make everything on the page larger. The page is laid out again.
+    void set_viewport_width(int width);
     // Runs a script in the page; `done` (UI thread, may be empty) gets its value as JSON, or an error
     // starting with "Error:".
     void evaluate(const std::string &script, std::function<void(const std::string &)> done = {});

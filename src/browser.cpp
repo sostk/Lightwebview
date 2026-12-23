@@ -752,7 +752,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (url.rfind("javascript:", 0) == 0) return JS_UNDEFINED;
             if (f == b->main && b->interactive) {
                 if (b->opt.on_navigation && !b->opt.on_navigation(url)) return JS_UNDEFINED;
-                b->history.push_back({f->url, f->generation, b->main_html});
+                b->leave_for_new();
             }
             std::shared_ptr<const Browser::Impl::FormPost> post;
             if (argc >= 4 && arg(1) == "POST") post = std::make_shared<const Browser::Impl::FormPost>(Browser::Impl::FormPost{arg(2), arg(3)});
@@ -769,15 +769,15 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
             if (url_origin(url) != url_origin(f->url)) return JS_ThrowTypeError(ctx, "SecurityError: not the document's origin");
             const bool replace = argc > 1 && JS_ToBool(ctx, argv[1]);
-            if (!replace && f == b->main && b->interactive) b->history.push_back({f->url, f->generation, b->main_html});
+            if (!replace && f == b->main && b->interactive) b->leave_for_new();
             if (f->base_url == f->url) f->base_url = url;
             f->url = url;
             b->url_changed(f);
             return JS_UNDEFINED;
         }
         case N_HISTORY_BACK:
-            // history.back(): as the host's back(), after the script returns.
-            if (f == b->main && b->interactive) b->post(f, [b] { b->go_back(); });
+            // historyBack(forward): history.back() and forward(), as the host's, after the script returns.
+            if (f == b->main && b->interactive) b->post(f, [b, on = argc > 0 && JS_ToBool(ctx, argv[0]) > 0] { on ? b->go_forward() : b->go_back(); });
             return JS_UNDEFINED;
         case N_SET_VALUE: {
             // A form control's value changed (typed or set): the renderer draws it.
@@ -3192,6 +3192,8 @@ void Browser::open_document(const std::string &url, const std::string *html,
                             const std::vector<std::pair<std::string, std::string>> &headers) {
     Impl &b = *impl_;
     b.reset();
+    b.history.clear();
+    b.forward.clear();
     b.interactive = true;
     b.log = {};
     b.result = &b.log;
@@ -3239,6 +3241,34 @@ bool Browser::back() { return impl_->go_back(); }
 
 bool Browser::can_go_back() const { return !impl_->history.empty() && impl_->main != nullptr; }
 
+bool Browser::forward() { return impl_->go_forward(); }
+
+void Browser::go_to(const std::string &url) {
+    Impl &b = *impl_;
+    if (b.main == nullptr || !b.interactive) return open(url);
+    b.leave_for_new();
+    b.navigate(b.main, url);
+}
+
+PageHistory Browser::history() const {
+    PageHistory h;
+    const Impl &b = *impl_;
+    if (b.main == nullptr) return h;
+    for (const auto &e : b.history) h.urls.push_back(e.url);
+    h.at = h.urls.size();
+    h.urls.push_back(b.main->url);
+    for (auto e = b.forward.rbegin(); e != b.forward.rend(); ++e) h.urls.push_back(e->url);
+    return h;
+}
+
+void Browser::open_history(const PageHistory &h) {
+    if (h.at >= h.urls.size()) return;
+    open(h.urls[h.at]);
+    // (no document of theirs is there: going to one loads it)
+    for (size_t i = 0; i < h.at; ++i) impl_->history.push_back({h.urls[i], ~0ull, nullptr});
+    for (size_t i = h.urls.size(); --i > h.at;) impl_->forward.push_back({h.urls[i], ~0ull, nullptr});
+}
+
 bool Browser::Impl::go_back() {
     // Back closes what is open above the page first.
     if (main != nullptr && main->ctx != nullptr && !main->layers.empty()) {
@@ -3252,16 +3282,30 @@ bool Browser::Impl::go_back() {
         run_jobs();
         if (closed) return true;
     }
-    if (history.empty() || main == nullptr) return false;
-    const HistoryEntry e = history.back();
-    history.pop_back();
+    return traverse(history, forward, -1);
+}
+
+bool Browser::Impl::go_forward() { return traverse(forward, history, 1); }
+
+void Browser::Impl::leave_for_new() {
+    if (main != nullptr) history.push_back({main->url, main->generation, main_html});
+    forward.clear();
+}
+
+bool Browser::Impl::traverse(std::vector<HistoryEntry> &from, std::vector<HistoryEntry> &to, int by) {
+    if (from.empty() || main == nullptr) return false;
+    const HistoryEntry e = from.back();
+    from.pop_back();
+    to.push_back({main->url, main->generation, main_html});
     if (e.generation == main->generation && main->ctx != nullptr) {
         // An entry of this document (pushState, a fragment): no load, popstate.
         const std::string old = main->url;
         if (main->base_url == main->url) main->base_url = e.url;
         main->url = e.url;
         url_changed(main);
-        JSValue a = JS_NewStringLen(main->ctx, old.data(), old.size());
+        JSValue a = JS_NewArray(main->ctx);
+        JS_SetPropertyUint32(main->ctx, a, 0, JS_NewStringLen(main->ctx, old.data(), old.size()));
+        JS_SetPropertyUint32(main->ctx, a, 1, JS_NewInt32(main->ctx, by));
         call_hook(main, "traverse", a);
         JS_FreeValue(main->ctx, a);
         run_jobs();

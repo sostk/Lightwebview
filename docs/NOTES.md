@@ -182,6 +182,12 @@ entry and Back closes it (`Page::suggestion_key`); without that they leave the f
 the field is scrolled to the upper part of the screen first (`LWV_KEYBOARD=1` does so on a PC). Not there: selecting
 text with the remote, copying, `contenteditable`, date and colour pickers, choosing files, `<datalist>` lists.
 
+**In an app of its own.** An app keeps its source apart and adds this project at a fixed commit: include the kit
+(`WnkApp.cmake` of `third_party/kit`, with `WNK_FFMPEG` on), then `add_subdirectory` this folder with
+`LWV_BUILD_WEBVIEW` on and the CLI, viewer and tests off, and link `lwv_webview`. For a browser's needs the view has
+`go_to` (a new address that keeps the history), `go_back`, `go_forward`, `get_history` and `open_history` (a tab put
+aside and opened again) and `set_viewport_width` (fewer CSS pixels across: everything larger).
+
 **Nodes and scripts.** Every node a script has seen has one JavaScript object, which `Frame::wrappers` holds. When an
 element is emptied (`innerHTML`, `textContent`), content that a script still reaches is taken out and kept
 (`Frame::kept`), the rest is freed at once; what is kept is looked through again as it grows and freed when no script

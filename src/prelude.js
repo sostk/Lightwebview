@@ -2785,7 +2785,7 @@
         // A fragment: the URL and history change in this document, which scrolls to the target.
         if (target.href === cur.href) { scrollToFragment(target.hash); return; }
         native.historyPush(target.href, false);
-        historyStates.push(null);
+        historyAdd(null);
         scrollToFragment(target.hash);
         native.post(() => dispatch(G, new HashChangeEvent('hashchange', { oldURL: cur.href, newURL: target.href })));
         return;
@@ -2808,6 +2808,8 @@
   W('Location', Location);
   // The states of this document's history entries (pushState, fragments); the engine keeps their URLs.
   const historyStates = [null];
+  let historyAt = 0;
+  const historyAdd = (st) => { historyStates.length = ++historyAt; historyStates.push(st); };
   function scrollToFragment(hash) {
     const id = decodeURIComponent(hash.replace(/^#/, ''));
     const el = id ? (document.getElementById(id) || document.querySelector(`a[name="${CSS.escape(id)}"]`)) : null;
@@ -2816,23 +2818,23 @@
   const structured = (s) => (s === undefined ? null : clone(s));
   W('history', {
     get length() { return historyStates.length; },
-    get state() { return historyStates[historyStates.length - 1]; },
+    get state() { return historyStates[historyAt]; },
     scrollRestoration: 'auto',
     pushState(s, title, url) {
       if (this !== ownHistory && this && this[HISTORY]) return this[HISTORY].push(s, title, url);  // borrowed from another window, for that one's
       const st = structured(s);
       native.historyPush(url == null ? native.url() : toStr(url), false);
-      historyStates.push(st);
+      historyAdd(st);
     },
     replaceState(s, title, url) {
       if (this !== ownHistory && this && this[HISTORY]) return this[HISTORY].replace(s, title, url);
       const st = structured(s);
       if (url != null) native.historyPush(toStr(url), true);
-      historyStates[historyStates.length - 1] = st;
+      historyStates[historyAt] = st;
     },
     back() { native.historyBack(); },
-    go(n) { if (Number(n) < 0) native.historyBack(); },
-    forward() {},
+    go(n) { if (Number(n) < 0) native.historyBack(); else if (Number(n) > 0) native.historyBack(true); else native.reload(); },
+    forward() { native.historyBack(true); },
   });
   const ownHistory = G.history, HISTORY = Symbol.for('lwv.history');
   { const { pushState, replaceState } = ownHistory; value(ownHistory, HISTORY, { push: (...a) => pushState.apply(ownHistory, a), replace: (...a) => replaceState.apply(ownHistory, a) }); }
@@ -6380,12 +6382,12 @@
     fire(target, type) {
       dispatch(target, new Event(type, { bubbles: false, cancelable: false }));
     },
-    // Back within this document (the engine set the URL already): popstate, and hashchange when only
+    // Back (by -1) or forward within this document (the engine set the URL already): popstate, and hashchange when only
     // the fragment differs.
-    traverse(oldUrl) {
-      if (historyStates.length > 1) historyStates.pop();
+    traverse([oldUrl, by]) {
+      historyAt = Math.max(0, Math.min(historyStates.length - 1, historyAt + by));
       const now = native.url();
-      dispatch(G, new PopStateEvent('popstate', { state: historyStates[historyStates.length - 1] }));
+      dispatch(G, new PopStateEvent('popstate', { state: historyStates[historyAt] }));
       if (oldUrl.replace(/#.*$/, '') === now.replace(/#.*$/, '') && oldUrl !== now) {
         dispatch(G, new HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: now }));
       }

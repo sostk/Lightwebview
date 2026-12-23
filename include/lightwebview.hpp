@@ -150,6 +150,12 @@ struct LoadResult {
     bool stopped_early = false;   // stop() was called (e.g. from on_request)
 };
 
+// Where a page's history is: the addresses, oldest first, and which of them is shown.
+struct PageHistory {
+    std::vector<std::string> urls;
+    size_t at = 0;
+};
+
 class Browser {
  public:
     explicit Browser(Options options = {});
@@ -190,6 +196,13 @@ class Browser {
     std::string title() const;
     bool back();
     bool can_go_back() const;
+    bool forward();
+    // To another address as a link would go: the page shown stays in the history (open() starts anew).
+    void go_to(const std::string &url);
+    // The history, to be opened again another time (a tab put aside): the page shown is loaded, the others when
+    // gone to.
+    PageHistory history() const;
+    void open_history(const PageHistory &history);
     // The main document again, as location.reload() does: its URL fetched again, or the markup the app
     // gave (open_html) parsed again; no history entry.
     void reload();

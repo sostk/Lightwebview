@@ -256,6 +256,7 @@ CASES = [
       r"ratio 17: 100x100\n",
       r"ratio 18: 320x100\n",
       r"all: undefined,true,false,true,true,false\n"]),
+    ("history.html", "wait@1000,wait@500,F13", [r"history: pass\n"]),
     ("shadows.html", "wait@800,F13", [r"shadows ready"]),
     # What scripts read of a 2D canvas, as Chrome gives it (its pixels below); then one drawn on every frame, and
     # what may be read of one with another site's picture.

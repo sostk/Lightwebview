@@ -368,7 +368,12 @@ class Engine {
     Browser &browser() { return *browser_; }  // engine thread
     render::Page *page() { return page_.get(); }
     std::shared_ptr<const render::DisplayList> display_list() const { return page_ ? page_->display_list() : nullptr; }
-    const Options &options() const { return opt_; }
+    const Options &options() const { return opt_; }  // UI thread
+    void set_viewport(int width, int height) {        // UI thread
+        opt_.viewport_width = width;
+        opt_.viewport_height = height;
+        post([this, width, height] { page_->set_viewport(width, height); });
+    }
     // Engine thread, after the page drew again: the title it now has (called only when it changes).
     std::function<void(const std::string &)> on_title;
 
@@ -692,6 +697,44 @@ void WebView::go_back(std::function<void(bool)> done) {
         const bool went = e->browser().back();
         if (done) impl->to_ui([done, went] { done(went); });
     });
+}
+
+void WebView::go_forward(std::function<void(bool)> done) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    impl_->engine->post([e, impl, done = std::move(done)] {
+        const bool went = e->browser().forward();
+        if (done) impl->to_ui([done, went] { done(went); });
+    });
+}
+
+void WebView::go_to(const std::string &url) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    impl_->engine->post([e, url] { e->browser().go_to(url); });
+}
+
+void WebView::get_history(std::function<void(const PageHistory &)> done) {
+    if (impl_->stopped || !done) return;
+    Engine *e = impl_->engine.get();
+    Impl *impl = impl_.get();
+    impl_->engine->post([e, impl, done = std::move(done)] { impl->to_ui([done, h = e->browser().history()] { done(h); }); });
+}
+
+void WebView::open_history(const PageHistory &history) {
+    if (impl_->stopped) return;
+    Engine *e = impl_->engine.get();
+    impl_->engine->post([e, history] { e->browser().open_history(history); });
+}
+
+void WebView::set_viewport_width(int width) {
+    width = std::max(1, width);
+    if (config_.viewport_width == width) return;
+    config_.viewport_width = width;
+    if (impl_->stopped || !impl_->engine->started()) return;
+    const wnk::Rect f = frame();
+    impl_->engine->set_viewport(width, std::max(1, static_cast<int>(std::lround(f.h * static_cast<float>(width) / f.w))));
 }
 
 void WebView::evaluate(const std::string &script, std::function<void(const std::string &)> done) {
