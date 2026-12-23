@@ -255,7 +255,7 @@ enum Native {
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
-    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
+    N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
     N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
 };
@@ -803,6 +803,13 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (n == nullptr || !b->caret_at || JS_ToFloat64(ctx, &x, argv[1]) != 0 || JS_ToFloat64(ctx, &y, argv[2]) != 0) return JS_NewInt32(ctx, -1);
             return JS_NewInt32(ctx, b->caret_at(f, n, x, y));
         }
+        case N_ELEMENT_AT: {  // (x, y)
+            double x = 0, y = 0;
+            if (argc < 2 || !b->element_at || JS_ToFloat64(ctx, &x, argv[0]) != 0 || JS_ToFloat64(ctx, &y, argv[1]) != 0) return JS_NULL;
+            lxb_dom_node_t *n = b->element_at(f, x, y);
+            while (n != nullptr && n->type != LXB_DOM_NODE_TYPE_ELEMENT) n = n->parent;
+            return n != nullptr ? b->wrap(f, n) : JS_NULL;
+        }
         case N_SHOW_MESSAGE: {  // (control, text)
             lxb_dom_node_t *n = argc > 1 ? node_of(b, argv[0]) : nullptr;
             if (n != nullptr && b->show_message) b->show_message(f, n, arg(1));
@@ -1303,6 +1310,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("setValue", 2, native, N_SET_VALUE),
     JS_CFUNC_MAGIC_DEF("setCaret", 3, native, N_SET_CARET),
     JS_CFUNC_MAGIC_DEF("caretAt", 3, native, N_CARET_AT),
+    JS_CFUNC_MAGIC_DEF("elementAt", 2, native, N_ELEMENT_AT),
     JS_CFUNC_MAGIC_DEF("showMessage", 2, native, N_SHOW_MESSAGE),
     JS_CFUNC_MAGIC_DEF("setFocus", 1, native, N_SET_FOCUS),
     JS_CFUNC_MAGIC_DEF("openSelect", 3, native, N_OPEN_SELECT),
@@ -2061,6 +2069,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
         }
     }
     dom_changed(f);
+    if (new_document) new_document(f);
     setup_context(f);
     if (f->ctx == nullptr) return;
     if (top) run_user_script(f, user_start, "lwv:user-start");
@@ -2544,6 +2553,10 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
             const auto load = load_script(f, n);
             wait_script(f, *load);
             if (f->ctx == nullptr) return;
+        }
+        if (wait_for_styles) {
+            wait_for_styles(f);
+            if (interactive) deadline_ms = now_ms() + opt.script_timeout_ms;  // it limits scripts, not the network
         }
         run_script(f, n);
     };

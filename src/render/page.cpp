@@ -152,6 +152,8 @@ struct Anchor {
 
 class View;
 
+static size_t letters_in(std::string_view s) { return static_cast<size_t>(std::count_if(s.begin(), s.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; })); }
+
 struct Page::Impl {
     Impl(Browser &br, Fonts &f, ImageDecoder &d) : browser(br), b(br.impl()), fonts(f), decoder(d) {}
 
@@ -219,12 +221,23 @@ struct Page::Impl {
         std::shared_ptr<const Image> source, image;
     };
     std::map<std::pair<const Image *, uint32_t>, Tinted> tinted;
+    std::map<std::string, std::shared_ptr<const Image>> gradients;  // pictures of gradients, by all that makes them
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading;
     void fetch_sheet(Frame *f, const std::string &full);
     void fetch_sheets(Frame *f);
+    // Those that came, on whatever thread, until the engine takes them.
+    struct Sheets {
+        std::mutex mutex;
+        std::condition_variable came;
+        std::map<std::string, std::string> ready;
+    };
+    std::shared_ptr<Sheets> sheets = std::make_shared<Sheets>();
+    void take_sheets();
+    void begin_document();
+    void wait_for_styles(Frame *f);
     std::chrono::steady_clock::time_point first_by{};  // a new document is drawn by then, whatever is missing
 
     // An element's font: the page's own faces that suit it, in order, then the app's font for the rest.
@@ -238,6 +251,7 @@ struct Page::Impl {
         int handle;
         FontInfo info;
         float up = 0, down = 0;  // its ascent and descent, without the line gap
+        float spacing = 0;       // letter-spacing
         int decoration;
         float size;
         std::vector<FontPart> parts;
@@ -925,6 +939,7 @@ class View : public litehtml::document_container {
         set("font-size", px(static_cast<double>(c.get_font_size())));
         set("font-weight", std::to_string(font.weight));
         set("font-style", word(litehtml::font_style_strings, font.style));
+        set("letter-spacing", c.letter_spacing().is_predefined() ? "normal" : px(c.letter_spacing().val()));
         set("line-height", c.line_height().css_value.is_predefined() ? "normal" : px(static_cast<double>(c.line_height().computed_value)));
         set("text-align", c.get_text_align() == litehtml::text_align_left ? "start" : word(litehtml::text_align_strings, c.get_text_align()));
         set("text-transform", word(litehtml::text_transform_strings, c.get_text_transform()));
@@ -1019,7 +1034,7 @@ class View : public litehtml::document_container {
                                    litehtml::font_metrics *fm) override {
         const bool italic = d.style == litehtml::font_style_italic;
         std::string key = d.family + "|" + std::to_string(static_cast<float>(d.size)) + "|" + std::to_string(d.weight) +
-                          (italic ? "|i" : "") + "|" + std::to_string(d.decoration_line);
+                          (italic ? "|i" : "") + "|" + std::to_string(d.decoration_line) + (static_cast<float>(d.letter_spacing) != 0 ? "|s" + std::to_string(static_cast<float>(d.letter_spacing)) : "");
         std::vector<Page::Impl::FontPart> parts;
         std::string families = d.family;
         if (!faces_.empty()) {
@@ -1045,6 +1060,7 @@ class View : public litehtml::document_container {
             Page::Impl::FontEntry e{};
             e.size = d.size;
             e.decoration = d.decoration_line;
+            e.spacing = d.letter_spacing;
             e.handle = page_.fonts.open(families, d.size, d.weight, italic, &e.info);
             e.frame = frame_;
             e.parts = std::move(parts);
@@ -1074,7 +1090,7 @@ class View : public litehtml::document_container {
             fm->descent = e.info.descent;
             fm->height = e.info.height;
             fm->x_height = e.info.x_height;
-            fm->ch_width = page_.text_width(e, "0");
+            fm->ch_width = page_.text_width(e, "0") - e.spacing;
             fm->draw_spaces = e.decoration != 0;  // underlines run under the spaces too
             fm->sub_shift = d.size / 5;
             fm->super_shift = d.size / 3;
@@ -1089,6 +1105,7 @@ class View : public litehtml::document_container {
         d.weight = weight;
         d.style = italic ? litehtml::font_style_italic : litehtml::font_style_normal;
         d.decoration_line = 0;
+        d.letter_spacing = 0;
         litehtml::font_metrics fm;
         return create_font(d, nullptr, &fm);
     }
@@ -1124,7 +1141,8 @@ class View : public litehtml::document_container {
             Op op;
             op.kind = Op::Kind::Text;
             op.font = part >= 0 ? e.parts[part].handle : e.handle;
-            const float w = whole ? width : page_.fonts.width(op.font, piece);
+            op.spacing = e.spacing;
+            const float w = whole ? width : page_.fonts.width(op.font, piece) + e.spacing * static_cast<float>(letters_in(piece));
             op.text = piece;
             op.box = Box{x, baseline, w, height};
             op.color = color;
@@ -1297,42 +1315,90 @@ class View : public litehtml::document_container {
     }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
                               const litehtml::background_layer::linear_gradient &g, const litehtml::clipping *clip) override {
-        if (g.color_points.empty()) return;
-        // Bands across the box, each the gradient's colour where the band's centre projects onto it.
         const Box b = box_of(layer.border_box);
-        const float dx = g.end.x - g.start.x, dy = g.end.y - g.start.y;
-        const float len2 = dx * dx + dy * dy;
-        const bool vertical = std::fabs(dy) >= std::fabs(dx);
-        const int bands = std::clamp(static_cast<int>((vertical ? b.h : b.w) / 3), 2, 512);
-        for (int i = 0; i < bands; ++i) {
-            Box band = vertical ? Box{b.x, b.y + b.h * i / bands, b.w, b.h / bands + 1} : Box{b.x + b.w * i / bands, b.y, b.w / bands + 1, b.h};
-            // start and end are document coordinates, like the band.
-            const float px = band.x + band.w / 2, py = band.y + band.h / 2;
-            const float t = len2 > 0 ? std::clamp(((px - g.start.x) * dx + (py - g.start.y) * dy) / len2, 0.0f, 1.0f) : 0.0f;
-            Op op;
-            op.kind = Op::Kind::Fill;
-            op.box = band;
-            op.color = gradient_at(g, t, opacity());
-            push(op, clip, &layer.clip_box);
-        }
+        draw_gradient(Gradient::Linear, g, {g.start.x - b.x, g.start.y - b.y, g.end.x - b.x, g.end.y - b.y}, layer, clip);
     }
     void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
                               const litehtml::background_layer::radial_gradient &g, const litehtml::clipping *clip) override {
-        if (g.color_points.empty()) return;
-        Op op;
-        op.kind = Op::Kind::Fill;
-        op.box = box_of(layer.border_box);
-        op.radius = layer.border_radius.top_left_x;
-        op.color = gradient_at(g, 0.5f, opacity());
-        push(op, clip, &layer.clip_box);
+        const Box b = box_of(layer.border_box);
+        draw_gradient(Gradient::Radial, g, {g.position.x - b.x, g.position.y - b.y, g.radius.x, g.radius.y}, layer, clip);
     }
     void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer,
                              const litehtml::background_layer::conic_gradient &g, const litehtml::clipping *clip) override {
-        if (g.color_points.empty()) return;
+        const Box b = box_of(layer.border_box);
+        draw_gradient(Gradient::Conic, g, {g.position.x - b.x, g.position.y - b.y, g.angle, 0}, layer, clip);
+    }
+    // A picture of it, with the box's round corners: as large as it is drawn where it has edges, else smaller, as
+    // nothing in it is fine; one pixel wide where it runs straight up or across.
+    enum class Gradient { Linear, Radial, Conic };
+    void draw_gradient(Gradient kind, const litehtml::background_layer::gradient_base &g, std::array<float, 4> at,
+                       const litehtml::background_layer &layer, const litehtml::clipping *clip) {
+        const auto &pts = g.color_points;
+        const Box b = box_of(layer.border_box);
+        if (out_ == nullptr || pts.empty() || b.w <= 0 || b.h <= 0) return;
+        const auto &rd = layer.border_radius;
+        const std::array<float, 8> round{rd.top_left_x, rd.top_left_y, rd.top_right_x, rd.top_right_y, rd.bottom_right_x, rd.bottom_right_y, rd.bottom_left_x, rd.bottom_left_y};
+        const bool cornered = std::any_of(round.begin(), round.end(), [](float r) { return r > 0.5f; });
+        bool sharp = cornered;
+        for (size_t i = 1; i < pts.size(); ++i) sharp = sharp || (pts[i].offset - pts[i - 1].offset < 0.02f && pts[i].offset > 0 && pts[i].offset < 1);
+        const float dx = at[2] - at[0], dy = at[3] - at[1];
+        const bool down = kind == Gradient::Linear && !cornered && std::abs(dx) < 0.01f, across = kind == Gradient::Linear && !cornered && std::abs(dy) < 0.01f;
+        const float most = sharp || down || across ? 1600.f : 480.f, scale = std::min(kSvgDensity, most / std::max(b.w, b.h));
+        const int w = down ? 1 : std::clamp(static_cast<int>(std::ceil(b.w * scale)), 1, 1600), h = across ? 1 : std::clamp(static_cast<int>(std::ceil(b.h * scale)), 1, 1600);
+        std::string key(1, static_cast<char>('0' + static_cast<int>(kind)));
+        const auto add = [&key](float v) { key.append(reinterpret_cast<const char *>(&v), sizeof v); };
+        for (float v : {b.w, b.h, at[0], at[1], at[2], at[3]}) add(v);
+        if (cornered) for (float v : round) add(v);
+        for (const auto &p : pts) add(p.offset), key += {static_cast<char>(p.color.red), static_cast<char>(p.color.green), static_cast<char>(p.color.blue), static_cast<char>(p.color.alpha)};
+        if (page_.gradients.size() > 200) page_.gradients.clear();
+        auto &image = page_.gradients[key];
+        if (!image) {
+            // Its colours along the way, mixed as they are seen (with their alpha), kept without it
+            constexpr int kSteps = 2048;
+            const float lo = std::min(0.0f, pts.front().offset), span = std::max(1e-6f, std::max(1.0f, pts.back().offset) - lo);
+            std::vector<std::array<uint8_t, 4>> along(kSteps + 1);
+            size_t s = 0;
+            for (int i = 0; i <= kSteps; ++i) {
+                const float t = lo + span * static_cast<float>(i) / kSteps;
+                while (s < pts.size() && pts[s].offset <= t) ++s;
+                const auto &p = pts[s == 0 ? 0 : s - 1], &q = pts[std::min(s, pts.size() - 1)];
+                const float k = s > 0 && q.offset > p.offset ? (t - p.offset) / (q.offset - p.offset) : 0;
+                const float pa = static_cast<float>(p.color.alpha) * (1 - k), qa = static_cast<float>(q.color.alpha) * k, a = pa + qa;
+                const auto mix = [&](uint8_t x, uint8_t y) { return static_cast<uint8_t>(std::lround(a > 0 ? (x * pa + y * qa) / a : x)); };
+                along[static_cast<size_t>(i)] = {mix(p.color.red, q.color.red), mix(p.color.green, q.color.green), mix(p.color.blue, q.color.blue), static_cast<uint8_t>(std::lround(a))};
+            }
+            auto img = std::make_shared<Image>();
+            img->width = w, img->height = h;
+            img->rgba.resize(static_cast<size_t>(w) * h * 4);
+            const float len2 = dx * dx + dy * dy, sx = b.w / static_cast<float>(w), sy = b.h / static_cast<float>(h);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float px = (static_cast<float>(x) + 0.5f) * sx, py = (static_cast<float>(y) + 0.5f) * sy, ux = px - at[0], uy = py - at[1];
+                    float t;
+                    if (kind == Gradient::Linear) t = len2 > 0 ? (ux * dx + uy * dy) / len2 : 1;
+                    else if (kind == Gradient::Radial) t = std::hypot(ux / std::max(at[2], 1e-3f), uy / std::max(at[3], 1e-3f));
+                    else t = std::atan2(ux, -uy) / 6.2831853f - at[2] / 360, t -= std::floor(t);
+                    auto c = along[static_cast<size_t>(std::clamp((t - lo) / span, 0.0f, 1.0f) * kSteps + 0.5f)];
+                    if (cornered) {
+                        // Which corner's ellipse it is in the square of, and how much of the pixel is within
+                        const bool r = px > b.w / 2, l = py > b.h / 2;
+                        const size_t n = l ? (r ? 4 : 6) : (r ? 2 : 0);
+                        const float rx = round[n], ry = round[n + 1], ex = rx - (r ? b.w - px : px), ey = ry - (l ? b.h - py : py);
+                        if (rx > 0 && ry > 0 && ex > 0 && ey > 0) {
+                            const float d = (std::hypot(ex / rx, ey / ry) - 1) * std::min(rx, ry) / sx;
+                            c[3] = static_cast<uint8_t>(std::lround(static_cast<float>(c[3]) * std::clamp(0.5f - d, 0.0f, 1.0f)));
+                        }
+                    }
+                    std::copy(c.begin(), c.end(), &img->rgba[(static_cast<size_t>(y) * w + x) * 4]);
+                }
+            }
+            image = std::move(img);
+        }
         Op op;
-        op.kind = Op::Kind::Fill;
-        op.box = box_of(layer.border_box);
-        op.color = gradient_at(g, 0.5f, opacity());
+        op.kind = Op::Kind::Image;
+        op.box = b;
+        op.image = image;
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
         push(op, clip, &layer.clip_box);
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &pos, bool,
@@ -1701,23 +1767,6 @@ class View : public litehtml::document_container {
 
     float opacity() const { return opacity_.empty() ? 1.0f : opacity_.back(); }
     std::optional<Box> frame_clip_;  // while recording: the frame's box, which nothing it draws leaves
-
-    // the colour at t, under the element's opacity
-    static Color gradient_at(const litehtml::background_layer::gradient_base &g, float t, float opacity) {
-        const auto &pts = g.color_points;
-        if (t <= pts.front().offset) return color_of(pts.front().color, opacity);
-        for (size_t i = 1; i < pts.size(); ++i) {
-            if (t <= pts[i].offset) {
-                const float span = pts[i].offset - pts[i - 1].offset;
-                const float k = span > 0 ? (t - pts[i - 1].offset) / span : 1;
-                auto mix = [k](uint8_t a, uint8_t b) { return static_cast<uint8_t>(std::lround(a + (b - a) * k)); };
-                const auto &a = pts[i - 1].color, &b = pts[i].color;
-                return Color{mix(a.red, b.red), mix(a.green, b.green), mix(a.blue, b.blue),
-                             static_cast<uint8_t>(std::lround(mix(a.alpha, b.alpha) * opacity))};
-            }
-        }
-        return color_of(pts.back().color, opacity);
-    }
 
     void push(Op op, const litehtml::clipping *clip, const litehtml::position *extra = nullptr) {
         if (out_ == nullptr) return;
@@ -2882,15 +2931,42 @@ void Page::Impl::fetch_sheet(Frame *f, const std::string &full) {
     req.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
     if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
     std::weak_ptr<bool> still = alive;
-    b.fetch_async(f, RequestKind::Other, req, [this, still, full, f](HttpResponse &r) {
-        if (still.expired()) return;
-        css[full] = r.status >= 200 && r.status < 300 ? own_css(r.body) : std::string();
-        css_loading.erase(full);
-        // The same stylesheet texts now import more: the parsed sheets of this frame are stale.
-        auto v = views.find(f);
-        if (v != views.end()) litehtml::css_cache_forget(v->second.get(), true);
-        b.dom_changed(f);  // the tree is built again, with the sheet
-    });
+    b.start_request(f, RequestKind::Other, std::move(req),
+                    [into = sheets, full](const std::shared_ptr<HttpResponse> &r) {
+                        std::string text = r->status >= 200 && r->status < 300 ? own_css(r->body) : std::string();
+                        std::lock_guard<std::mutex> lock(into->mutex);
+                        into->ready[full] = std::move(text);
+                        into->came.notify_all();
+                    },
+                    [this, still](HttpResponse &) {
+                        if (!still.expired()) take_sheets();
+                    });
+}
+
+void Page::Impl::take_sheets() {
+    std::map<std::string, std::string> ready;
+    {
+        std::lock_guard<std::mutex> lock(sheets->mutex);
+        ready.swap(sheets->ready);
+    }
+    if (ready.empty()) return;
+    for (auto &[url, text] : ready) {
+        css[url] = std::move(text);
+        css_loading.erase(url);
+    }
+    // The same stylesheet texts now import more: the parsed sheets are stale, and the trees are built again.
+    for (const auto &[f, v] : views) litehtml::css_cache_forget(v.get(), true);
+    for (auto &f : b.frames)
+        if (f->doc != nullptr) b.dom_changed(f.get());
+}
+
+// Scripts may measure the page: as in browsers they run when the sheets named before them are there.
+void Page::Impl::wait_for_styles(Frame *f) {
+    if (f != b.main || css_loading.empty()) return;
+    std::unique_lock<std::mutex> lock(sheets->mutex);
+    sheets->came.wait_until(lock, first_by, [this] { return sheets->ready.size() >= css_loading.size(); });
+    lock.unlock();
+    take_sheets();
 }
 
 // The sheets a new document names, all at once: it is first drawn when they are there.
@@ -3183,7 +3259,7 @@ void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
 float Page::Impl::text_width(FontEntry &e, std::string_view text) {
     float w = 0;
     each_run(e, text, [&](int part, std::string_view piece) { w += fonts.width(part >= 0 ? e.parts[part].handle : e.handle, piece); });
-    return w;
+    return w + e.spacing * static_cast<float>(letters_in(text));
 }
 
 void Page::Impl::publish(DisplayList dl) {
@@ -3774,11 +3850,25 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         if (f == p->b.main && !v->second->fixed(n)) x += p->sx.load(), y += p->sy.load();
         return v->second->caret_at(n, x, y);
     };
+    p->b.element_at = [p](Frame *f, double x, double y) -> lxb_dom_node_t * {
+        p->lay_out_for_script(f);
+        const auto v = p->views.find(f);
+        if (v == p->views.end()) return nullptr;
+        const float cx = static_cast<float>(x), cy = static_cast<float>(y);
+        const bool scrolls = f == p->b.main;
+        Frame *child = nullptr;
+        float lx = 0, ly = 0;
+        return v->second->hit(cx + (scrolls ? p->sx.load() : 0.f), cy + (scrolls ? p->sy.load() : 0.f), cx, cy, &child, &lx, &ly);
+    };
     p->b.show_message = [p](Frame *f, lxb_dom_node_t *n, const std::string &text) {
         p->message = Impl::Message{f, f->generation, n, text, std::chrono::steady_clock::now() + std::chrono::seconds(6)};
         p->list_dirty = true;
         p->reveal(f, n, Browser::Impl::Align::Nearest, Browser::Impl::Align::Nearest, 40);
     };
+    p->b.new_document = [p](Frame *f) {
+        if (f == p->b.main && p->seen_epoch != p->b.epoch) p->begin_document();
+    };
+    p->b.wait_for_styles = [p](Frame *f) { p->wait_for_styles(f); };
     p->b.laid_out = [p] {
         const float x = p->sx.load(), y = p->sy.load();
         const bool scrolled = x != p->told_x || y != p->told_y;
@@ -3875,7 +3965,10 @@ Page::~Page() {
     impl_->b.computed_style = nullptr;
     impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
+    impl_->b.new_document = nullptr;
+    impl_->b.wait_for_styles = nullptr;
     impl_->b.caret_at = nullptr;
+    impl_->b.element_at = nullptr;
     impl_->b.show_message = nullptr;
     impl_->b.canvas_text = nullptr;
     impl_->b.canvas_image = nullptr;
@@ -3905,6 +3998,48 @@ void Page::Impl::lay_out_for_script(Frame *f) {
     script_layout_ms -= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// What was of the document before goes.
+void Page::Impl::begin_document() {
+    Impl &p = *this;
+    p.seen_epoch = p.b.epoch;
+    p.views.clear();
+    p.images.clear();
+    p.image_index.clear();
+    p.css.clear();
+    p.css_loading.clear();
+    p.sheets = std::make_shared<Sheets>();
+    p.scans.clear();
+    std::erase_if(p.web_fonts, [](const auto &w) {
+        for (const auto &face : w.second.faces)
+            if (face.second == 0) return true;  // being made for the page left
+        return w.second.state != Impl::WebFont::State::Ready;
+    });
+    p.fonts_pending = 0;
+    p.fonts_arrived = false;
+    p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
+    // The old document's focusables are freed: no list names them, and the new one comes at once.
+    p.focus_nodes.clear(), p.focus_at.clear();
+    p.focus_frame = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(p.list_mutex);
+        auto empty = std::make_shared<FocusList>();
+        empty->page_moves = p.page_moves;
+        p.focus_list = std::move(empty);
+    }
+    p.focus_made = {};
+    p.focus_seen = p.focus_asked = nullptr;
+    p.open_list.reset();
+    p.list_is_open = false;
+    p.scrolled.clear();
+    p.has_scrollers = false;
+    p.b.wheel_listened = false;
+    p.sx = 0;
+    p.sy = 0;
+    p.seen_dom = ~0ull;
+    p.first_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    p.fetch_sheets(p.b.main);
+}
+
 bool Page::update() {
     Impl &p = *impl_;
     if (p.made_for_script && !p.in_script) {
@@ -3919,44 +4054,7 @@ bool Page::update() {
         for (auto &f : p.b.frames)
             if (f->doc != nullptr && p.views.count(f.get())) p.b.dom_changed(f.get());
     }
-    if (p.seen_epoch != p.b.epoch) {
-        p.seen_epoch = p.b.epoch;
-        p.views.clear();
-        p.images.clear();
-        p.image_index.clear();
-        p.css.clear();
-        p.css_loading.clear();
-        p.scans.clear();
-        std::erase_if(p.web_fonts, [](const auto &w) {
-            for (const auto &face : w.second.faces)
-                if (face.second == 0) return true;  // being made for the page left
-            return w.second.state != Impl::WebFont::State::Ready;
-        });
-        p.fonts_pending = 0;
-        p.fonts_arrived = false;
-        p.alive = std::make_shared<bool>(true);  // drops callbacks of the old page's loads
-        // The old document's focusables are freed: no list names them, and the new one comes at once.
-        p.focus_nodes.clear(), p.focus_at.clear();
-        p.focus_frame = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(p.list_mutex);
-            auto empty = std::make_shared<FocusList>();
-            empty->page_moves = p.page_moves;
-            p.focus_list = std::move(empty);
-        }
-        p.focus_made = {};
-        p.focus_seen = p.focus_asked = nullptr;
-        p.open_list.reset();
-        p.list_is_open = false;
-        p.scrolled.clear();
-        p.has_scrollers = false;
-        p.b.wheel_listened = false;
-        p.sx = 0;
-        p.sy = 0;
-        p.seen_dom = ~0ull;
-        p.first_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        p.fetch_sheets(p.b.main);
-    }
+    if (p.seen_epoch != p.b.epoch) p.begin_document();
     // As browsers do: the page that was there stays on the screen until this one's styles have come.
     if (p.first_by != std::chrono::steady_clock::time_point{}) {
         if (p.css_loading.empty() || std::chrono::steady_clock::now() >= p.first_by) {

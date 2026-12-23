@@ -106,6 +106,7 @@ struct Op {
     float radius = 0;
     float width = 0;
     int font = 0;
+    float spacing = 0;     // Text: added after each character (letter-spacing); box.w has it
     std::string text;
     std::shared_ptr<const Image> image;
     std::shared_ptr<const LiveImage> live;  // Image: a <canvas>, in place of image

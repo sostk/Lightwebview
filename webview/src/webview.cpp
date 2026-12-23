@@ -925,7 +925,9 @@ void WebView::draw(wnk::ui::Ui &ui) {
                 st.size = px * zoom;
                 st.color = kit_color(op.color);
                 const float x = frame.x + (op.box.x - ox) * zoom, y = frame.y + (op.box.y - oy) * zoom;
+                int nth = 0;
                 impl_->fonts.place(op.font, op.text, [&](std::string_view c, float at) {
+                    at += op.spacing * static_cast<float>(nth++);
                     if (c != " ") r.draw_text(st, {x + at * zoom, y}, c);
                 });
                 break;

@@ -317,8 +317,11 @@ struct Browser::Impl {
     std::function<FrameView(Frame *)> frame_view;
     // The page was laid out anew or scrolled: its documents are told (resize, scroll, the observers).
     std::function<void()> laid_out;
+    std::function<void(Frame *)> new_document;     // parsed; none of its scripts ran
+    std::function<void(Frame *)> wait_for_styles;  // before a script of its markup runs
     // In a text field: the place (UTF-16 units) nearest to a point of the frame's viewport; -1: none.
     std::function<int(Frame *, lxb_dom_node_t *, double x, double y)> caret_at;
+    std::function<lxb_dom_node_t *(Frame *, double x, double y)> element_at;  // on top at a point of the frame's viewport
     std::function<void(Frame *, lxb_dom_node_t *, const std::string &)> show_message;  // beside a control, for a while
     // <canvas>: text in the page's fonts, colours only the layout knows, an image that has loaded.
     std::function<canvas::TextSize(Frame *, const canvas::Font &, const std::string &, float, std::vector<canvas::Glyph> *)> canvas_text;
