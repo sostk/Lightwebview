@@ -92,6 +92,9 @@ class MediaHost {
 struct Options {
     std::string user_agent =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+    // Another user agent for some main documents and all they load (a site's version for TVs, say), by the address
+    // asked for; "" for the one above. Engine thread, as the load begins.
+    std::function<std::string(const std::string &url)> user_agent_for;
     std::vector<std::pair<std::string, std::string>> headers;  // extra headers for the first document
     int timeout_ms = 20000;         // load(): whole load, scripts and timers included; open(): the first document
     int script_timeout_ms = 10000;  // open(): longest a single script, task or timer may run

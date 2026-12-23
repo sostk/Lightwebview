@@ -39,6 +39,7 @@ class Viewer : public wnk::app::Delegate {
         wnk::app::Context *c = &ctx;
         config.on_back_at_start = [c] { c->quit("back at the first page"); };
         web_ = &ctx.ui().root().add<lwv::WebView>(ctx, config);
+        web_->set_page_keys(param(params, "keys") == "page");
         ctx.ui().focus(web_);
     }
 

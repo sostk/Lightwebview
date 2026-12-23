@@ -2147,6 +2147,11 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     f->own_origin = f->sandbox_origin || url.rfind("data:", 0) == 0;
     if (f == main) main_html = srcdoc != nullptr ? std::make_shared<const std::string>(*srcdoc) : nullptr;
     const bool top = f == main && interactive;
+    if (f == main && opt.user_agent_for) {
+        if (usual_user_agent.empty()) usual_user_agent = opt.user_agent;
+        const std::string other = opt.user_agent_for(url);
+        opt.user_agent = other.empty() ? usual_user_agent : other;
+    }
     if (top && opt.on_load_started) opt.on_load_started(url);
     if (srcdoc != nullptr) {
         html = *srcdoc;

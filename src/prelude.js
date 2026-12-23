@@ -711,19 +711,19 @@
     return Math.max(0, Math.min(v.length, at));
   };
   const changed = (el) => { const f = fields.get(el); if (f && f.edited) { f.edited = false; dispatch(el, new Event('change', { bubbles: true })); } };
-  const keyCodes = { Enter: 13, Backspace: 8, Delete: 46, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, Unidentified: 229 };
+  const keyCodes = { Enter: 13, Backspace: 8, Delete: 46, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, GoBack: 461, Unidentified: 229 };
   // On an American keyboard: [key, its code, with Shift]
   const signKeys = { ' ': ['Space', 32], '-': ['Minus', 189, '_'], '=': ['Equal', 187, '+'], '[': ['BracketLeft', 219, '{'], ']': ['BracketRight', 221, '}'], '\\': ['Backslash', 220, '|'],
     ';': ['Semicolon', 186, ':'], "'": ['Quote', 222, '"'], ',': ['Comma', 188, '<'], '.': ['Period', 190, '>'], '/': ['Slash', 191, '?'], '`': ['Backquote', 192, '~'] };
   const charKeys = new Map();
   for (const k in signKeys) { const [code, n, up] = signKeys[k]; charKeys.set(k, [code, n, false]); if (up) charKeys.set(up, [code, n, true]); }
   [...')!@#$%^&*('].forEach((c, i) => { charKeys.set(String(i), ['Digit' + i, 48 + i, false]); charKeys.set(c, ['Digit' + i, 48 + i, true]); });
-  const keyEvent = (target, type, key) => {
+  const keyEvent = (target, type, key, repeat = false) => {
     let code = key in keyCodes && key !== 'Unidentified' ? key : '', keyCode = keyCodes[key] || 0, shiftKey = false;
     if (/^[a-z]$/i.test(key)) { code = 'Key' + key.toUpperCase(); keyCode = key.toUpperCase().charCodeAt(0); shiftKey = key !== key.toLowerCase(); }
     else if (charKeys.has(key)) [code, keyCode, shiftKey] = charKeys.get(key);
     const char = type === 'keypress' ? (key === 'Enter' ? 13 : key.codePointAt(0)) : 0;
-    return dispatch(target, new KeyboardEvent(type, { key, code, keyCode: char || keyCode, charCode: char, shiftKey, bubbles: true, cancelable: true, composed: true, view: G }));
+    return dispatch(target, new KeyboardEvent(type, { key, code, keyCode: char || keyCode, charCode: char, shiftKey, repeat, bubbles: true, cancelable: true, composed: true, view: G }));
   };
   // Enter in a field: the form's first submit button is clicked; without one, the form is sent when this is its
   // only field.
@@ -6432,6 +6432,11 @@
       if (!(el === null || focusable(el) || native.elementScroll(el))) return;
       if (el && holdsText(el) && !field(el).placed) { field(el).placed = true; setCaret(el, rawText(el).length); }
       focusTo(el);
+    },
+    // A remote's key as it is, for pages made for TVs: '+' pressed, '=' held, '-' let go, then its name.
+    press(key) {
+      const target = focusedEl && focusedEl.isConnected ? focusedEl : document.body || document;
+      keyEvent(target, key[0] === '-' ? 'keyup' : 'keydown', key.slice(1), key[0] === '=');
     },
     // Up, Down, OK or Back in a field whose list of suggestions is open (it says so): the page's, if it takes it.
     suggest(name) {

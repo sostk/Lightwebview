@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html><head><title>page keys</title></head><body>
+<button onclick="console.log('clicked')">a button the remote would press</button>
+<script>
+// A page made for TVs moves its own focus: the remote's keys come as they are, and nothing else happens.
+for (const t of ['keydown', 'keyup']) addEventListener(t, e => console.log([t, e.key, e.keyCode, e.repeat, e.target.localName].join()));
+onscroll = () => console.log('scrolled');
+</script></body></html>

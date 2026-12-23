@@ -3779,6 +3779,14 @@ void Page::edit_key(const std::string &key) {
     impl_->call("key", JS_NewStringLen(f->ctx, key.data(), key.size()), f);
 }
 
+void Page::press_key(const std::string &key, Press press) {
+    impl_->end_message();
+    Frame *f = impl_->active_frame();
+    if (f == nullptr || f->ctx == nullptr) return;
+    const std::string k = (press == Press::Down ? '+' : press == Press::Held ? '=' : '-') + key;
+    impl_->call("press", JS_NewStringLen(f->ctx, k.data(), k.size()), f);
+}
+
 // --- a <select>'s open list --------------------------------------------------------------------------
 // Drawn here rather than as elements, which the page's scripts would see. Its rows are sized for a TV.
 

@@ -42,6 +42,8 @@ namespace lwv {
 struct WebViewConfig {
     std::string url;                 // opened as soon as the view has a size; empty: nothing until load()
     std::string user_agent;          // empty: a current desktop Chrome on Linux
+    // Another user agent for some pages (engine thread, by the address, as a load begins): "" for user_agent.
+    std::function<std::string(const std::string &url)> user_agent_for;
     int viewport_width = 1280;       // CSS pixels across the view; the height follows the view's shape
     std::string regular_font;        // for sans-serif text; empty: Liberation Sans
     std::string bold_font;           // its bold; empty: regular_font
@@ -99,6 +101,10 @@ class WebView : public wnk::ui::View {
     void open_history(const PageHistory &history);
     // CSS pixels across the view: fewer make everything on the page larger. The page is laid out again.
     void set_viewport_width(int width);
+    // For a page made for TVs, which moves its own focus: the arrows, OK and Back go to it as keys (Back as
+    // webOS gives it, "GoBack", 461), and no focus ring is drawn. A pointer works as ever.
+    void set_page_keys(bool on);
+    bool page_keys() const { return page_keys_; }
     // Runs a script in the page; `done` (UI thread, may be empty) gets its value as JSON, or an error
     // starting with "Error:".
     void evaluate(const std::string &script, std::function<void(const std::string &)> done = {});
@@ -140,6 +146,7 @@ class WebView : public wnk::ui::View {
     struct Impl;
     WebViewConfig config_;
     std::string url_, title_;
+    bool page_keys_ = false;
     std::unique_ptr<Impl> impl_;
 };
 

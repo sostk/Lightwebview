@@ -259,6 +259,9 @@ class Page {
     bool focused_takes_lines();      // Enter is a new line in it
     void make_room_for_keyboard();   // scrolls the focused field to the upper part of the viewport, if it is lower
     void edit_key(const std::string &key);
+    // A remote's key given to the page as it is, for one made for TVs ("ArrowUp", "Enter", "GoBack").
+    enum class Press { Down, Held, Up };
+    void press_key(const std::string &key, Press press);
 
     // The open list of a <select>, drawn over the page (the list's ops are `fixed`). It opens on a click or
     // activate(); while it is open, clicks go to it. list_open(): any thread; the rest: engine thread.

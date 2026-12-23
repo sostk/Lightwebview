@@ -733,6 +733,8 @@ void WebView::open_history(const PageHistory &history) {
     impl_->engine->post([e, history] { e->browser().open_history(history); });
 }
 
+void WebView::set_page_keys(bool on) { page_keys_ = on; }
+
 void WebView::set_viewport_width(int width) {
     width = std::max(1, width);
     if (config_.viewport_width == width) return;
@@ -767,6 +769,7 @@ void WebView::layout_content(wnk::ui::Ui &ui, const wnk::Rect &content) {
     // Pages pick their player by browser: a current desktop Chrome plays HLS natively (Chrome 142 and
     // later), which is what the kit gives a page with no MediaSource.
     opt.user_agent = config_.user_agent.empty() ? kDefaultUserAgent : config_.user_agent;
+    opt.user_agent_for = config_.user_agent_for;
     opt.load_images = config_.load_images;
     opt.block_regex = config_.block_regex;
     opt.on_request = config_.on_request;
@@ -949,7 +952,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
         if (op.clipped) r.pop_clip();
     }
     // The remote's focus ring, while this view has the kit's focus and the remote (not a pointer) is used.
-    if (ui.focused() == this && !ui.pointer_active() && !page->list_open()) {
+    if (ui.focused() == this && !ui.pointer_active() && !page->list_open() && !page_keys_) {
         auto fl = page->focus_list();
         impl_->sync_focus(*fl);
         if (const auto *f = impl_->focused_in(*fl)) {
@@ -1077,6 +1080,24 @@ bool WebView::on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) {
         }
         if (rows != 0) {
             if (e.phase != P::Release) impl_->engine->post([page, rows] { page->list_move(rows); });
+            return true;
+        }
+    }
+    if (page_keys_ && !impl_->editing) {
+        const char *key = nullptr;
+        switch (e.action) {
+            case A::Up: key = "ArrowUp"; break;
+            case A::Down: key = "ArrowDown"; break;
+            case A::Left: key = "ArrowLeft"; break;
+            case A::Right: key = "ArrowRight"; break;
+            case A::Confirm: key = ui.pointer_active() ? nullptr : "Enter"; break;
+            case A::Back: key = "GoBack"; break;
+            default: break;
+        }
+        if (key != nullptr) {
+            using Press = render::Page::Press;
+            const Press press = e.phase == P::Release ? Press::Up : e.phase == P::Repeat ? Press::Held : Press::Down;
+            impl_->engine->post([page, k = std::string(key), press] { page->press_key(k, press); });
             return true;
         }
     }

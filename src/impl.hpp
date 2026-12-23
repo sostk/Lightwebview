@@ -212,6 +212,7 @@ struct Browser::Impl {
     ~Impl();
 
     Options opt;
+    std::string usual_user_agent;  // while opt.user_agent_for gives others
     JSRuntime *rt = nullptr;
     std::shared_ptr<void> parser;  // lxb_html_parser_t: one for every frame's document, its buffers are 1 MB
     JSClassID node_class = 0;

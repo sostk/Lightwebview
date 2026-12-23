@@ -373,6 +373,9 @@ Other classes on an element go through litehtml's `change_classes`: the rules th
 before and after, and the elements that differ are styled again in place. Elements a `:first-child`, `+` or `:has()`
 rule matches differently after others came or went are made again, not the page. `LWV_PROF=1` says why a page was built whole.
 
+**Pages made for TVs.** `WebViewConfig::user_agent_for` names another user agent for some main documents (and what they
+load); `WebView::set_page_keys` gives such a page the remote's keys as they are, since it moves its own focus.
+
 **Only what is near the screen is drawn.** The display list holds three screens above and below the scroll position
 (`Page::Impl::window_top`, `kAround`); litehtml skips what lies outside. When less than one and a half are left,
 `Page::nears_edge()` says so and `update()` records the same page again further on, with no layout and no new focus
