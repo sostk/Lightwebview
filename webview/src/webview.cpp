@@ -362,7 +362,11 @@ class Engine {
                 return;
             }
         }
-        browser_->post(std::move(fn));
+        // What the user or the app asks for shows at once, however long the last update took.
+        browser_->post([this, fn = std::move(fn)] {
+            fn();
+            hurry_ = true;
+        });
     }
 
     Browser &browser() { return *browser_; }  // engine thread
@@ -419,7 +423,7 @@ class Engine {
                 drawn = now;
                 if (page_->update_canvases()) ctx_.dispatcher().post([] {});
             }
-            if (now - last >= gap) {
+            if (now - last >= gap || hurry_.exchange(false)) {
                 last = now;
                 if (page_->update()) {
                     ctx_.dispatcher().post([] {});  // wakes the UI to draw it
@@ -474,6 +478,7 @@ class Engine {
     Options opt_;
     std::thread thread_;
     std::atomic<bool> quit_{false};
+    std::atomic<bool> hurry_{false};  // update without the usual gap
     std::unique_ptr<Browser> browser_;
     std::unique_ptr<render::Page> page_;
     std::string title_;

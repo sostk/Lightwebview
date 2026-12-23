@@ -180,7 +180,7 @@ struct Page::Impl {
     std::unordered_map<std::string, litehtml::uint_ptr> svg_ids;
     std::shared_ptr<const Image> decode(const std::string &bytes);
 
-    uint64_t seen_dom = ~0ull, seen_epoch = ~0ull;
+    uint64_t seen_dom = ~0ull, seen_epoch = ~0ull, seen_focus = 0;
     bool relayout = false;  // an image arrived
     bool rerecord = false;  // an element was scrolled: drawn again as it is laid out
     std::vector<std::pair<Frame *, lxb_dom_node_t *>> scrolled;  // those whose scroll events are due
@@ -731,15 +731,16 @@ class View : public litehtml::document_container {
         return units;
     }
     // litehtml's focus follows the document's: the caret, :focus, :focus-visible and :focus-within.
-    void sync_focus() {
-        if (!doc_) return;
+    // True when that changed how something looks.
+    bool sync_focus() {
+        if (!doc_) return false;
         focus_node_ = frame_->focused;
         litehtml::element::ptr el;
         if (frame_->focused != nullptr) {
             auto it = el_of_.find(frame_->focused);
             if (it != el_of_.end()) el = it->second;
         }
-        if (doc_->get_focused_element() != el) doc_->set_focus(el, true, [](const litehtml::position &) {});  // and :focus styles, laid out
+        return doc_->get_focused_element() != el && doc_->set_focus(el, true, [](const litehtml::position &) {});  // and :focus styles, laid out
     }
 
     // For rect_of over many nodes: the offsets of shared ancestors, worked out once (litehtml's
@@ -2454,7 +2455,10 @@ bool View::update() {
             if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
                 if (++count > most) return false;
                 if (n->local_name == LXB_TAG_STYLE || n->local_name == LXB_TAG_LINK) styles_touched = true;
-                if (auto sr = frame_->shadow_roots.find(n); sr != frame_->shadow_roots.end()) stack.push_back(sr->second);
+                if (auto sr = frame_->shadow_roots.find(n); sr != frame_->shadow_roots.end()) {
+                    stack.push_back(sr->second);
+                    if (frame_->adopted_css.count(sr->second)) styles_touched = true;
+                }
             }
             for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) stack.push_back(c);
         }
@@ -4094,7 +4098,7 @@ Page::~Page() {
 void Page::Impl::lay_out_for_script(Frame *f) {
     if (in_script || f == nullptr || f->doc == nullptr || b.main == nullptr || b.main->doc == nullptr) return;
     auto v = views.find(f);
-    const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && !relayout && v != views.end();
+    const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && seen_focus == b.focus_version && !relayout && v != views.end();
     if (current) return;
     const auto t0 = std::chrono::steady_clock::now();
     script_layout_ms = std::min(400.0, script_layout_ms + std::chrono::duration<double, std::milli>(t0 - script_layout_at).count() / 4);
@@ -4173,6 +4177,13 @@ bool Page::update() {
         }
     }
     if (p.message && std::chrono::steady_clock::now() >= p.message->until) p.end_message();
+    if (p.seen_focus != p.b.focus_version) {
+        p.seen_focus = p.b.focus_version;
+        p.focus_dirty = true;
+        if (p.seen_dom == p.b.dom_version && !p.relayout)
+            for (auto &[f, v] : p.views)
+                if (v->sync_focus()) p.rerecord = true;
+    }
     if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) {
         if (!p.list_dirty) return false;
         DisplayList dl = *display_list();  // the page as it was, with the list as it is now

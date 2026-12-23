@@ -1,0 +1,160 @@
+After the focus or the pointer moved, only selectors that test such a state are matched again. set_focus says whether
+a style changed. What makes a stacking context counts for the layout.
+
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -1088,6 +1088,8 @@
+     add_int("overflow_y", static_cast<int>(m_overflow_y));
+     add_int("container_type", static_cast<int>(m_container_type));
+     add("z_index", m_z_index.to_string());
++    // what makes a stacking context, which layout gathers
++    add_int("context", m_opacity < 1.0f || !m_filter.empty() || !m_mask.is_empty());
+     add_int("transform_count", static_cast<int>(m_transform.size()));
+     for(const auto& length : m_transform)
+     {
+--- a/src/css_selector.cpp
++++ b/src/css_selector.cpp
+@@ -8,7 +8,33 @@
+ namespace litehtml
+ {
+ 
+-    void css_selector::calc_specificity()
++    bool css_selector::has_state() const
++{
++    if(m_has_state < 0)
++    {
++        m_has_state = 0;
++        for(const css_selector* s = this; s && !m_has_state; s = s->m_left.get())
++        {
++            for(const auto& attr : s->m_right.m_attrs)
++            {
++                if(attr.type == select_pseudo_class && is_one_of(attr.name, _hover_, _active_, _focus_, _focus_visible_, _focus_within_))
++                {
++                    m_has_state = 1;
++                }
++                for(const auto& inner : attr.selector_list)
++                {
++                    if(inner->has_state())
++                    {
++                        m_has_state = 1;
++                    }
++                }
++            }
++        }
++    }
++    return m_has_state != 0;
++}
++
++void css_selector::calc_specificity()
+     {
+         if(m_right.m_tag != star_id)
+         {
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1483,11 +1483,8 @@
+         {
+             return false;
+         }
+-        if(redraw_box)
+-        {
+-            update_styles(redraw_box);
+-        }
+-        return true;
++        // Whether a style changed, not only what is focused
++        return redraw_box ? update_styles(redraw_box, true) : true;
+     }
+ 
+     bool document::set_pointer(const element::ptr& over, const element::ptr& pressed,
+@@ -1516,7 +1513,7 @@
+         };
+         hold(m_hovered, over, _hover_);
+         hold(m_pressed, pressed, _active_);
+-        return changed && update_styles(redraw_box);
++        return changed && update_styles(redraw_box, true);
+     }
+ 
+     bool document::is_focusable(const element::ptr& el) const
+@@ -1892,9 +1889,10 @@
+         }
+     }
+ 
+-    bool document::update_styles(const std::function<void(const position&)>& redraw_box)
++    bool document::update_styles(const std::function<void(const position&)>& redraw_box, bool state_only)
+     {
+         styles_update update;
++        update.state_only = state_only;
+         const bool    changed = m_root->find_styles_changes(redraw_box, update);
+         if(changed && resolve_generated_quotes())
+         {
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -198,10 +198,14 @@
+         return ret;
+     }
+ 
+-    bool element::requires_styles_update()
++    bool element::requires_styles_update(bool state_only)
+     {
+         for(const auto& used_style : m_used_styles)
+         {
++            if(state_only && !used_style->m_selector->has_state())
++            {
++                continue;
++            }
+             if(used_style->m_selector->is_media_valid())
+             {
+                 int res = select(*(used_style->m_selector), true);
+@@ -248,7 +252,7 @@
+ 
+         bool ret = false;
+ 
+-        if(requires_styles_update())
++        if(requires_styles_update(update.state_only))
+         {
+             const size_t  first_changed_render = update.changed_renders.size();
+             const pixel_t old_outline_extent   = css().outline_extent();
+--- a/include/litehtml/css_selector.h
++++ b/include/litehtml/css_selector.h
+@@ -228,6 +228,11 @@
+         void set_tree(int tree);
+         bool is_media_valid() const;
+         void add_media_to_doc(document* doc) const;
++        // Whether it tests anywhere what the user's doing changes: :hover, :active, :focus and its kin.
++        bool has_state() const;
++
++      private:
++        mutable signed char m_has_state = -1; // not known yet
+     };
+ 
+     inline bool css_selector::is_media_valid() const
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -285,7 +285,7 @@
+         void         create_node(void* gnode, elements_list& elements, bool parseTextNode, bool process_root,
+                                  const std::string* source);
+         bool         update_media_lists(const media_features& features);
+-        bool         update_styles(const std::function<void(const position&)>& redraw_box);
++        bool         update_styles(const std::function<void(const position&)>& redraw_box, bool state_only = false);
+         bool         change_focus(const std::shared_ptr<element>& el, bool focus_visible);
+         bool         is_focusable(const std::shared_ptr<element>& el) const;
+         void         collect_tabbable(const std::shared_ptr<element>& el, bool inert,
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -275,7 +275,7 @@
+         std::tuple<element::ptr, element::ptr, element::ptr> split_inlines();
+         virtual std::shared_ptr<render_item> create_render_item(const std::shared_ptr<render_item>& parent_ri);
+ 
+-        bool requires_styles_update();
++        bool requires_styles_update(bool state_only = false);
+         void add_render(const std::shared_ptr<render_item>& ri);
+         bool find_styles_changes(const std::function<void(const position&)>& redraw_box,
+                                  bool*                                       render_tree_changed = nullptr);
+@@ -314,6 +314,8 @@
+         bool render_tree_changed = false;
+         // A property that can change layout changed; the affected subtrees must be laid out again.
+         bool layout_changed = false;
++        // Only pseudo-classes of the user's doing (:focus, :hover, ...) changed: other selectors match as they did.
++        bool state_only = false;
+         // Elements whose computed style changed.
+         std::vector<element::ptr> changed_elements;
+         // Render items of the elements whose computed style changed. They are reported before the

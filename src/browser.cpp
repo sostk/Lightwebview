@@ -856,9 +856,14 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             // The focused element (null: none); both are drawn again (caret, focus ring).
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             if (n == f->focused) return JS_UNDEFINED;
-            if (f->focused != nullptr) b->node_changed(f, f->focused);
+            const auto drawn = [&](lxb_dom_node_t *e) {  // what draws itself differently with the focus: a caret, a player's controls
+                static const std::set<std::string> kinds{"input", "textarea", "select", "video", "audio"};
+                if (e != nullptr && kinds.count(tag_name(e))) b->node_changed(f, e);
+            };
+            drawn(f->focused);
             f->focused = n;
-            if (n != nullptr) b->node_changed(f, n);
+            drawn(n);
+            ++b->focus_version;
             return JS_UNDEFINED;
         }
         case N_STORAGE: {

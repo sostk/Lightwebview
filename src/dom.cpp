@@ -799,9 +799,14 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
         }
         case M_ADOPTED_CSS: {
             const std::string css = arg(0);
+            const auto had = f->adopted_css.find(n);
+            if (had == f->adopted_css.end() ? css.empty() : had->second == css) return JS_UNDEFINED;
             if (css.empty()) f->adopted_css.erase(n);
             else f->adopted_css[n] = css;
-            f->browser->dom_changed(f);
+            // A shadow root's: only its tree looks different (and if no tree had such styles, View::update sees that).
+            const auto host = shadow_hosts().find(n);
+            if (host == shadow_hosts().end()) f->browser->dom_changed(f);
+            else if (is_connected(host->second)) f->browser->node_changed(f, host->second);
             return JS_UNDEFINED;
         }
         default: return JS_UNDEFINED;
