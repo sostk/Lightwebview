@@ -180,6 +180,13 @@ CASES = [
       r"in lit 220x18 220x18\n",
       r"later 130x20 210x20 \| 130x20 210x25 \| 240x18 240x18 \| 100x10 307x50\n",
       r"open true 88x18\n"]),
+    # Grid items that span tracks (Chrome's numbers).
+    ("grid-span.html", "wait@800,F13", [r"grid 1: 600x300 0,0,571,20 571,0,29,300 0,20,571,20 0,40,571,260\n",
+      r"grid 2: 600x300 0,0,500,100 500,0,100,300 0,100,500,100 0,200,500,100\n",
+      r"grid 3: 600x40 0,0,600,20 0,20,9,20 9,20,583,20 592,20,8,20\n",
+      r"grid 4: 600x300 0,0,304,300 304,280,296,20\n",
+      r"grid 5: 260x40 0,0,260,20 0,20,9,20 9,20,251,20\n",
+      r"grid 6: 600x300 290,0,310,300 0,0,290,20 0,20,290,260 0,280,290,20\n"]),
     # The bundled families in their styles, then pages' own fonts in each format (widths as Chrome has them, but
     # for kerning; "Fits" is Arial, which Chrome on Linux has not).
     ("fonts.html", "wait@1200,F13", [r"fonts: 242\.2x\S+ 200\.1x\S+ 112\.2x\S+ 103\.4x\S+ 113\.3x\S+ 186\.1x\S+ 103\.9x\S+ 101\.6x\S+ 101\.7x\S+ 192\.0x\S+ 132\.0x\S+ 156\.0x\S+ 211\.2x\S+ 191\.6x"]),

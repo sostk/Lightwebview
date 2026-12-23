@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- Grid items that span tracks: across a flexible one only it grows; others are sized by the smaller spans first. -->
+<style>body{margin:0;font:16px/20px sans-serif} .g{display:grid;width:600px} .g>*{background:#cde} .t{height:300px}</style>
+<div class="g" style="grid-template:min-content min-content 1fr/1fr min-content"><b>a</b><i class="t" style="grid-area:1/2/4/3">side</i><u>b</u><s>c</s></div>
+<div class="g" style="grid-template-rows:auto auto auto;grid-template-columns:1fr 100px"><b>a</b><i class="t" style="grid-area:1/2/4/3">side</i><u>b</u><s>c</s></div>
+<div class="g" style="grid-template-columns:auto 1fr auto;justify-content:start"><i style="grid-column:1/4;white-space:nowrap">a long text that goes across all three of them</i><b>a</b><u>b</u><s>c</s></div>
+<div class="g" style="grid-template-rows:1fr 2fr auto"><i class="t" style="grid-area:1/1/4/2">all</i><b style="grid-area:3/2">x</b></div>
+<div class="g" style="width:max-content;grid-template-columns:auto 1fr"><i style="grid-column:1/3;white-space:nowrap">across an auto and a flexible column</i><b>a</b><u>b</u></div>
+<div class="g" style="grid-template-rows:min-content minmax(0,1fr) auto"><i class="t" style="grid-area:1/2/4/3">side</i><b>a</b><u>b</u><s>c</s></div>
+<script>
+let k = 0;
+for (const g of document.querySelectorAll('.g')) { const o = g.getBoundingClientRect(); console.log('grid ' + ++k + ': ' + Math.round(o.width) + 'x' + Math.round(o.height) + ' ' + [...g.children].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y - o.y, r.width, r.height].map(Math.round).join(','); }).join(' ')); }
+</script>

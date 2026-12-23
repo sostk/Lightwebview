@@ -1,0 +1,196 @@
+Grid items spanning tracks: sized after those spanning fewer, and across flexible tracks only those grow (CSS Grid 12.5, 12.7).
+
+--- a/src/render_grid.cpp
++++ b/src/render_grid.cpp
+@@ -91,13 +91,55 @@
+             return tracks;
+         }
+ 
++        bool is_flexible(const grid_track_size& definition)
++        {
++            return definition.max.type == grid_breadth_type::fraction && definition.max.fraction > 0;
++        }
++        bool crosses_flexible(const std::vector<track_state>& tracks, int first, int last)
++        {
++            for(int index = first; index < last; ++index)
++            {
++                if(is_flexible(tracks[static_cast<size_t>(index)].definition))
++                {
++                    return true;
++                }
++            }
++            return false;
++        }
++        // The order items are sized in: those of one track first, then by how many they span, and those that cross
++        // flexible tracks last.
++        std::vector<size_t> sizing_order(const std::vector<track_state>& tracks, const std::vector<grid_area>& areas,
++                                         const grid_area& bounds, bool columns)
++        {
++            std::vector<std::pair<int, size_t>> order;
++            for(size_t index = 0; index < areas.size(); ++index)
++            {
++                const int first = columns ? areas[index].column_start - bounds.column_start
++                                          : areas[index].row_start - bounds.row_start;
++                const int last  = columns ? areas[index].column_end - bounds.column_start
++                                          : areas[index].row_end - bounds.row_start;
++                const int span  = last - first;
++                order.emplace_back(span > 1 && crosses_flexible(tracks, first, last) ? 1 << 20 : span, index);
++            }
++            std::stable_sort(order.begin(), order.end(),
++                             [](const auto& a, const auto& b) { return a.first < b.first; });
++            std::vector<size_t> result;
++            for(const auto& item : order)
++            {
++                result.push_back(item.second);
++            }
++            return result;
++        }
++
+         void add_contribution(std::vector<track_state>& tracks, int first, int last, pixel_t contribution, pixel_t gap,
+                               pixel_t available, bool definite, bool max_content_only = false,
+                               bool max_intrinsic = false, bool skip_automatic_minimum = false)
+         {
++            // What an item asks for across flexible tracks is theirs alone (CSS Grid 12.5, step 4), by their factors.
++            const bool flexible = crosses_flexible(tracks, first, last);
+             const auto eligible = [&](const grid_track_size& definition) {
+                 const auto type = definition.min.type;
+-                return (type != grid_breadth_type::length || (definition.min.length.has_percentage() && !definite)) &&
++                return (!flexible || is_flexible(definition)) && (type != grid_breadth_type::length || (definition.min.length.has_percentage() && !definite)) &&
+                        (!max_content_only || type == grid_breadth_type::max_content) &&
+                        (!max_intrinsic || definition.max.type != grid_breadth_type::min_content) &&
+                        (!skip_automatic_minimum || type != grid_breadth_type::automatic);
+@@ -106,10 +148,15 @@
+             {
+                 pixel_t current  = gap * std::max(0, last - first - 1);
+                 int     growable = 0;
++                float   factors  = 0;
+                 for(int index = first; index < last; ++index)
+                 {
+                     auto& track  = tracks[static_cast<size_t>(index)];
+                     current     += track.size;
++                    if(flexible && eligible(track.definition))
++                    {
++                        factors += track.definition.max.fraction;
++                    }
+                     bool capped  = track.definition.min.type == grid_breadth_type::automatic &&
+                                    (track.definition.max.type == grid_breadth_type::length ||
+                                     (max_intrinsic && track.definition.max.type == grid_breadth_type::fit_content)) &&
+@@ -140,6 +187,9 @@
+                     {
+                         auto limit = breadth_length(track.definition.max, available, definite);
+                         track.size = std::min(track.size + addition, std::max(track.size, limit));
++                    } else if(factors > 0)
++                    {
++                        track.size += (contribution - current) * (track.definition.max.fraction / factors);
+                     } else
+                     {
+                         track.size += addition;
+@@ -148,9 +198,46 @@
+             }
+         }
+ 
++        // Without a definite size of the grid, flexible tracks are as large as what crosses them needs (CSS Grid 12.7.1).
++        // The others must have their sizes by now.
++        void add_flexible_contribution(std::vector<track_state>& tracks, int first, int last, pixel_t contribution,
++                                       pixel_t gap)
++        {
++            pixel_t left    = contribution - gap * std::max(0, last - first - 1);
++            float   factors = 0;
++            for(int index = first; index < last; ++index)
++            {
++                const auto& track = tracks[static_cast<size_t>(index)];
++                if(is_flexible(track.definition))
++                {
++                    factors += track.definition.max.fraction;
++                } else
++                {
++                    left -= std::max(track.size, track.target);
++                }
++            }
++            if(factors <= 0 || left <= 0_px)
++            {
++                return;
++            }
++            for(int index = first; index < last; ++index)
++            {
++                auto& track = tracks[static_cast<size_t>(index)];
++                if(is_flexible(track.definition))
++                {
++                    track.target =
++                        std::max(track.target, left * (track.definition.max.fraction / std::max(1.0f, factors)));
++                }
++            }
++        }
++
+         void add_max_contribution(std::vector<track_state>& tracks, int first, int last, pixel_t contribution,
+                                   pixel_t gap, pixel_t available, bool definite, bool max_content_only)
+         {
++            if(last - first > 1 && crosses_flexible(tracks, first, last))
++            {
++                return;
++            }
+             for(int iteration = first; iteration < last; ++iteration)
+             {
+                 pixel_t current  = gap * std::max(0, last - first - 1);
+@@ -445,7 +532,8 @@
+             auto max_tracks = min_tracks;
+             // Percentages resolve against zero for intrinsic contributions.
+             const auto gap = css().get_column_gap().calc_percent(0_px);
+-            for(size_t index = 0; index < children.size(); ++index)
++            const auto order = sizing_order(max_tracks, areas, bounds, true);
++            for(size_t index : order)
+             {
+                 int first = areas[index].column_start - bounds.column_start;
+                 int last  = areas[index].column_end - bounds.column_start;
+@@ -458,7 +546,7 @@
+                 add_contribution(max_tracks, first, last, children[index]->get_intrinsic_max_size().width, gap, 0_px,
+                                  false, false, true);
+             }
+-            for(size_t index = 0; index < children.size(); ++index)
++            for(size_t index : order)
+             {
+                 int first = areas[index].column_start - bounds.column_start;
+                 int last  = areas[index].column_end - bounds.column_start;
+@@ -739,6 +827,12 @@
+                                      -bounds.column_start, false);
+             }
+         }
++        const auto rank = [&](const auto& item) { // as sizing_order()
++            const int span = item.last - item.first;
++            return span > 1 && crosses_flexible(columns, item.first, item.last) ? 1 << 20 : span;
++        };
++        std::stable_sort(column_items.begin(), column_items.end(),
++                         [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+         for(const auto& contribution : column_items)
+         {
+             int first = contribution.first;
+@@ -846,7 +940,12 @@
+                 add_contribution(rows, first, last, contribution, row_gap, height, definite_height);
+             }
+             add_max_contribution(rows, first, last, contribution, row_gap, height, definite_height, false);
++            if(!stretch_rows)
++            {
++                add_flexible_contribution(rows, first, last, contribution, row_gap);
++            }
+         };
++        std::vector<pixel_t> automatic_minimums(children.size(), 0_px);
+         for(size_t index = 0; index < children.size(); ++index)
+         {
+             int  first      = areas[index].column_start - bounds.column_start;
+@@ -865,10 +964,14 @@
+                 automatic_minimum = children[index]->height();
+             }
+             children[index]->render(0_px, 0_px, self_size.new_width(area_width), fmt_ctx);
+-            if(!subgrid_rows)
++            automatic_minimums[index] = automatic_minimum;
++        }
++        if(!subgrid_rows)
++        {
++            for(size_t index : sizing_order(rows, areas, bounds, false))
+             {
+                 add_row_item(children[index], areas[index].row_start - bounds.row_start,
+-                             areas[index].row_end - bounds.row_start, automatic_minimum);
++                             areas[index].row_end - bounds.row_start, automatic_minimums[index]);
+             }
+         }
+         auto align = css().get_flex_align_content();
