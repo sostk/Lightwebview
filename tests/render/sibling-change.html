@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<title>siblings come and go</title>
+<!-- Rules by place and :has() when children come and go: each square is to be green at the end -->
+<style>
+body { margin: 0; } p { position: absolute; top: 20px; margin: 0; width: 60px; } p i { display: block; width: 60px; height: 20px; background: #c00; }
+#a i { background: #080; } #a i:last-child { background: #00c; } #a i:first-child { background: #0cc; }
+#b i:nth-child(2n) { background: #080; } #b i:nth-child(2n+1) { background: #cc0; }
+#c b + i { background: #080; } #d:has(b) i { background: #080; } #e:has(b) + p i { background: #080; }
+</style>
+<p id="a" style="left:20px"><i></i><i></i></p>
+<p id="b" style="left:100px"><i></i><i></i><i></i></p>
+<p id="c" style="left:180px"><i></i></p>
+<p id="d" style="left:260px"><i></i></p>
+<p id="e" style="left:340px"></p><p style="left:420px"><i></i></p>
+<script>
+setTimeout(() => {
+  const el = (t) => document.createElement(t), $ = (i) => document.getElementById(i);
+  $('a').append(el('i')); $('a').prepend(el('i')); $('b').firstChild.remove();
+  $('c').prepend(el('b')); $('d').append(el('b')); $('e').append(el('b'));
+  setTimeout(() => console.log('changed'), 300);
+}, 500);
+</script>

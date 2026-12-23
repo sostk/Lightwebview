@@ -469,7 +469,7 @@ class View : public litehtml::document_container {
 
     // Builds the tree again if the DOM changed and lays it out at `width`. True if anything was redone.
     bool ensure(float width, float viewport_height) {
-        bool redo = false;
+        bool redo = false, looks = false;  // laid out again; only styled again
         if (frame_->doc == nullptr) {
             doc_.reset();
             return false;
@@ -483,7 +483,9 @@ class View : public litehtml::document_container {
             // would then stay.
             if (!whole && focus_node_ != frame_->focused && doc_->get_focused_element())
                 doc_->set_focus(nullptr, true, [](const litehtml::position &) {});
+            in_place_ = restyled_ = false;
             if (whole || !update()) {
+                in_place_ = false;
                 build();
                 ++page_.stats.builds;
                 page_.stats.build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -494,7 +496,8 @@ class View : public litehtml::document_container {
             built_version_ = frame_->dom_version;
             frame_->changes.clear();
             frame_->changes_all = false;
-            redo = true;
+            redo = !in_place_;
+            looks = looks || restyled_;
         }
         if (!doc_) return redo;
         if (redo || page_.relayout || width != width_ || viewport_height != vh_) {
@@ -509,8 +512,8 @@ class View : public litehtml::document_container {
         }
         sync_focus();
         sync_pointer();
-        if (redo) restore_scrolls();
-        return redo;
+        if (redo || looks) restore_scrolls();
+        return redo || looks;
     }
 
     // :hover and :active follow the pointer; true when that changed how something looks (it is laid out again).
@@ -1807,6 +1810,7 @@ class View : public litehtml::document_container {
     std::vector<FaceRule> faces_;  // the document's @font-face rules, as last built
     uint64_t faces_sig_ = 0;
     bool pointer_in_ = false;  // at the last sync_pointer()
+    bool in_place_ = false, restyled_ = false;  // what the last update() did: only styles, and whether any changed
     lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
     std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
@@ -2374,6 +2378,31 @@ bool View::update() {
                                                      "frame", "embed", "object", "select", "html", "head"};
         return kWhole.count(tag_name(n)) ? nullptr : n;
     };
+    // Other classes: the elements they matter to are styled again in place.
+    std::vector<std::pair<litehtml::element::ptr, std::string>> classes;
+    std::set<lxb_dom_node_t *> classed;
+    bool rest = false;
+    for (const auto &[node, change] : frame_->changes) {
+        const bool has_class = std::find(change.attrs.begin(), change.attrs.end(), "class") != change.attrs.end();
+        rest = rest || change.subtree || change.children || change.attrs.size() > (has_class ? 1 : 0);
+        if (!has_class || change.subtree || !is_connected(node)) continue;
+        const auto it = el_of_.find(node);
+        if (it == el_of_.end() || node->local_name == LXB_TAG_SVG || (it->second->parent() == nullptr && it->second != doc_->root())) {
+            rest = true;
+            continue;
+        }
+        classes.emplace_back(it->second, attr(node, "class"));
+        classed.insert(node);
+    }
+    if (!classes.empty()) {
+        bool changed = false;
+        if (!doc_->change_classes(classes, !rest, [](const litehtml::position &) {}, changed)) classed.clear(), rest = true;
+        else if (changed) restyled_ = true;
+    }
+    if (!rest) {
+        in_place_ = true;
+        return true;
+    }
     std::vector<lxb_dom_node_t *> wanted;
     std::set<lxb_dom_node_t *> relist_set;
     for (const auto &[node, change] : frame_->changes) {
@@ -2384,6 +2413,7 @@ bool View::update() {
             else wanted.push_back(node);
         }
         for (const std::string &a : change.attrs) {
+            if (a == "class" && classed.count(node)) continue;
             if (selector_attrs_.count(a)) {
                 // Selectors may test it on this element (and its descendants) and, through + and ~, on the
                 // siblings after it.
@@ -2673,8 +2703,36 @@ bool View::update() {
         if (!parent || !parent->replaceChild(sw.old, sw.el)) return fail(Why::Other);
         doc_->style_subtree(sw.el);
     }
+    // Those that match differently now are made again, with what is in them; for :has() also what follows them,
+    // which a rule may reach from there.
+    std::set<lxb_dom_node_t *> again;
     for (const auto &pr : probes) {
-        if (pr.test() != pr.before) return fail(pr.compound != nullptr ? Why::Has : Why::Siblings);
+        if (pr.test() == pr.before) continue;
+        const Why why = pr.compound != nullptr ? Why::Has : Why::Siblings;
+        const auto it = node_of_.find(pr.el.get());
+        if (it == node_of_.end() || !pr.el->parent()) return fail(why);
+        const auto own = el_of_.find(it->second);
+        if (own == el_of_.end() || own->second != pr.el || flat_parent(it->second) == nullptr) return fail(why);
+        again.insert(it->second);
+        if (pr.compound == nullptr) continue;
+        for (lxb_dom_node_t *s = it->second->next; s != nullptr; s = s->next)
+            if (el_of_.count(s)) again.insert(s);
+    }
+    for (auto it = again.begin(); it != again.end();) {
+        bool inside = false;
+        for (lxb_dom_node_t *p = flat_parent(*it); p != nullptr && !inside; p = flat_parent(p)) inside = again.count(p) != 0;
+        it = inside ? again.erase(it) : std::next(it);
+    }
+    for (lxb_dom_node_t *n : again)
+        if (!count_dom(n)) return fail(Why::Big);
+    for (lxb_dom_node_t *n : again) {
+        const auto old = el_of_[n];
+        auto el = make_element(n, in_pre_at(flat_parent(n)));
+        auto parent = old->parent();
+        if (!el || !parent) return fail(Why::Other);
+        forget(old);
+        if (!parent->replaceChild(old, el)) return fail(Why::Other);
+        doc_->style_subtree(el);
     }
     doc_->finish_updates();
     return true;

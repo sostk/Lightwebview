@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html class="start">
+<title>class changes</title>
+<!-- What a class that comes or goes restyles, in place: each square is to be green at the end -->
+<style>
+body { margin: 0; } i { display: block; position: absolute; top: 20px; width: 60px; height: 60px; background: #c00; }
+.dark .a { background: #080; }
+.b.on { background: #080; } .b { left: 100px; }
+.c { left: 180px; } .on + .c { background: #080; }
+html:not(.start) .d { background: #080; } .d { left: 260px; }
+.dark { --col: #080; --size: 60px; } .e { left: 340px; background: var(--col, #c00); width: var(--size, 10px); }
+.f { left: 420px; } .f.gone { background: #c00; } .f:not(.gone) { background: #080; }
+.g { left: 500px; display: none; } .dark .g { display: block; background: #080; }
+.h { left: 580px; width: 10px; } .h.wide { width: 60px; background: #080; }
+.i { left: 660px; } [class*="mark-"] { background: #080; }
+.j { left: 740px; } .j.on::before { content: ""; display: block; height: 60px; background: #080; }
+.k { left: 820px; background: #080 !important; } .k.on { background: #c00; }
+#l { left: 900px; background: #080; } .on.l { background: #c00; }
+.m { left: 980px; } .m.big b { display: block; height: 60px; background: #080; }
+.n { left: 1060px; } .n.first { background: #c00; } .n.second { background: #080; } 
+</style>
+<i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i><i class="e"></i><i class="f gone"></i><i class="g"></i>
+<i class="h"></i><i class="i"></i><i class="j"></i><i class="k"></i><i class="l" id="l"></i><i class="m"><b></b></i><i class="n"></i>
+<script>
+const q = (s) => document.querySelector(s), step = (f) => new Promise((r) => setTimeout(() => (f(), r()), 200));
+(async () => {
+  await step(() => { document.documentElement.className = 'dark'; });
+  await step(() => { q('.b').classList.add('on', 'unused'); });
+  await step(() => { q('.f').classList.remove('gone'); q('.h').classList.add('wide'); });
+  await step(() => { q('.i').classList.add('mark-1'); q('.j').classList.add('on'); q('.k').classList.add('on'); q('.l').classList.add('on'); });
+  await step(() => { q('.m').classList.add('big'); q('.n').classList.add('second'); });
+  await step(() => { q('.n').classList.add('first'); q('.b').classList.add('unused2'); });
+  console.log('wide', q('.h').getBoundingClientRect().width, getComputedStyle(q('.e')).width, 'done');
+})();
+</script>

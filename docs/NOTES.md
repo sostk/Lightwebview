@@ -365,3 +365,10 @@ open as it does for a page with only intervals. `tests/websocket_server.py` is t
 for speed and not against timing attacks from the same device. `crypto.html`'s answers come from Node.
 
 A rejected promise is reported after the waiting jobs have run, if nothing handles it by then.
+
+**What a change costs.** Moving the focus is not a change of content: `:focus` styles are matched again (only
+selectors that test such a state) and the page is laid out only if one of them moves something. What the user or the
+app asks for (`Engine::post`) shows at once; only a page's own changes wait three times what the last update took.
+Other classes on an element go through litehtml's `change_classes`: the rules that test those classes are matched
+before and after, and the elements that differ are styled again in place. Elements a `:first-child`, `+` or `:has()`
+rule matches differently after others came or went are made again, not the page. `LWV_PROF=1` says why a page was built whole.
