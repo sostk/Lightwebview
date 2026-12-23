@@ -2143,7 +2143,8 @@ class View : public litehtml::document_container {
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
     enum class Why { Style, Root, Big, Has, Siblings, Other };
-    bool fail(Why why);  // counts why a partial update could not be made; false
+    bool fail(Why why);
+    std::string changes_text() const;  // counts why a partial update could not be made; false
     void forget(const litehtml::element::ptr &el);  // drops a subtree from node_of_ and el_of_
     std::set<std::string> selector_attrs_;  // attribute names selectors test, from the last build
     uint64_t style_signature() const;        // of everything the page's styles come from
@@ -2425,6 +2426,21 @@ bool View::fail(Why why) {
     return false;
 }
 
+// What changed, for the timing log.
+std::string View::changes_text() const {
+    std::string d = "changes:";
+    for (const auto &[cn, ch] : frame_->changes) {
+        if (d.size() > 400) break;
+        d += " " + tag_name(cn);
+        const std::string c = attr(cn, "class");
+        if (!c.empty()) d += "." + c.substr(0, c.find(' '));
+        if (ch.subtree) d += "[subtree]";
+        if (ch.children) d += "[children]";
+        for (const auto &an : ch.attrs) d += "@" + an;
+    }
+    return d;
+}
+
 bool View::update() {
     if (frame_->changes.empty()) return true;  // only versions moved (nothing drawn changed)
     root_tree_.clear();
@@ -2512,7 +2528,10 @@ bool View::update() {
         if (fresh || a == nullptr) continue;  // (not drawn: display: none ancestors are still mapped)
         if (is_style_node(a)) return fail(Why::Style);
         litehtml::element::ptr el = el_of_[a];
-        if (!el->parent()) return fail(Why::Root);  // the root
+        if (!el->parent()) {  // the root
+            page_.stats.last_size = changes_text();
+            return fail(Why::Root);
+        }
         // Moved into a relisted parent: built there.
         if (lxb_dom_node_t *up = flat_parent(a)) {
             if (up->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) up = shadow_host(up);
@@ -2557,18 +2576,8 @@ bool View::update() {
         return true;
     };
     auto too_big = [&](lxb_dom_node_t *node) {
-        std::string d = "<" + tag_name(node) + " class=\"" + attr(node, "class").substr(0, 40) + "\"> of " +
-                        std::to_string(nodes_) + " elements; changes:";
-        for (const auto &[cn, ch] : frame_->changes) {
-            if (d.size() > 400) break;
-            d += " " + tag_name(cn);
-            const std::string c = attr(cn, "class");
-            if (!c.empty()) d += "." + c.substr(0, c.find(' '));
-            if (ch.subtree) d += "[subtree]";
-            if (ch.children) d += "[children]";
-            for (const auto &an : ch.attrs) d += "@" + an;
-        }
-        page_.stats.last_size = d;
+        page_.stats.last_size = "<" + tag_name(node) + " class=\"" + attr(node, "class").substr(0, 40) + "\"> of " +
+                                std::to_string(nodes_) + " elements; " + changes_text();
         return fail(Why::Big);
     };
     for (const auto &[node, el] : outer) {

@@ -466,7 +466,8 @@ class Engine {
                      static_cast<ull>(st.full_for_has - seen.full_for_has),
                      static_cast<ull>(st.full_for_siblings - seen.full_for_siblings),
                      static_cast<ull>(st.full_for_all - seen.full_for_all), static_cast<ull>(st.full_for_other - seen.full_for_other));
-            if (st.full_for_size != seen.full_for_size) WNK_LOGI(kCat, "prof: too big: %s", st.last_size.c_str());
+            if (st.full_for_size != seen.full_for_size || st.full_for_other != seen.full_for_other)
+                WNK_LOGI(kCat, "prof: last: %s", st.last_size.c_str());
         }
         seen = st;
     }
