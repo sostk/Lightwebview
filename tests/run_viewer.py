@@ -169,6 +169,17 @@ CASES = [
     # on the button that opened it, and OK opens it again.
     ("dialog.html", "wait@1000,Down,wait@200,Return,wait@400,Right,wait@200,Up,wait@200,Left,wait@200,Right,wait@200,Return,wait@400,Return,wait@400,F13",
      [r"open 490,310", r"click open\n", r"click no\n", r"returned no 0,0,0,0 open\n", r"open 490,310"]),
+    # Each tree's styles are its own; :host, ::slotted() and ::part() cross, the outer tree's rules winning (Chrome's numbers).
+    # Then a component more, a class on a host, a style in one tree.
+    ("shadow.html", "wait@1200,F13",
+     [r"page 100x10 110x10 100x10\n",
+      r"hosts 307x30 7px 309x50 9px 260x44\n",
+      r"in card 130x20 210x20 \| 130x20 210x25\n",
+      r"slotted 100x10 100x10 90x18 100x10 0x0\n",
+      r"in two 1260x18 1260x18 \| 200x20 210x20\n",
+      r"in lit 220x18 220x18\n",
+      r"later 130x20 210x20 \| 130x20 210x25 \| 240x18 240x18 \| 100x10 307x50\n",
+      r"open true 88x18\n"]),
     # The bundled families in their styles, then pages' own fonts in each format (widths as Chrome has them, but
     # for kerning; "Fits" is Arial, which Chrome on Linux has not).
     ("fonts.html", "wait@1200,F13", [r"fonts: 242\.2x\S+ 200\.1x\S+ 112\.2x\S+ 103\.4x\S+ 113\.3x\S+ 186\.1x\S+ 103\.9x\S+ 101\.6x\S+ 101\.7x\S+ 192\.0x\S+ 132\.0x\S+ 156\.0x\S+ 211\.2x\S+ 191\.6x"]),

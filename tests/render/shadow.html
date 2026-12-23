@@ -1,0 +1,37 @@
+<!DOCTYPE html><meta charset="utf-8">
+<!-- Styles keep to their tree: the page's out of shadow trees, a component's in its own, and what may cross. -->
+<style>
+body { margin: 10px } p { margin: 0; height: 10px; width: 100px } .a { width: 110px }
+x-card { display: block; width: 300px } x-card.wide { height: 50px }
+x-card::part(label) { width: 130px } x-card::part(label):first-child { height: 14px }
+x-two p { width: 777px } :host { width: 5px } b::before { content: "page" }
+</style>
+<p id="p1">page</p><p id="p2" class="a">page</p>
+<x-card id="c1"><p id="s1">slotted</p><p id="s2" slot="foot">named</p><i id="s3">more</i><u id="s5" slot="menu">menu</u></x-card>
+<x-card id="c2" class="wide" on></x-card>
+<x-two id="t1"></x-two>
+<x-lit id="l1"><p id="s4">in lit</p></x-lit><x-lit id="l2"></x-lit>
+<p id="p3">page</p>
+<script>
+const say = (...a) => console.log('shadow:', ...a);
+customElements.define('x-card', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML =
+  `<style>p { width: 200px; height: 20px } .a { width: 210px } :host { width: 400px; height: 30px; padding-left: 7px } :host([on]) { padding-left: 9px }
+  ::slotted(p) { width: 120px; height: 12px } slot[name=foot]::slotted(*) { height: 16px } :host(.wide) .a { height: 25px } :host p:first-of-type { margin-top: 3px }
+  div > ::slotted(i) { display: block; width: 90px } b::before { content: "card" } slot[name=menu] { display: none } :host([open]) slot[name=menu] { display: block; width: 88px }</style>
+  <p part="label big">label</p><p class="a">a</p><div><slot></slot></div><footer><slot name="foot"></slot></footer><b></b><slot name="menu"></slot>`; } });
+customElements.define('x-two', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = `<p>no styles</p><p class="a">none</p><x-card></x-card>`; } });
+const sheet = new CSSStyleSheet(); sheet.replaceSync(':host { display: block; width: 260px } p { width: 220px } ::slotted(p) { width: 140px }');
+customElements.define('x-lit', class extends HTMLElement { constructor() { super(); const r = this.attachShadow({ mode: 'open' }); r.adoptedStyleSheets = [sheet]; r.innerHTML = '<p>lit</p><slot></slot>'; } });
+const $ = (i) => document.getElementById(i), box = (e) => { const r = e.getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); };
+const inside = (i) => [...$(i).shadowRoot.querySelectorAll('p')].map(box).join(' ');
+const all = () => { say('page', ['p1', 'p2', 'p3'].map((i) => box($(i))).join(' ')); say('hosts', box($('c1')), getComputedStyle($('c1')).paddingLeft, box($('c2')), getComputedStyle($('c2')).paddingLeft, box($('l1')));
+  say('in card', inside('c1'), '|', inside('c2')); say('slotted', box($('s1')), box($('s2')), box($('s3')), box($('s4')), box($('s5')));
+  say('in two', inside('t1'), '|', [...$('t1').shadowRoot.querySelector('x-card').shadowRoot.querySelectorAll('p')].map(box).join(' ')); say('in lit', inside('l1'), inside('l2')); };
+all();
+setTimeout(() => { // later changes: one more card, a class on a host, a style in one tree only
+  const c = document.createElement('x-card'); c.id = 'c3'; document.body.append(c); $('c1').className = 'wide';
+  const s = document.createElement('style'); s.textContent = 'p { width: 240px !important }'; $('t1').shadowRoot.append(s);
+  say('later', inside('c3'), '|', inside('c1'), '|', inside('t1'), '|', box($('p1')), box($('c1')));
+  $('c1').setAttribute('open', ''); say('open', $('s5').getBoundingClientRect().width > 10, box($('c1').shadowRoot.querySelector('slot[name=menu]')));
+}, 200);
+</script>

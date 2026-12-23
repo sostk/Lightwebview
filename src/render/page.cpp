@@ -60,6 +60,8 @@ video, iframe, frame, embed, object { display: inline-block; }
 iframe { border: 2px inset #eee; }
 video { background: #000; }
 audio:not([controls]), noscript, template { display: none; }
+slot { display: contents; }
+[hidden] { display: none; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em; border: 3px solid #000; background: #fff; color: #000; }
 dialog:not([open]) { display: none; }
 [popover] { position: fixed; left: 0; top: 0; right: 0; bottom: 0; width: fit-content; height: fit-content; margin: auto; padding: 0.25em; border: 3px solid #000; background: #fff; color: #000; overflow: auto; }
@@ -357,6 +359,37 @@ std::string own_css(std::string css) {
     each("::backdrop", [&](char before) { return word(before) || before == ')' || before == ']' ? "+lwv-backdrop" : "lwv-backdrop"; });
     each(":popover-open", [](char) { return "[lwv-layer]"; });
     each(":modal", [](char) { return "[lwv-layer=modal]"; });
+    each(":defined", [](char) { return ":not(lwv-none)"; });
+    // What crosses from one node tree to another: litehtml knows these by the attributes make_element() gives
+    // (css_selector::set_tree in our patch).
+    auto calls = [&](const char *what, auto by) {  // by(where it starts, its argument) -> { from where, the text for it }
+        const size_t n = std::strlen(what);
+        for (size_t at = 0; (at = css.find(what, at)) != std::string::npos;) {
+            size_t end = at + n;
+            for (int depth = 1; end < css.size() && depth > 0; ++end) depth += css[end] == '(' ? 1 : css[end] == ')' ? -1 : 0;
+            const auto [from, to] = by(at, css.substr(at + n, end - 1 - at - n));
+            css.replace(from, end - from, to);
+            at = from + to.size();
+        }
+    };
+    using Swap = std::pair<size_t, std::string>;
+    calls(":host-context(", [](size_t at, const std::string &x) { return Swap{at, ":is(" + x + ",:is(" + x + ") *)[lwv-host]"}; });
+    calls(":host(", [](size_t at, const std::string &x) { return Swap{at, ":is(" + x + ")[lwv-host]"}; });
+    calls("::slotted(", [&css](size_t at, const std::string &x) {  // what is in a slot is its child here
+        const char before = at > 0 ? css[at - 1] : ' ';
+        const bool bare = std::isspace(static_cast<unsigned char>(before)) || std::strchr(",>+~{}(/", before) != nullptr;
+        return Swap{at, std::string(bare ? "slot" : "") + ">:is(" + x + ")[lwv-slotted]"};
+    });
+    calls("::part(", [](size_t at, const std::string &x) {
+        std::string out = " ";
+        for (size_t i = 0; i < x.size();) {
+            const size_t e = std::min(x.find_first_of(" \t\n", i), x.size());
+            if (e > i) out += "[lwv-part~=\"" + x.substr(i, e - i) + "\"]";
+            i = e + 1;
+        }
+        return Swap{at, out};
+    });
+    each(":host", [](char) { return "[lwv-host]"; });
     return css;
 }
 
@@ -1458,6 +1491,12 @@ class View : public litehtml::document_container {
         return false;
     }
     litehtml::element::ptr backdrop(lxb_dom_node_t *c);
+    int tree_id(lxb_dom_node_t *root) const;
+    int tree_of(lxb_dom_node_t *n) const;
+    int style_place(lxb_dom_node_t *c) const;
+    mutable std::map<std::string, int> tree_ids_;                     // by the trees' style sheets
+    mutable std::unordered_map<lxb_dom_node_t *, int> root_tree_;     // of the shadow roots, for the build at hand
+    std::set<std::pair<int, int>> styled_;                            // the style elements put in, by tree and place
     void gather_faces();
     std::vector<FaceRule> faces_;  // the document's @font-face rules, as last built
     uint64_t faces_sig_ = 0;
@@ -1742,6 +1781,8 @@ void View::build() {
     built_gen_ = frame_->generation;
     node_of_.clear();
     el_of_.clear();
+    root_tree_.clear();
+    styled_.clear();
     background_ = Color{255, 255, 255, 255};
     doc_ = std::make_shared<litehtml::document>(this);
     lxb_dom_node_t *root = lxb_dom_interface_node(frame_->doc);
@@ -1771,10 +1812,15 @@ void View::build() {
     add_children(html, top, false);
     // adoptedStyleSheets of the document and of shadow roots (":host" already rewritten by the prelude).
     std::string css;
+    std::set<int> adopted;
     for (const auto &[node, text] : frame_->adopted_css) {
-        (void)node;
-        css += "\n";
-        css += own_css(text);
+        if (node->type == LXB_DOM_NODE_TYPE_DOCUMENT) {
+            css += "\n";
+            css += own_css(text);
+        } else if (is_connected(node)) {
+            const int tree = tree_id(node);
+            if (adopted.insert(tree).second) doc_->add_stylesheet(own_css(text).c_str(), frame_->base_url.c_str(), "", nullptr, tree);
+        }
     }
     gather_faces();
     static const std::string agent = std::string(litehtml::master_css) + kAgentCss;
@@ -1799,6 +1845,7 @@ void View::build() {
     for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir", "lwv-layer"}) {
         selector_attrs_.insert(a);
     }
+    if (selector_attrs_.count("lwv-part")) selector_attrs_.insert("part");
     nodes_ = el_of_.size();
     style_sig_ = style_signature();
 }
@@ -1844,25 +1891,25 @@ void View::gather_faces() {
             faces_sig_ = faces_sig_ * 1099511628211ull ^ std::hash<std::string>()(s);
 }
 
-// FNV-1a over the <style> texts, the stylesheet <link>s and the adopted style sheets, in document order
-// (shadow trees included): a change anywhere else leaves the parsed styles as they are.
+// FNV-1a over the <style> texts, the stylesheet <link>s and the adopted style sheets, in document order, and over
+// which kinds of shadow tree there are: a change anywhere else leaves the parsed styles as they are.
 uint64_t View::style_signature() const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const std::string &v) {
         for (unsigned char c : v) h = (h ^ c) * 1099511628211ull;
         h = (h ^ 0xFF) * 1099511628211ull;
     };
-    std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
+    std::set<int> trees;
+    std::vector<std::pair<lxb_dom_node_t *, bool>> stack{{lxb_dom_interface_node(frame_->doc), false}};  // in a shadow tree
     while (!stack.empty()) {
-        lxb_dom_node_t *n = stack.back();
+        const auto [n, shadow] = stack.back();
         stack.pop_back();
         if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
-            const std::string t = tag_name(n);
-            if (t == "style") {
+            if (!shadow && n->local_name == LXB_TAG_STYLE) {
                 mix("style");
                 mix(attr(n, "media"));
                 mix(text_content(n));
-            } else if (t == "link") {
+            } else if (!shadow && n->local_name == LXB_TAG_LINK) {
                 std::string rel = attr(n, "rel");
                 for (char &c : rel) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 if (rel.find("stylesheet") != std::string::npos) {
@@ -1873,17 +1920,17 @@ uint64_t View::style_signature() const {
                 }
             }
             auto sr = frame_->shadow_roots.find(n);
-            if (sr != frame_->shadow_roots.end()) stack.push_back(sr->second);
+            if (sr != frame_->shadow_roots.end()) {
+                trees.insert(tree_id(sr->second));
+                stack.push_back({sr->second, true});
+            }
         }
         // Children pushed last first, so they come out in order.
-        std::vector<lxb_dom_node_t *> kids;
-        for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) kids.push_back(c);
-        for (auto it = kids.rbegin(); it != kids.rend(); ++it) stack.push_back(*it);
+        for (lxb_dom_node_t *c = n->last_child; c != nullptr; c = c->prev) stack.push_back({c, shadow});
     }
-    for (const auto &[node, text] : frame_->adopted_css) {
-        (void)node;
-        mix(text);
-    }
+    for (int t : trees) mix(std::to_string(t));
+    for (const auto &[node, text] : frame_->adopted_css)
+        if (node->type == LXB_DOM_NODE_TYPE_DOCUMENT) mix(text);
     return h;
 }
 
@@ -1964,6 +2011,7 @@ bool View::fail(Why why) {
 
 bool View::update() {
     if (frame_->changes.empty()) return true;  // only versions moved (nothing drawn changed)
+    root_tree_.clear();
     // A parent element whose children came or went keeps the elements of the others ("relisted");
     // anything else changed is built again from the nearest node with an element of its own.
     auto relistable = [&](lxb_dom_node_t *n) -> lxb_dom_node_t * {
@@ -2049,20 +2097,17 @@ bool View::update() {
     // Too much (or a style sheet among it): build everything, which is as fast and surely right.
     size_t count = 0;
     const size_t most = nodes_ / 3 + 50;
-    auto count_dom = [&](lxb_dom_node_t *top) {
-        for (lxb_dom_node_t *n = top; n != nullptr;) {
+    auto count_dom = [&](lxb_dom_node_t *top) {  // what is in shadow trees too
+        std::vector<lxb_dom_node_t *> stack{top};
+        while (!stack.empty()) {
+            lxb_dom_node_t *n = stack.back();
+            stack.pop_back();
             if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
                 if (++count > most) return false;
-                const std::string t = tag_name(n);
-                if (t == "style" || t == "link") styles_touched = true;
+                if (n->local_name == LXB_TAG_STYLE || n->local_name == LXB_TAG_LINK) styles_touched = true;
+                if (auto sr = frame_->shadow_roots.find(n); sr != frame_->shadow_roots.end()) stack.push_back(sr->second);
             }
-            if (n->first_child != nullptr) {
-                n = n->first_child;
-                continue;
-            }
-            while (n != top && n->next == nullptr) n = n->parent;
-            if (n == top) break;
-            n = n->next;
+            for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) stack.push_back(c);
         }
         return true;
     };
@@ -2092,7 +2137,6 @@ bool View::update() {
             if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
             auto it = el_of_.find(c);
             if (it != el_of_.end() && it->second->parent() == pel) continue;  // kept
-            if (tag_name(c) == "slot") return fail(Why::Other);
             if (!count_dom(c)) return too_big(relists[i]);
         }
     }
@@ -2291,27 +2335,8 @@ lxb_dom_node_t *host_of(lxb_dom_node_t *n) {
     return shadow_host(n);
 }
 
-std::string replace_all(std::string s, const std::string &from, const std::string &to) {
-    for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) s.replace(at, from.size(), to);
-    return s;
-}
-
 // Shadow-tree CSS as document CSS: :host(...) and :host become the host's tag, ::slotted(x) becomes x.
 // Not scoped: a shadow tree's rules apply to the whole page, which is close enough for most components.
-std::string host_css(std::string css, const std::string &tag) {
-    for (const char *fn : {":host-context(", ":host(", "::slotted("}) {
-        for (size_t at = css.find(fn); at != std::string::npos; at = css.find(fn, at)) {
-            const size_t open = at + std::strlen(fn), close = css.find(')', open);
-            if (close == std::string::npos) break;
-            const std::string inner = css.substr(open, close - open);
-            const std::string out = std::strcmp(fn, ":host(") == 0 ? tag + inner : std::strcmp(fn, "::slotted(") == 0 ? inner : inner + " " + tag;
-            css.replace(at, close + 1 - at, out);
-            at += out.size();
-        }
-    }
-    return replace_all(css, ":host", tag);
-}
-
 }  // namespace
 
 // What is drawn inside a node: a shadow host shows its shadow tree, a <slot> the host's children
@@ -2350,10 +2375,7 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             if (text.empty()) continue;
             auto doc = doc_;
             if (raw) {
-                if (ptag == "style") {
-                    if (lxb_dom_node_t *host = host_of(parent)) text = host_css(text, tag_name(host));
-                    text = own_css(std::move(text));
-                }
+                if (ptag == "style") text = own_css(std::move(text));
                 auto t = std::make_shared<litehtml::el_text>(text.c_str(), doc);
                 into->appendChild(t);
                 continue;
@@ -2373,10 +2395,6 @@ void View::add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &in
             continue;
         }
         if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
-        if (tag_name(c) == "slot") {  // no box of its own (display: contents)
-            add_children(c, into, in_pre);
-            continue;
-        }
         if (auto e = make_element(c, in_pre)) into->appendChild(e);
         if (auto e = backdrop(c)) into->appendChild(e);
     }
@@ -2445,16 +2463,61 @@ litehtml::element::ptr View::backdrop(lxb_dom_node_t *c) {
     for (const auto &l : frame_->layers) {
         if (l.node != c || !l.modal || !has_attr(c, "open")) continue;
         auto e = doc_->create_element("lwv-backdrop", {});
-        if (e) node_of_[e.get()] = c;
+        if (e) {
+            node_of_[e.get()] = c;
+            e->set_trees(tree_of(c), -1, -1);
+        }
         return e;
     }
     return nullptr;
 }
 
+// The number litehtml knows a shadow tree by: the same for all with the same style sheets (a component's), which
+// then are there once however many there are. The document's is 0.
+int View::tree_id(lxb_dom_node_t *root) const {
+    if (auto it = root_tree_.find(root); it != root_tree_.end()) return it->second;
+    std::string key;
+    for (lxb_dom_node_t *n = root; n != nullptr;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && (n->local_name == LXB_TAG_STYLE || n->local_name == LXB_TAG_LINK))
+            key += attr(n, "rel") + "\n" + attr(n, "href") + "\n" + attr(n, "media") + "\n" + (n->local_name == LXB_TAG_STYLE ? text_content(n) : "") + "\n";
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+            continue;
+        }
+        while (n != root && n->next == nullptr) n = n->parent;
+        n = n != root ? n->next : nullptr;
+    }
+    if (auto it = frame_->adopted_css.find(root); it != frame_->adopted_css.end()) key += it->second;
+    const int id = tree_ids_.try_emplace(std::move(key), static_cast<int>(tree_ids_.size()) + 1).first->second;
+    root_tree_[root] = id;
+    return id;
+}
+int View::tree_of(lxb_dom_node_t *n) const {
+    if (frame_->shadow_roots.empty()) return 0;
+    while (n->parent != nullptr) n = n->parent;
+    return n->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT && shadow_host(n) != nullptr ? tree_id(n) : 0;
+}
+// Which of its tree's style sheets an element is, from the start.
+int View::style_place(lxb_dom_node_t *c) const {
+    lxb_dom_node_t *root = c;
+    while (root->parent != nullptr) root = root->parent;
+    int at = 0;
+    for (lxb_dom_node_t *n = root; n != nullptr && n != c;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && (n->local_name == LXB_TAG_STYLE || n->local_name == LXB_TAG_LINK)) ++at;
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+            continue;
+        }
+        while (n != root && n->next == nullptr) n = n->parent;
+        n = n != root ? n->next : nullptr;
+    }
+    return at;
+}
+
 litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
     {
         const std::string tag = tag_name(c);
-        if (tag.empty() || tag == "noscript" || tag == "template" || tag == "slot") return nullptr;
+        if (tag.empty() || tag == "noscript" || tag == "template") return nullptr;
         litehtml::string_map attrs = attributes(c);
         for (const auto &l : frame_->layers)
             if (l.node == c) attrs["lwv-layer"] = l.modal ? "modal" : "popover";
@@ -2484,10 +2547,28 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
                 else attrs.erase("selected");
             }
         }
+        // The node tree it is in, the one it hosts, and the one whose slot shows it.
+        const int own = tree_of(c);
+        int hosted = -1, slot = -1;
+        if (auto sr = frame_->shadow_roots.find(c); sr != frame_->shadow_roots.end()) {
+            hosted = tree_id(sr->second);
+            attrs["lwv-host"] = "";
+        }
+        if (auto sr = c->parent != nullptr ? frame_->shadow_roots.find(c->parent) : frame_->shadow_roots.end(); sr != frame_->shadow_roots.end()) {
+            slot = tree_id(sr->second);
+            attrs["lwv-slotted"] = "";
+        }
+        if (own != 0)
+            if (auto part = attrs.find("part"); part != attrs.end()) attrs["lwv-part"] = part->second;
+        // Trees of the same styles are one to litehtml, and give them once.
+        const bool again = own != 0 && (tag == "style" || tag == "link") && !styled_.insert({own, style_place(c)}).second;
+        if (again) attrs.erase("rel");
         auto e = doc_->create_element(tag.c_str(), attrs);
         if (!e) return nullptr;
+        e->set_trees(own, hosted, slot);
         node_of_[e.get()] = c;
         el_of_[c] = e;
+        if (again) return e;
         if (tag == "svg") {  // drawn whole from its markup (svg_load), not as boxes
             add_shapes(c, e, attrs);
             return e;

@@ -1,0 +1,295 @@
+Style sheets of node trees (shadow DOM): a selector matches elements of its own tree, but for hosts, slotted elements and parts, which the container marks.
+
+--- a/include/litehtml/css_selector.h
++++ b/include/litehtml/css_selector.h
+@@ -178,6 +178,17 @@
+         string_id                      m_prefix;
+         string_id                      m_tag;
+         css_attribute_selector::vector m_attrs; // subclass and pseudo-element selectors
++
++        // Which trees' elements it is for, see css_selector::set_tree().
++        enum tree_kind : char
++        {
++            tree_own,     // elements of m_tree
++            tree_host,    // [lwv-host]: the element m_tree is the shadow tree of
++            tree_slotted, // [lwv-slotted]: elements in a slot of m_tree
++            tree_part,    // [lwv-part]: any tree's
++        };
++        int       m_tree      = -1; // -1: elements of any tree
++        tree_kind m_tree_kind = tree_own;
+     };
+ 
+     //////////////////////////////////////////////////////////////////////////
+@@ -211,6 +222,10 @@
+ 
+         bool parse(const std::string& text, document_mode mode);
+         void calc_specificity();
++        // The selector is of a style sheet of a node tree: 0 is the document, others are shadow trees, numbered by
++        // the container (element::set_trees). It then matches elements of that tree, but for those named by the
++        // attributes the container writes :host, ::slotted() and ::part() as.
++        void set_tree(int tree);
+         bool is_media_valid() const;
+         void add_media_to_doc(document* doc) const;
+     };
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -25,14 +25,16 @@
+         std::string baseurl;
+         std::string media;
+         std::string url; // source URL of a linked stylesheet; empty for inline styles
++        int         tree = 0; // the node tree it is in, see css_selector::set_tree()
+ 
+         css_text() = default;
+ 
+-        css_text(const char* txt, const char* base_url, const char* media_str, const char* src_url = nullptr) :
++        css_text(const char* txt, const char* base_url, const char* media_str, const char* src_url = nullptr, int in_tree = 0) :
+             text(txt ? txt : ""),
+             baseurl(base_url ? base_url : ""),
+             media(media_str ? media_str : ""),
+-            url(src_url ? src_url : "")
++            url(src_url ? src_url : ""),
++            tree(in_tree)
+         {
+         }
+     };
+@@ -187,7 +189,8 @@
+         pixel_t height() const;
+         pixel_t content_width() const;
+         pixel_t content_height() const;
+-        void    add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url = nullptr);
++        void    add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url = nullptr,
++                               int tree = 0);
+         bool    on_mouse_over(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
+                               const std::function<void(const position&)>& redraw_box);
+         std::vector<scroll_values> on_scroll(pixel_t dx, pixel_t dy, pixel_t x, pixel_t y, pixel_t client_x,
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -43,6 +43,9 @@
+         // Computed styles. Owned by this element, except for text nodes, which all share one object per parent
+         // (see m_text_css): their styles only depend on the parent chain, so siblings would hold identical copies.
+         std::shared_ptr<css_properties> m_css;
++        // Node trees, by the container's numbers (0: the document's; -1: none): the one this element is in, the
++        // shadow tree it hosts, the shadow tree it is in a slot of.
++        int m_tree = 0, m_host_tree = -1, m_slot_tree = -1;
+         // Computed styles shared by this element's text children. Created on demand by el_text::compute_styles.
+         std::shared_ptr<css_properties>       m_text_css;
+         std::list<std::weak_ptr<render_item>> m_renders;
+@@ -60,6 +63,13 @@
+         element(const std::shared_ptr<document>& doc, std::shared_ptr<css_properties> css);
+         virtual ~element() = default;
+ 
++        void set_trees(int own, int hosted, int slot)
++        {
++            m_tree      = own;
++            m_host_tree = hosted;
++            m_slot_tree = slot;
++        }
++
+         const css_properties& css() const;
+         css_properties&       css();
+ 
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -118,6 +118,11 @@
+             return m_index && m_index->count == m_selectors.size() ? m_index.get() : nullptr;
+         }
+ 
++        // The selectors from the first'th on are of a sheet of that node tree (css_selector::set_tree). A tree's rules
++        // for its host and for what is in its slots yield to the rules of the tree around it, whatever their
++        // specificity, and its rules for parts come before those of the tree the part is in.
++        void set_tree(int tree, size_t first = 0);
++
+         void set_cascade_scope(std::uint32_t scope)
+         {
+             m_cascade_scope = scope;
+--- a/src/css_selector.cpp
++++ b/src/css_selector.cpp
+@@ -50,6 +50,36 @@
+         }
+     }
+ 
++    void css_selector::set_tree(int tree)
++    {
++        static const string_id host = _id("lwv-host"), slotted = _id("lwv-slotted"), part = _id("lwv-part");
++        for(css_selector* sel = this; sel; sel = sel->m_left.get())
++        {
++            auto& compound       = sel->m_right;
++            compound.m_tree      = tree;
++            compound.m_tree_kind = css_element_selector::tree_own;
++            for(const auto& attr : compound.m_attrs)
++            {
++                if(attr.type == select_attr)
++                {
++                    compound.m_tree_kind = attr.name == host      ? css_element_selector::tree_host
++                                           : attr.name == slotted ? css_element_selector::tree_slotted
++                                           : attr.name == part    ? css_element_selector::tree_part
++                                                                  : compound.m_tree_kind;
++                }
++            }
++            // What is in :is(), :not() and the like is about the same element, or one near it.
++            const int inner = compound.m_tree_kind == css_element_selector::tree_own ? tree : -1;
++            for(const auto& attr : compound.m_attrs)
++            {
++                for(const auto& argument : attr.selector_list)
++                {
++                    argument->set_tree(inner);
++                }
++            }
++        }
++    }
++
+     void css_selector::add_media_to_doc(document* doc) const
+     {
+         if(m_media_query && doc)
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -94,7 +94,7 @@
+                 for(size_t j : same)
+                 {
+                     if(sheets[j].url == sheet.url && sheets[j].baseurl == sheet.baseurl &&
+-                       sheets[j].media == sheet.media)
++                       sheets[j].media == sheet.media && sheets[j].tree == sheet.tree)
+                     {
+                         skip[i] = !may_declare_layers(sheet.text);
+                         break;
+@@ -317,6 +317,7 @@
+                 if(user_styles != "")
+                 {
+                     e->b->parse_css_stylesheet(user_styles, "", shared_from_this());
++                    e->b->set_tree(0);
+                     e->b->sort_selectors();
+                 }
+                 css_cache_store(e);
+@@ -351,6 +352,7 @@
+                     key.push_back(m_css[i].text);
+                     key.push_back(m_css[i].baseurl);
+                     key.push_back(m_css[i].media);
++                    key.push_back(std::to_string(m_css[i].tree));
+                 }
+             }
+             auto e = css_cache_find(1, container(), key);
+@@ -372,7 +374,8 @@
+                         continue;
+                     }
+                     const auto&              css = m_css[i];
+-                    std::vector<std::string> part_key{m_mode == quirks_mode ? "q" : "s", css.text, css.baseurl, css.media};
++                    std::vector<std::string> part_key{m_mode == quirks_mode ? "q" : "s", css.text, css.baseurl, css.media,
++                                                       std::to_string(css.tree)};
+                     auto                     p = css_cache_find(2, container(), part_key);
+                     if(!p)
+                     {
+@@ -389,6 +392,7 @@
+                             media->add(mq_list);
+                         }
+                         p->a->parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
++                        p->a->set_tree(css.tree);
+                         css_cache_store(p);
+                     }
+                     combined = !p->a->layered();
+@@ -416,7 +420,9 @@
+                             media        = std::make_shared<media_query_list_list>();
+                             media->add(mq_list);
+                         }
++                        const size_t before = e->a->selectors().size();
+                         e->a->parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
++                        e->a->set_tree(css.tree, before);
+                     }
+                 }
+                 // Sort css selectors using CSS rules.
+@@ -1093,11 +1099,11 @@
+         return m_size.height;
+     }
+ 
+-    void document::add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url)
++    void document::add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url, int tree)
+     {
+         if(str && str[0])
+         {
+-            m_css.emplace_back(str, baseurl, media, url);
++            m_css.emplace_back(str, baseurl, media, url, tree);
+         }
+     }
+ 
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -355,6 +355,7 @@
+             m_children.insert(m_children.end(), el);
+         }
+         el->parent(shared_from_this());
++        el->set_trees(m_tree, m_host_tree, m_slot_tree);
+         return el;
+     }
+ 
+--- a/src/el_link.cpp
++++ b/src/el_link.cpp
+@@ -27,7 +27,7 @@
+             doc->container()->import_css(css_text, href, css_baseurl);
+             if(!css_text.empty())
+             {
+-                doc->add_stylesheet(css_text.c_str(), css_baseurl.c_str(), media, href);
++                doc->add_stylesheet(css_text.c_str(), css_baseurl.c_str(), media, href, m_tree);
+                 processed = true;
+             }
+         }
+--- a/src/el_style.cpp
++++ b/src/el_style.cpp
+@@ -14,7 +14,7 @@
+     {
+         el->get_text(text);
+     }
+-    get_document()->add_stylesheet(text.c_str(), nullptr, get_attr("media"));
++    get_document()->add_stylesheet(text.c_str(), nullptr, get_attr("media"), nullptr, m_tree);
+ }
+ 
+ bool litehtml::el_style::appendChild(const ptr& el)
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -563,6 +563,18 @@
+             return select_no_match;
+         }
+ 
++        if(selector.m_tree >= 0)
++        {
++            const int mine = selector.m_tree_kind == css_element_selector::tree_own       ? m_tree
++                             : selector.m_tree_kind == css_element_selector::tree_host    ? m_host_tree
++                             : selector.m_tree_kind == css_element_selector::tree_slotted ? m_slot_tree
++                                                                                          : selector.m_tree;
++            if(mine != selector.m_tree)
++            {
++                return select_no_match;
++            }
++        }
++
+         // Generated boxes are not DOM elements and must not match ordinary selectors.
+         if(is_one_of(m_tag, __tag_before_, __tag_after_) &&
+            std::none_of(selector.m_attrs.begin(), selector.m_attrs.end(),
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -525,6 +525,27 @@
+         }
+     }
+ 
++    void css::set_tree(int tree, size_t first)
++    {
++        for(size_t i = first; i < m_selectors.size(); i++)
++        {
++            auto& sel = *m_selectors[i];
++            sel.set_tree(tree);
++            switch(sel.m_right.m_tree_kind)
++            {
++            case css_element_selector::tree_host:
++            case css_element_selector::tree_slotted:
++                sel.m_specificity.a -= 1000;
++                break;
++            case css_element_selector::tree_part:
++                sel.m_specificity.a += 1000;
++                break;
++            default:
++                break;
++            }
++        }
++    }
++
+     void css::sort_selectors()
+     {
+         // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the

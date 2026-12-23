@@ -485,7 +485,7 @@
   class CSSStyleDeclaration {
     constructor(el) { this._el = el; }
   }
-  const cssName = (p) => String(p).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+  const cssName = (p) => String(p).startsWith('--') ? String(p) : String(p).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
   const styleMap = (el) => {
     const m = new Map();
     for (const part of toStr(el && el.getAttribute('style')).split(';')) {
@@ -5100,18 +5100,10 @@
   });
 
   // Constructable style sheets and adoptedStyleSheets.
-  const hostCss = (css, tag) => css
-    .replace(/:host-context\(([^)]*)\)/g, `$1 ${tag}`)
-    .replace(/:host\(([^)]*)\)/g, `${tag}$1`)
-    .replace(/:host\b/g, tag)
-    .replace(/::slotted\(([^)]*)\)/g, '$1')
-    .replace(/:defined\b/g, ':not(lwv-none)');
   const sheetOwners = new WeakMap();  // sheet -> Set of documents and shadow roots using it
   const adoptedOf = new WeakMap();    // document or shadow root -> its adoptedStyleSheets array
   const pushAdopted = (owner) => {
-    const css = (adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n');
-    const info = shadowInfo.get(owner);
-    owner._setAdoptedCss(info ? hostCss(css, info.host.localName) : css);
+    owner._setAdoptedCss((adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n'));
   };
   // A sheet's text as the texts of its rules. Braces and semicolons inside strings, comments and url()
   // are not the sheet's own.

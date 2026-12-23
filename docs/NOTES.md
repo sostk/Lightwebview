@@ -115,8 +115,9 @@ or stop the page when a URL it wants appears.
   `<style>` inside SVG, masks, clip paths or filters.
 * **Web components:** custom elements (upgrades and lifecycle callbacks),
   shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
-  and `adoptedStyleSheets` (`:host` mapped to the host's tag; shadow styles are
-  not scoped), and a standard `TreeWalker`, so Lit components work.
+  and `adoptedStyleSheets` (each tree's styles are its own; `:host`, `::slotted()` and
+  `::part()` cross as they should. litehtml has a number for each element's and selector's tree, the same for all trees with
+  the same style sheets, so a hundred of one component cost its rules once), and a standard `TreeWalker`, so Lit components work.
 * Tested embeds: video.js and hls.js players, Internet Archive (Lit and JW
   Player, MP4), Wikimedia Commons (VP9 WebM after its DASH offer fails),
   PeerTube (HLS with separate audio), YouTube's watch page (MediaSource).
