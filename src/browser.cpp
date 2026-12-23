@@ -1491,12 +1491,30 @@ bool set_import_meta(JSContext *ctx, JSValueConst module, const std::string &url
 
 JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     Frame *f = frame_of_ctx(ctx);
-    HttpRequest req;
-    req.url = name;
-    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    Browser::Impl *b = f->browser;
     HttpResponse r;
-    if (req.url.rfind("data:", 0) == 0) r.status = 200, r.body = data_url_bytes(req.url);
-    else r = f->browser->fetch(f, RequestKind::Script, req);
+    if (std::strncmp(name, "data:", 5) == 0) {
+        r.status = 200, r.body = data_url_bytes(name);
+    } else {
+        const auto load = b->want_module(f, name);
+        const auto all = f->modules;
+        const int64_t from = b->now_ms();
+        for (bool done = false; !done && !b->stop_requested && (b->interactive || !b->out_of_time());) {
+            b->follow_modules(f);
+            {
+                std::lock_guard<std::mutex> lock(load->mutex);
+                done = load->done;
+            }
+            if (done) break;
+            std::unique_lock<std::mutex> lock(all->mutex);
+            all->came.wait_for(lock, std::chrono::milliseconds(20), [&] { return !all->found.empty(); });
+        }
+        if (b->interactive) b->deadline_ms += b->now_ms() - from;  // it limits scripts, not the network
+        if (b->now_ms() > from) b->last_activity_ms = b->now_ms();
+        all->loads.erase(name);  // it is made a module now, or asked for again
+        std::lock_guard<std::mutex> lock(load->mutex);
+        if (load->done) r = std::move(load->response);
+    }
     if (r.status < 200 || r.status >= 300) {
         JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
         return nullptr;
@@ -1507,6 +1525,107 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     auto *def = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(m));
     JS_FreeValue(ctx, m);
     return def;
+}
+
+}  // namespace
+
+std::vector<std::string> imports_of(const std::string &s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    const auto word = [&](const char *w) {
+        const size_t n = std::strlen(w);
+        if (s.compare(i, n, w) != 0) return false;
+        const char c = i + n < s.size() ? s[i + n] : ' ';
+        return std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_' && c != '$';
+    };
+    const auto space = [&] {  // and comments
+        while (i < s.size()) {
+            if (std::isspace(static_cast<unsigned char>(s[i])) != 0) ++i;
+            else if (s.compare(i, 2, "//") == 0) i = std::min(s.size(), s.find('\n', i));
+            else if (s.compare(i, 2, "/*") == 0) i = s.find("*/", i + 2) == std::string::npos ? s.size() : s.find("*/", i + 2) + 2;
+            else if (s.compare(i, 3, "\xEF\xBB\xBF") == 0) i += 3;
+            else break;
+        }
+    };
+    const auto quoted = [&](std::string *to) {
+        if (i >= s.size() || (s[i] != '"' && s[i] != '\'')) return false;
+        const size_t end = s.find(s[i], i + 1);
+        if (end == std::string::npos) return false;
+        *to = s.substr(i + 1, end - i - 1);
+        i = end + 1;
+        return to->find_first_of("\\\n") == std::string::npos;
+    };
+    std::string name;
+    for (;;) {
+        space();
+        if (i < s.size() && s[i] == ';') {
+            ++i;
+            continue;
+        }
+        if (quoted(&name)) continue;  // "use strict"
+        const bool imports = word("import"), exports = !imports && word("export");
+        if (!imports && !exports) return out;
+        i += 6;
+        space();
+        if (imports && i < s.size() && (s[i] == '(' || s[i] == '.')) return out;  // import() and import.meta are code
+        // What is taken: names, * as n, { a as b, "c" as d }; for an export only * and { }
+        bool from = imports && quoted(&name);
+        if (!from) {
+            if (exports && i < s.size() && s[i] != '*' && s[i] != '{') return out;
+            while (i < s.size() && !from) {
+                space();
+                if (i >= s.size()) return out;
+                if (s[i] == '{') {
+                    i = s.find('}', i);
+                    if (i == std::string::npos) return out;
+                    ++i;
+                } else if (s[i] == '*' || s[i] == ',') {
+                    ++i;
+                } else if (word("from")) {
+                    i += 4;
+                    space();
+                    if (!quoted(&name)) return out;
+                    from = true;
+                } else if (std::isalnum(static_cast<unsigned char>(s[i])) != 0 || s[i] == '_' || s[i] == '$' || static_cast<unsigned char>(s[i]) >= 0x80) {
+                    while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) != 0 || s[i] == '_' || s[i] == '$' || static_cast<unsigned char>(s[i]) >= 0x80)) ++i;
+                } else {
+                    break;  // export { a, b }; with nothing after
+                }
+            }
+        }
+        if (from && !name.empty()) out.push_back(name);
+        space();
+        if (word("with") || word("assert")) {  // import attributes: such are not scripts
+            if (!out.empty() && from) out.pop_back();
+            i = s.find('}', i);
+            if (i == std::string::npos) return out;
+            ++i;
+        }
+    }
+}
+
+namespace {
+
+// The module, run, or why not; takes the token.
+void finish_import(JSContext *ctx, JSValue token, const char *base, const char *name) {
+    JSValue promise = JS_LoadModule(ctx, base, name, JS_UNDEFINED), error = JS_UNDEFINED;
+    if (JS_IsException(promise)) error = JS_GetException(ctx);
+    JS_FinishDynamicImport(ctx, token, promise, error);
+}
+
+// import(): its modules come in the background, all at once, and then it goes on.
+void dynamic_import(JSContext *ctx, const char *base, const char *name, JSValue token, JSValueConst, void *opaque) {
+    auto *b = static_cast<Browser::Impl *>(opaque);
+    Frame *f = frame_of_ctx(ctx);
+    std::string url;
+    if (!resolve_module(f, name, base != nullptr && std::strchr(base, ':') ? base : f->base_url, &url) || url.rfind("http", 0) != 0) {
+        finish_import(ctx, token, base, name);  // (or its error)
+        return;
+    }
+    f->modules->waiting.push_back({base != nullptr ? base : "", name, url, std::make_shared<Held>(ctx, token)});
+    JS_FreeValue(ctx, token);
+    if (!f->modules->known.count(url)) b->want_module(f, url);
+    b->post(f, [b, f] { b->finish_imports(f); });
 }
 
 int interrupt(JSContext *, void *opaque) { return static_cast<Browser::Impl *>(opaque)->out_of_time() ? 1 : 0; }
@@ -1543,6 +1662,7 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     if (!opt.cache_dir.empty()) cache = std::make_unique<HttpCache>(opt.cache_dir, std::max<int64_t>(opt.cache_bytes, 1 << 20));
     JS_SetInterruptHandler(rt, interrupt, this);
     JS_SetModuleLoaderFunc(rt, module_normalize, module_load, this);
+    JS_SetDynamicImportFunc(rt, dynamic_import, this);
     // A rejected promise nobody handles is the usual way a modern page fails: report it as an error.
     JS_SetHostPromiseRejectionTracker(
         rt,
@@ -1870,6 +1990,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->focused = f->hovered = f->pressed = nullptr;
     f->layers.clear();
     f->imports.clear();
+    f->modules = std::make_shared<ModuleLoads>();
     f->scopes.clear();
     ++dom_version;
     forget_shadow_roots(f);
@@ -2428,11 +2549,19 @@ std::shared_ptr<ScriptLoad> Browser::Impl::load_script(Frame *f, lxb_dom_node_t 
     if (known && known->url == url) return known;  // else its src, or <base>, changed since
     auto load = known = std::make_shared<ScriptLoad>();
     load->url = url;
-    auto finish = [load](HttpResponse r) {
+    bool is_module = false;
+    const bool ahead = runnable_type(script, &is_module) && is_module;
+    auto finish = [load, ahead, all = f->modules](HttpResponse r) {
+        std::vector<std::string> names;
+        if (ahead && r.status >= 200 && r.status < 300) names = imports_of(r.body);
         {
             std::lock_guard<std::mutex> lock(load->mutex);
             load->response = std::move(r);
             load->done = true;
+        }
+        if (!names.empty()) {
+            std::lock_guard<std::mutex> lock(all->mutex);
+            all->found.emplace_back(load->url, std::move(names));
         }
         load->arrived.notify_all();
     };
@@ -2455,6 +2584,94 @@ std::shared_ptr<ScriptLoad> Browser::Impl::load_script(Frame *f, lxb_dom_node_t 
                       if (f->ctx != nullptr && f->generation == gen) run_arrived(f);
                   });
     return load;
+}
+
+std::shared_ptr<ScriptLoad> Browser::Impl::want_module(Frame *f, const std::string &url) {
+    auto &load = f->modules->loads[url];
+    if (load) return load;
+    f->modules->known.insert(url);
+    f->modules->missing.insert(url);
+    load = std::make_shared<ScriptLoad>();
+    load->url = url;
+    HttpRequest req;
+    req.url = url;
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    const auto keep = load;
+    start_request(f, RequestKind::Script, std::move(req),
+                  [load = keep, all = f->modules](const std::shared_ptr<HttpResponse> &r) {
+                      std::vector<std::string> names;
+                      if (r->status >= 200 && r->status < 300) names = imports_of(r->body);
+                      {
+                          std::lock_guard<std::mutex> lock(load->mutex);
+                          load->response = std::move(*r);
+                          load->done = true;
+                      }
+                      load->arrived.notify_all();
+                      {
+                          std::lock_guard<std::mutex> lock(all->mutex);
+                          all->found.emplace_back(load->url, std::move(names));
+                      }
+                      all->came.notify_all();
+                  },
+                  [this, f, gen = f->generation](HttpResponse &) {
+                      if (f->ctx == nullptr || f->generation != gen) return;
+                      active = f;
+                      follow_modules(f);
+                      finish_imports(f);
+                  });
+    return keep;
+}
+
+void Browser::Impl::want_imports(Frame *f, const std::string &base, const std::vector<std::string> &names) {
+    for (const std::string &name : names) {
+        std::string url;
+        if (!resolve_module(f, name, base, &url) || url.rfind("http", 0) != 0) continue;
+        f->modules->imports[base].push_back(url);
+        if (!f->modules->known.count(url)) want_module(f, url);
+    }
+}
+
+void Browser::Impl::follow_modules(Frame *f) {
+    std::vector<std::pair<std::string, std::vector<std::string>>> found;
+    {
+        std::lock_guard<std::mutex> lock(f->modules->mutex);
+        found.swap(f->modules->found);
+    }
+    for (const auto &[base, names] : found) {
+        f->modules->missing.erase(base);
+        want_imports(f, base, names);
+    }
+}
+
+void Browser::Impl::finish_imports(Frame *f) {
+    const auto all = f->modules;
+    const auto here = [&](const std::string &root) {
+        std::set<std::string> seen{root};
+        std::vector<std::string> left{root};
+        while (!left.empty()) {
+            const std::string url = std::move(left.back());
+            left.pop_back();
+            if (all->missing.count(url)) return false;
+            if (const auto it = all->imports.find(url); it != all->imports.end())
+                for (const auto &next : it->second)
+                    if (seen.insert(next).second) left.push_back(next);
+        }
+        return true;
+    };
+    for (size_t i = 0; i < all->waiting.size();) {
+        if (!here(all->waiting[i].url)) {
+            ++i;
+            continue;
+        }
+        const ModuleLoads::Waiting w = all->waiting[i];
+        all->waiting.erase(all->waiting.begin() + static_cast<std::ptrdiff_t>(i));
+        if (interactive) deadline_ms = now_ms() + opt.script_timeout_ms;
+        JSContext *ctx = f->ctx;
+        finish_import(ctx, JS_DupValue(ctx, w.token->v), w.base.c_str(), w.name.c_str());
+        run_jobs();
+        if (f->ctx != ctx || f->modules != all) return;  // it left the page
+        i = 0;  // (more may have come and gone)
+    }
 }
 
 static bool has_arrived(ScriptLoad &load) {
@@ -2500,6 +2717,7 @@ void Browser::Impl::wait_script(Frame *f, ScriptLoad &load) {
     while (!has_arrived(load) && !stop_requested && (interactive || !out_of_time()) && f->ctx != nullptr) {
         const int64_t at = now_ms();
         if (interactive) deadline_ms = at + opt.script_timeout_ms;  // it limits scripts, not the network
+        follow_modules(f);
         run_arrived(f);
         busy += now_ms() - at;
         std::unique_lock<std::mutex> lock(load.mutex);
@@ -2513,6 +2731,15 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
     lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);
     std::deque<lxb_dom_node_t *> deferred;
     uint64_t seen = 0;
+    for (lxb_dom_node_t *n = root; n != nullptr && !f->no_scripts;) {
+        if (tag_name(n) == "link" && has_attr(n, "href") && attr(n, "rel") == "modulepreload") want_imports(f, f->base_url, {f->resolve(attr(n, "href"))});
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+        } else {
+            while (n != nullptr && n->next == nullptr) n = n->parent;
+            if (n != nullptr) n = n->next;
+        }
+    }
     // Looks through the document: the files of all its scripts are asked for, and those to run as they arrive
     // or at the end are put aside. Gives the first of the others.
     auto look = [&]() -> lxb_dom_node_t * {
@@ -2605,6 +2832,7 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
     f->current_script = module ? nullptr : script;
     active = f;
     if (module) {
+        want_imports(f, external ? name : f->base_url, imports_of(code));
         JSValue r = JS_Eval(f->ctx, code.data(), code.size(), name.c_str(), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(r)) {
             set_import_meta(f->ctx, r, name);

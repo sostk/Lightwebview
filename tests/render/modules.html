@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<title>modules</title>
+<script type="module">
+// Each file takes a while to come: they are to come together, the page going on meanwhile.
+import { ok } from './modules/tree.js?slowish';
+const log = (...a) => console.log('modules:', ...a);
+const t0 = performance.now();
+log(ok, t0 < 2500 ? 'together' : 'one by one ' + Math.round(t0));
+let ticks = 0; const beat = setInterval(() => ticks++, 20);
+const all = await Promise.all([4, 5, 6, 7, 8].map((i) => import(`./modules/m${i}.js?slowish`)));
+clearInterval(beat);
+const took = performance.now() - t0;
+log(all.map((m) => m.n).join(), took < 2000 ? 'together' : 'one by one ' + Math.round(took), ticks > 10 ? 'page alive' : 'page stuck ' + ticks);
+log((await import('./modules/m4.js?slowish')) === all[0]);
+for (const name of ['./modules/none.js', './modules/bad.js', 'bare']) try { await import(name); log('loaded', name); } catch (e) { log(name, e.name); }
+log('done');
+</script>

@@ -77,6 +77,27 @@ struct ScriptLoad {
     HttpResponse response;
 };
 
+// The modules a document has asked for, and the names found at the top of those that came, which are asked for in
+// turn: a tree of them comes level by level, not one by one.
+struct Held;
+struct ModuleLoads {
+    // By address; the engine's thread: those asked for, those not here yet, and what each imports.
+    std::map<std::string, std::shared_ptr<ScriptLoad>> loads;
+    std::set<std::string> known, missing;
+    std::map<std::string, std::vector<std::string>> imports;
+    // import()s that wait for their modules
+    struct Waiting {
+        std::string base, name, url;
+        std::shared_ptr<Held> token;
+    };
+    std::vector<Waiting> waiting;
+    std::mutex mutex;
+    std::condition_variable came;  // a module, or what one names
+    std::vector<std::pair<std::string, std::vector<std::string>>> found;  // (the module's address, what it imports)
+};
+// The names in the import and export ... from statements a module's text begins with.
+std::vector<std::string> imports_of(const std::string &text);
+
 std::string url_origin(const std::string &url);  // scheme://host[:port], or "null"
 
 struct Frame {
@@ -96,6 +117,7 @@ struct Frame {
     std::string base_url;               // <base href> or url
     lxb_html_document_t *doc = nullptr;
     JSContext *ctx = nullptr;
+    std::shared_ptr<ModuleLoads> modules = std::make_shared<ModuleLoads>();
     std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
     std::map<lxb_dom_node_t *, std::shared_ptr<canvas::Canvas>> canvases;  // <canvas> with a 2D context -> what it shows
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
@@ -409,6 +431,10 @@ struct Browser::Impl {
     void end_worker(Frame *parent, int id);
     void run_parser_scripts(Frame *frame);
     void run_script(Frame *frame, lxb_dom_node_t *script);
+    std::shared_ptr<ScriptLoad> want_module(Frame *f, const std::string &url);
+    void want_imports(Frame *f, const std::string &base, const std::vector<std::string> &names);
+    void follow_modules(Frame *f);  // asks for what those that came name
+    void finish_imports(Frame *f);  // the import()s whose modules are all here
     std::shared_ptr<ScriptLoad> load_script(Frame *frame, lxb_dom_node_t *script);  // starts it, or the one started
     void start_script(Frame *frame, lxb_dom_node_t *script, bool now);  // one that a script put into the document
     void script_done(Frame *frame);  // one the load event waited for
