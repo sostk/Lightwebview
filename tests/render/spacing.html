@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>spacing</title>
+<style>body{margin:0;font:20px sans-serif}div{position:absolute;box-sizing:border-box}span.t{white-space:nowrap}.g{width:180px;height:100px}</style>
+<div id="a" style="left:10px;top:10px;letter-spacing:2px">Spaced out</div>
+<div id="b" style="left:200px;top:10px;letter-spacing:.1em">by em <span id="b1" style="font-size:40px">big</span> <span id="b2" style="letter-spacing:normal">none</span></div>
+<div id="c" style="left:500px;top:10px;letter-spacing:-1px">Tight heading</div>
+<div id="d" style="left:700px;top:10px;width:120px">one two <span class="t">three four five</span> six</div>
+<div id="e" style="left:860px;top:10px;width:60px"><span class="t">NASA<b id="e1" style="display:inline-block;border:1px solid;margin-left:5px">LIVE</b></span></div>
+<div id="f" style="left:1000px;top:10px"><span class="t">fits <i style="display:inline-block;padding:0 4px">its text</i></span></div>
+<div class="g" style="left:10px;top:150px;background:linear-gradient(90deg,rgba(0,0,0,.8),transparent),#4a8"></div>
+<div class="g" style="left:210px;top:150px;background:linear-gradient(135deg,#f00,#ff0 40%,#00f);border-radius:20px"></div>
+<div class="g" style="left:410px;top:150px;background:radial-gradient(circle at 30% 40%,#fff,#06c 60%,#024)"></div>
+<div class="g" style="left:610px;top:150px;background:radial-gradient(ellipse,#fc0 20%,transparent 70%),#222"></div>
+<div class="g" style="left:810px;top:150px;background:conic-gradient(from 45deg,red,yellow,lime,cyan,blue,magenta,red);border-radius:50px"></div>
+<div class="g" style="left:1010px;top:150px;background:repeating-linear-gradient(45deg,#c33 0 10px,#fff 10px 20px)"></div>
+<div class="g" style="left:10px;top:270px;background:linear-gradient(#123 50%,#def 50%)"></div>
+<div class="g" style="left:210px;top:270px;background:linear-gradient(to right,red,transparent);opacity:.5"></div>
+<div class="g" style="left:410px;top:270px;background:conic-gradient(#393 0 40%,#ccc 0);border-radius:50%;width:100px"></div>
+<script>
+const w = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return id + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); };
+console.log('spacing:', ['a', 'b', 'b1', 'b2', 'c', 'd', 'e', 'f'].map(w).join(', '), getComputedStyle(b1).letterSpacing, getComputedStyle(b2).letterSpacing, Math.round(e1.offsetLeft), e1.offsetTop);
+</script>

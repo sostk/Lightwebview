@@ -189,7 +189,11 @@ text with the remote, copying, `contenteditable`, date and colour pickers, choos
 aside and opened again) and `set_viewport_width` (fewer CSS pixels across: everything larger).
 
 **First picture.** The style sheets a new document names are asked for at once, and the page before stays on the screen
-until they are there (five seconds at most): without that a page showed bare first, and was built twice.
+until they are there (five seconds at most): without that a page showed bare first, and was built twice. The scripts of
+its markup wait for them too, as they may measure the page.
+
+**Gradients** are pictures made once and kept (`draw_gradient`): one pixel wide where they run straight, small where
+they are smooth, at full size where they have edges or round corners.
 
 **Nodes and scripts.** Every node a script has seen has one JavaScript object, which `Frame::wrappers` holds. When an
 element is emptied (`innerHTML`, `textContent`), content that a script still reaches is taken out and kept

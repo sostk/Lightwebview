@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<title>flex auto margins</title>
+<style>body{margin:0;font:16px/18px sans-serif}.o{position:absolute;top:0;width:200px;height:640px;display:flex;flex-direction:column}
+.s{display:flex;flex-wrap:wrap;width:100%;box-sizing:border-box}.r{position:absolute;left:660px;top:0;width:600px;height:100px;display:flex}</style>
+<div class="o" style="left:0"><div class="s" id="a" style="margin:auto;padding:48px 0 24px"><div id="b" style="width:50%">text<br>two</div></div><div class="s" id="c" style="margin-top:auto;padding-bottom:40px"><div id="d" style="width:50%">nav</div></div></div>
+<div class="o" style="left:220px"><div id="e" style="margin-bottom:auto">up</div><div class="s" id="f"><div id="g">down</div></div></div>
+<div class="o" style="left:440px;gap:10px"><div id="h" style="margin:auto"><div id="i">middle</div></div><div id="j" style="margin:auto 0 5px">low</div></div>
+<div class="r"><div id="k" style="margin-right:auto">left</div><div class="s" id="l" style="width:auto;margin:auto"><div id="m">mid</div></div><div id="n" style="margin-left:auto">right</div></div>
+<script>console.log('flex:', [...'abcdefghijklmn'].map((i) => { const r = document.getElementById(i).getBoundingClientRect(); return i + Math.round(r.top) + '+' + Math.round(r.height); }).join(' '), Math.round(l.getBoundingClientRect().left / 8));</script>

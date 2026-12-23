@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<title>transforms</title>
+<style>body{margin:0;font:16px/18px sans-serif}.o{position:absolute;top:0;width:200px;height:200px;background:#eee}.o>*{box-sizing:border-box}</style>
+<div class="o" style="left:0"><div id="a" style="position:absolute;left:50%;top:50%;width:80px;height:40px;background:#c33;transform:translate(-50%,-50%) scale(1)"></div></div>
+<div class="o" style="left:220px"><div id="b" style="width:80px;height:40px;background:#3a3;transform:translate3d(10px,50%,0) rotate(0deg)"></div><div id="c" style="width:60px;height:30px;background:#33c;transform:matrix(1,0,0,1,40,30)"></div></div>
+<div class="o" style="left:440px"><div style="transform:translate3d(0,0,0)"><div id="d" style="position:relative;z-index:999;height:120px;background:#fa0"></div></div><div id="e" style="position:absolute;left:20px;top:60px;width:80px;height:40px;background:#07a"></div></div>
+<div class="o" style="left:660px;visibility:hidden;background:#c0c"><div id="f" style="visibility:visible;margin:40px;height:60px;background:#0a7">seen</div>not seen</div>
+<div style="position:fixed;left:880px;top:0;width:200px;height:200px;background:#c0c;visibility:hidden;z-index:5"><div id="g" style="position:fixed;left:900px;top:30px;width:100px;height:60px;background:#a70;visibility:visible;z-index:7">over</div></div>
+<div id="h" style="position:absolute;left:1100px;top:20px;width:50px;height:50px;background:#555;transform:translateZ(0)"></div>
+<script>
+const at = (x, y) => { const e = document.elementFromPoint(x, y); return e.id || e.className || e.tagName; };
+console.log('transforms:', [...'abcdefgh'].map((i) => { const r = document.getElementById(i).getBoundingClientRect(); return i + [r.left, r.top, r.width, r.height].map(Math.round); }).join(' '), at(100, 100), at(480, 70), at(720, 60), at(670, 10), at(950, 60), at(885, 150));
+</script>
