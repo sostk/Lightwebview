@@ -31,6 +31,10 @@ grep -v '^#' "$root/deps.lock" | while read -r name url commit tag; do
         echo "$name at $tag ($commit)"
         continue
     fi
+    # Another series was applied: from the pinned source again (what was there stays in git's stash).
+    if [ -f "$stamp" ] && ! git -C "$dest" diff --quiet; then
+        git -C "$dest" -c user.name=lwv -c user.email=lwv@localhost stash push -q -u -m "before patches $series"
+    fi
     for patch in "$root/patches/$name"/*.patch; do
         [ -f "$patch" ] || continue
         if git -C "$dest" apply --reverse --check "$patch" 2>/dev/null; then
