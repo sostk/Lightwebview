@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html data-theme="x"><head><title>random changes</title>
+<!-- Random attributes, inline styles and children come and go (?N: other ones): run_viewer.py compares what is updated in
+     place with whole builds (LWV_FULL_BUILDS=1) -->
+<style>
+body{margin:0;font-size:16px;color:#111} div,p,span,li{padding:1px} .c1{color:#080} .c2{margin-left:7px;font-size:1.2em} .c3>.c1{background:#eef}
+[data-s="1"]{border:2px solid #00f} [data-s="2"] span{display:none} [data-s="3"]~*{padding-left:9px} [data-s="1"]+*{color:#a0a}
+[aria-expanded="true"]{height:33px;overflow:hidden} [aria-expanded="true"] li{list-style:none;line-height:2}
+[active]::before{content:"on";color:#f00} [label-x]::after{content:attr(label-x) "!"} [hidden]{display:none}
+html[data-theme="dark"]{--bg:#222;--gap:6px} html[data-theme="light"] .c2{letter-spacing:1px} div{background:var(--bg,#fff);margin-top:var(--gap,2px)}
+:not([on]) > li{font-weight:bold} [on] li:first-child{color:#0aa} div:has([deep]){outline:3px solid #0f0} ul:has(>[on]) li{color:#c60} p:has(+[pos])::before{content:"H"} .c1:not(:has([q])){letter-spacing:2px} html:has([data-s="2"]) span{padding-left:4px} [deep]{width:55px}
+[flex]{display:flex;gap:5px} [flex]>*{flex-grow:1} [tab~="b"]{text-transform:uppercase} [pos]{position:relative;left:4px} [q^="ab"]:nth-child(2n){background:#fee}
+ul:is([on],[flex]) li + li{margin-left:3px}
+</style></head><body><script>
+let seed=+(location.search.slice(1)||1);const R=(n)=>{seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n};
+const T=['div','p','span','ul','li','b'];function mk(d){const e=document.createElement(T[R(T.length)]);if(d>0)for(let i=0;i<1+R(4);i++){e.append(mk(d-1));if(R(2))e.append('word '+R(99)+' ')}else e.append('leaf'+R(99));return e}
+for(let i=0;i<5;i++)document.body.append(mk(3));
+const all=()=>[...document.body.querySelectorAll(':not(script)'),document.body,document.documentElement];
+const A={class:['c1','c2','c3','c1 c3','c2 c1',''],'data-s':['1','2','3','4'],'aria-expanded':['true','false'],active:[''],'label-x':['aa','bbbb'],hidden:[''],'data-theme':['dark','light','x'],on:[''],deep:[''],flex:[''],tab:['a b','a'],pos:['1'],q:['abc','x'],
+ style:['color:red','font-family:monospace','font-family:sans-serif','margin-left:12px;width:90px','--gap:11px','display:none','font-size:1.5em','display:inline-block;height:40px','position:absolute;top:5px;left:200px','opacity:.5','transform:translateX(9px)','']};
+const K=Object.keys(A),P='display color backgroundColor fontSize marginTop marginLeft paddingLeft borderTopWidth outlineWidth width height letterSpacing fontFamily fontWeight listStyleType textTransform left opacity transform lineHeight flexGrow'.split(' ');
+function change(){const l=all(),n=1+R(4);const o=[];for(let i=0;i<n;i++){const e=l[R(l.length)],k=K[R(K.length)],v=A[k][R(A[k].length)];if(R(4)==0){e.removeAttribute(k);o.push(e.localName+'-'+k)}else{e.setAttribute(k,v);o.push(e.localName+'@'+k+'='+v)}}
+ if(R(6)==0){const e=l[R(l.length)];if(1){e.append(mk(1));o.push('append')}}return o.join(' ')}
+function dump(){return all().map((e,i)=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return i+e.localName+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(2))+' '+P.map(p=>c[p]).join('|')})}
+let n=0;
+// After each step: a number made from where every element is and how it looks. Whole builds must give the same.
+const sum=(s)=>{let h=7;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return h};
+(function go(){if(n++>=40){console.log('all steps done');return}
+ const what=change();setTimeout(()=>{console.log('step '+n+' '+sum(dump().join('\n'))+' '+what);setTimeout(go,40)},60)})();
+</script></body></html>

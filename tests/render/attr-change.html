@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html data-look="light">
+<title>attribute changes</title>
+<!-- What an attribute or an inline style that changes restyles, in place: each square is to be green at the end -->
+<style>
+body { margin: 0; } i { display: block; position: absolute; top: 20px; width: 60px; height: 60px; background: #c00; }
+html[data-look="dark"] .a { background: #080; }
+[aria-expanded="true"] + .b { background: #080; } .b { left: 100px; }
+.c { left: 180px; } .c[hidden] { display: none; } .c:not([busy]) { background: #080; }
+.d { left: 260px; }
+.e { left: 340px; } .e b { display: block; height: 60px; background: var(--col, #c00); }
+.f { left: 420px; } .f[data-text]::before { content: attr(data-text); display: block; height: 60px; background: #080; color: #080; }
+.g { left: 500px; background: #080; } .g::before { content: "x"; display: block; width: 60px; height: 60px; background: #c00; } .g[done]::before { content: none; }
+.h { left: 580px; } .h:has([ok]) { background: #080; }
+.i { left: 660px; background: none; } .i::after { content: ""; display: block; height: 60px; background: #080; }
+.j { left: 740px; background: none; } .j span { background: #080; font-family: monospace; font-size: 100px; line-height: 60px; } .j[wide] span { letter-spacing: 0; } .j:not([wide]) span { letter-spacing: -50px; }
+</style>
+<i class="a"></i><u aria-expanded="false"></u><i class="b"></i><i class="c" hidden busy></i><i class="d" style="background: #c00"></i><i class="e"><b></b></i>
+<i class="f"></i><i class="g"></i><i class="h"><b></b></i><i class="i"></i><i class="j"><span id="w">&nbsp;</span></i>
+<script>
+const q = (s) => document.querySelector(s), step = (f) => new Promise((r) => setTimeout(() => (f(), r()), 200));
+(async () => {
+  await step(() => { document.documentElement.dataset.look = 'dark'; });
+  await step(() => { q('u').setAttribute('aria-expanded', 'true'); q('.c').removeAttribute('hidden'); });
+  await step(() => { q('.c').removeAttribute('busy'); q('.d').style.background = '#080'; q('.d').style.setProperty('height', '60px'); });
+  await step(() => { q('.e').style.setProperty('--col', '#080'); q('.f').dataset.text = 'yes'; });
+  await step(() => { q('.g').setAttribute('done', ''); q('.h b').setAttribute('ok', ''); });
+  await step(() => { q('.i').append(document.createElement('s')); });
+  const w = q('#w').getBoundingClientRect().width;
+  await step(() => { q('.j').setAttribute('wide', ''); });
+  await step(() => { document.documentElement.append(document.createComment('at the end')); });
+  console.log('wider by', q('#w').getBoundingClientRect().width - w, 'dark', getComputedStyle(q('.a')).backgroundColor, 'done');
+})();
+</script>

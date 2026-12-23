@@ -369,9 +369,15 @@ A rejected promise is reported after the waiting jobs have run, if nothing handl
 **What a change costs.** Moving the focus is not a change of content: `:focus` styles are matched again (only
 selectors that test such a state) and the page is laid out only if one of them moves something. What the user or the
 app asks for (`Engine::post`) shows at once; only a page's own changes wait three times what the last update took.
-Other classes on an element go through litehtml's `change_classes`: the rules that test those classes are matched
-before and after, and the elements that differ are styled again in place. Elements a `:first-child`, `+` or `:has()`
-rule matches differently after others came or went are made again, not the page. `LWV_PROF=1` says why a page was built whole.
+Other classes, inline styles and other values of attributes only selectors read (`hidden`, `aria-*`, `data-*`, a page's
+own) go through litehtml's `change_attributes`: the rules that test them are matched before and after, and the elements
+that differ are styled again in place. Elements whose `::before` or `::after` differ, and those a `:first-child` or `+`
+reaches when children come or go, are built again (with what is in them), not the page. Fonts that arrive only have the
+elements take their font again. `random-changes.html` compares all this with whole builds (`LWV_FULL_BUILDS=1`).
+
+What makes a whole build fast: litehtml's pointers are counted without atomics (`pointers.h`; a document must stay on one
+thread), and a selector that needs a class, id or tag no ancestor has is skipped by counters (`ancestor_filter`). On a PC,
+whole builds went from about 2100 to 125 ms on a GitHub page and from 820 to 360 ms on Wikipedia's "Television".
 
 **Pages made for TVs.** `WebViewConfig::user_agent_for` names another user agent for some main documents (and what they
 load); `WebView::set_page_keys` gives such a page the remote's keys as they are, since it moves its own focus.

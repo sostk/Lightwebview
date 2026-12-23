@@ -521,6 +521,13 @@ class View : public litehtml::document_container {
         return redo || looks;
     }
 
+    // Every element takes its font again; its page is then to be laid out.
+    void fonts_changed() {
+        if (!doc_) return;
+        doc_->fonts_changed();
+        ++looks_version_;
+    }
+
     // :hover and :active follow the pointer; true when that changed how something looks (it is laid out again).
     bool sync_pointer() {
         if (!doc_ || (frame_->hovered == nullptr && frame_->pressed == nullptr && !pointer_in_)) return false;
@@ -2143,8 +2150,8 @@ class View : public litehtml::document_container {
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
     enum class Why { Style, Root, Big, Has, Siblings, Other };
-    bool fail(Why why);
-    std::string changes_text() const;  // counts why a partial update could not be made; false
+    bool fail(Why why);  // counts why a partial update could not be made; false
+    std::string changes_text() const;
     void forget(const litehtml::element::ptr &el);  // drops a subtree from node_of_ and el_of_
     std::set<std::string> selector_attrs_;  // attribute names selectors test, from the last build
     uint64_t style_signature() const;        // of everything the page's styles come from
@@ -2376,6 +2383,19 @@ bool inert_attr(const std::string &a) {
     return kInert.count(a) != 0;
 }
 
+// Attributes read by nothing but selectors: everything but those that mean something in HTML.
+bool selector_only_attr(const std::string &a) {
+    static const std::set<std::string> kRead = {
+        "id", "slot", "part", "is", "value", "href", "height", "width", "size", "name", "disabled", "checked", "align", "selected",
+        "inert", "bgcolor", "valign", "type", "src", "srcset", "sizes", "rows", "cols", "placeholder", "media", "label", "target",
+        "start", "span", "rowspan", "colspan", "rel", "multiple", "method", "list_index", "face", "enctype", "dir", "lang", "color",
+        "cellspacing", "cellpadding", "border", "background", "alt", "action", "open", "list", "wrap", "readonly", "required",
+        "min", "max", "step", "pattern", "maxlength", "minlength", "contenteditable", "controls", "poster", "data", "content",
+        "charset", "http-equiv", "hspace", "vspace", "nowrap", "noshade", "compact", "reversed", "text", "link", "usemap", "fill",
+        "xml:lang", "popover", "shadowrootmode"};
+    return a == "hidden" || (kRead.count(a) == 0 && a.rfind("lwv-", 0) != 0);
+}
+
 bool is_style_node(lxb_dom_node_t *n) {
     const std::string t = tag_name(n);
     return t == "style" || t == "link" || t == "head" || t == "title" || t == "base" || t == "meta";
@@ -2453,29 +2473,29 @@ bool View::update() {
         }
         if (n->type != LXB_DOM_NODE_TYPE_ELEMENT || !el_of_.count(n) || frame_->shadow_roots.count(n)) return nullptr;
         static const std::set<std::string> kWhole = {"script", "style", "textarea", "title", "slot", "svg", "video", "audio", "iframe",
-                                                     "frame", "embed", "object", "select", "html", "head"};
+                                                     "frame", "embed", "object", "select", "head"};
         return kWhole.count(tag_name(n)) ? nullptr : n;
     };
-    // Other classes: the elements they matter to are styled again in place.
-    std::vector<std::pair<litehtml::element::ptr, std::string>> classes;
-    std::set<lxb_dom_node_t *> classed;
+    // Other classes, inline styles and what only selectors read: the elements they matter to are styled again in place.
+    std::vector<litehtml::document::attr_change> attrs;
+    std::vector<litehtml::element::ptr> remake;
+    bool in_place = false;
     bool rest = false;
     for (const auto &[node, change] : frame_->changes) {
-        const bool has_class = std::find(change.attrs.begin(), change.attrs.end(), "class") != change.attrs.end();
-        rest = rest || change.subtree || change.children || change.attrs.size() > (has_class ? 1 : 0);
-        if (!has_class || change.subtree || !is_connected(node)) continue;
+        rest = rest || change.subtree || change.children;
+        if (change.subtree || !is_connected(node)) continue;
         const auto it = el_of_.find(node);
-        if (it == el_of_.end() || node->local_name == LXB_TAG_SVG || (it->second->parent() == nullptr && it->second != doc_->root())) {
-            rest = true;
-            continue;
+        const bool here = it != el_of_.end() && node->local_name != LXB_TAG_SVG && (it->second->parent() != nullptr || it->second == doc_->root());
+        for (const std::string &a : change.attrs) {
+            if (here && selector_only_attr(a)) attrs.push_back({it->second, a, has_attr(node, a.c_str()) ? std::optional<std::string>(attr(node, a.c_str())) : std::nullopt});
+            else rest = true;
         }
-        classes.emplace_back(it->second, attr(node, "class"));
-        classed.insert(node);
     }
-    if (!classes.empty()) {
+    if (!attrs.empty()) {
         bool changed = false;
-        if (!doc_->change_classes(classes, !rest, [](const litehtml::position &) {}, changed)) classed.clear(), rest = true;
-        else if (changed) restyled_ = true;
+        in_place = doc_->change_attributes(attrs, !rest, [](const litehtml::position &) {}, changed, remake);
+        if (!in_place || !remake.empty()) rest = true;
+        if (changed) restyled_ = true;
     }
     if (!rest) {
         in_place_ = true;
@@ -2483,6 +2503,8 @@ bool View::update() {
     }
     std::vector<lxb_dom_node_t *> wanted;
     std::set<lxb_dom_node_t *> relist_set;
+    for (const auto &el : remake)
+        if (const auto it = node_of_.find(el.get()); it != node_of_.end()) wanted.push_back(it->second);
     for (const auto &[node, change] : frame_->changes) {
         if (!is_connected(node)) continue;
         if (change.subtree) wanted.push_back(node);
@@ -2491,7 +2513,10 @@ bool View::update() {
             else wanted.push_back(node);
         }
         for (const std::string &a : change.attrs) {
-            if (a == "class" && classed.count(node)) continue;
+            if (in_place && node->local_name != LXB_TAG_SVG && selector_only_attr(a)) {
+                const auto it = el_of_.find(node);
+                if (it != el_of_.end() && (it->second->parent() != nullptr || it->second == doc_->root())) continue;
+            }
             if (selector_attrs_.count(a)) {
                 // Selectors may test it on this element (and its descendants) and, through + and ~, on the
                 // siblings after it.
@@ -2660,6 +2685,11 @@ bool View::update() {
                 l.kids.push_back(e);
                 l.added.push_back(e);
             }
+        }
+        // Its ::before and ::after are no nodes of the document: they stay first and last.
+        for (const auto &old : l.el->children()) {
+            if (old->tag() == litehtml::__tag_before_) l.kids.push_front(old);
+            else if (old->tag() == litehtml::__tag_after_) l.kids.push_back(old);
         }
         std::set<litehtml::element *> now;
         for (const auto &k : l.kids) now.insert(k.get());
@@ -4301,8 +4331,8 @@ bool Page::update() {
     if (p.fonts_arrived && (p.fonts_pending <= 0 || std::chrono::steady_clock::now() - p.fonts_arrived_at > std::chrono::milliseconds(250))) {
         p.fonts_arrived = false;
         ++p.fonts_version;
-        for (auto &f : p.b.frames)
-            if (f->doc != nullptr && p.views.count(f.get())) p.b.dom_changed(f.get());
+        for (auto &[f, v] : p.views) v->fonts_changed();
+        p.relayout = true;
     }
     if (p.seen_epoch != p.b.epoch) p.begin_document();
     // As browsers do: the page that was there stays on the screen until this one's styles have come.

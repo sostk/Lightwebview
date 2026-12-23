@@ -275,6 +275,7 @@ CASES = [
     ("svg-alpha.html", "wait@800,F13", []),
     ("class-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wide 60 60px done\n"]),
     ("sibling-change.html", "wait@1000,wait@1000,F13", [r"changed\n"]),
+    ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),
     ("long.html?y=20200", "wait@1000,F13", [r"height 30240 frame at 20164 400\n"]),
@@ -368,8 +369,11 @@ CASES = [
       r"partial insert: l0 31 l1 50"]),
 ]
 
+RANDOM = ["random-changes.html?%d" % n for n in (1, 2, 3, 4)]
+
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"class-change.html": [(50, 60, (0, 136, 0)), (130, 60, (0, 136, 0)), (210, 60, (0, 136, 0)), (290, 60, (0, 136, 0)), (370, 60, (0, 136, 0)), (450, 60, (0, 136, 0)), (530, 60, (0, 136, 0)), (610, 60, (0, 136, 0)), (690, 60, (0, 136, 0)), (770, 60, (0, 136, 0)), (850, 60, (0, 136, 0)), (930, 60, (0, 136, 0)), (1010, 60, (0, 136, 0)), (1090, 60, (0, 136, 0))],
+PIXELS = {"attr-change.html": [(x, 50, (0, 136, 0)) for x in (30, 130, 210, 290, 370, 450, 530, 610, 690, 770)],
+          "class-change.html": [(50, 60, (0, 136, 0)), (130, 60, (0, 136, 0)), (210, 60, (0, 136, 0)), (290, 60, (0, 136, 0)), (370, 60, (0, 136, 0)), (450, 60, (0, 136, 0)), (530, 60, (0, 136, 0)), (610, 60, (0, 136, 0)), (690, 60, (0, 136, 0)), (770, 60, (0, 136, 0)), (850, 60, (0, 136, 0)), (930, 60, (0, 136, 0)), (1010, 60, (0, 136, 0)), (1090, 60, (0, 136, 0))],
           "sibling-change.html": [(50, 30, (0, 204, 204)), (50, 50, (0, 136, 0)), (50, 70, (0, 136, 0)), (50, 90, (0, 0, 204)), (130, 30, (204, 204, 0)), (130, 50, (0, 136, 0)), (210, 30, (0, 136, 0)), (290, 30, (0, 136, 0)), (450, 30, (0, 136, 0))],
           "long.html": [(600, 25, (34, 68, 102)), (100, 200, (255, 204, 153))],
           "long.html?y=20200": [(600, 25, (34, 68, 102)), (100, 200, (255, 204, 153)), (800, 130, (221, 255, 221))],
@@ -399,6 +403,12 @@ def pixel(bmp, x, y):
     row = y if h < 0 else h - 1 - y
     i = at + row * ((w * bpp // 8 + 3) & ~3) + x * bpp // 8
     return b[i + 2], b[i + 1], b[i]
+
+
+def steps_of(viewer, url, whole):
+    env = dict(os.environ, SDL_VIDEODRIVER="offscreen", WNK_KEYS=",".join(["wait@1000"] * 8), LWV_FULL_BUILDS="1" if whole else "0")
+    r = subprocess.run([viewer, json.dumps({"url": url})], env=env, cwd=os.path.dirname(viewer), capture_output=True, text=True, timeout=60)
+    return re.findall(r"log: ((?:step|all) .*)", r.stdout + r.stderr)
 
 
 def main():
@@ -453,6 +463,13 @@ def main():
         print("%s %d %s%s" % ("PASS" if ok else "FAIL", i, page, "" if ok else " (exit %d, missing %r)" % (r.returncode, missing)))
         if not ok:
             print("\n".join(l for l in log.splitlines() if "console" in l or "media" in l)[-3000:])
+    # What is updated in place looks as if the page had been built whole.
+    for page in RANDOM:
+        steps, whole = steps_of(viewer, base + page, False), steps_of(viewer, base + page, True)
+        wrong = next((b for a, b in zip(steps, whole) if a != b), None)
+        ok = wrong is None and len(steps) == len(whole) and "all steps done" in steps
+        failed += not ok
+        print("%s %s%s" % ("PASS" if ok else "FAIL", page, "" if ok else " (%s)" % (wrong or "not all steps ran")))
     server.shutdown()
     shutil.rmtree(data_dir, ignore_errors=True)
     return 1 if failed else 0

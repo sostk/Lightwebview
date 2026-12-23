@@ -1,0 +1,628 @@
+document::change_attributes, in place of change_classes: also inline styles and attributes only selectors read, rules with
+:has(), and rules of pseudo-elements (whose elements the caller makes again). What uses a custom property that changed is
+styled again, :not() is seen to change, the boxes layout makes itself inherit again, and the layout signature has the
+font, letter-spacing, aspect-ratio and appearance. document::fonts_changed: all elements take their font again.
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -278,12 +278,24 @@
+         // finish_updates() once builds the render tree again.
+         void                         style_subtree(const litehtml::shared_ptr<element>& el);
+         void                         finish_updates();
+-        // Elements get other classes: the rules that test a class that came or went are matched before and after,
+-        // and only the elements they start or stop to match are styled again, in place. False, and nothing done, if
+-        // that cannot be (:has(), rules of pseudo-elements). changed tells whether a style changed; it is laid out
+-        // again then, unless layout is false.
+-        bool change_classes(const std::vector<std::pair<litehtml::shared_ptr<element>, std::string>>& changes, bool layout,
+-                            const std::function<void(const position&)>& redraw_box, bool& changed);
++        // Elements get other values of attributes only selectors read (class, data-*, ...) or of style: the rules that
++        // test a class that came or went, or the attribute, are matched before and after, and only the elements they
++        // start or stop to match are styled again, in place. False, and nothing done, if that cannot be (a rule for
++        // :has() on any element).
++        // changed tells whether a style changed; it is laid out again then, unless layout is false. The elements in
++        // remake have ::before, ::after or ::placeholder changed: they are to be replaced (replaceChild), and
++        // nothing is laid out if there are any.
++        struct attr_change
++        {
++            litehtml::shared_ptr<element> el;
++            std::string                   name;
++            std::optional<std::string>    value; // none: the attribute goes
++        };
++        bool change_attributes(const std::vector<attr_change>& changes, bool layout,
++                               const std::function<void(const position&)>& redraw_box, bool& changed,
++                               std::vector<litehtml::shared_ptr<element>>& remake);
++        // Other fonts are there (the container's create_font answers differently): all takes its font again.
++        void fonts_changed();
+         // The attribute names any selector tests (class and id included), the compounds :has() is in, and
+         // the parts of selectors whose match on an element depends on its siblings or children
+         // (:first-child, :nth-child() and the like, + and ~).
+@@ -298,16 +310,21 @@
+                                  const std::string* source);
+         bool         update_media_lists(const media_features& features);
+         bool         update_styles(const std::function<void(const position&)>& redraw_box, bool state_only = false);
++        // The boxes layout made (html_tag(parent, style)) in and around the changed ones inherit again.
++        void restyle_anonymous(const styles_update& update) const;
+         bool apply_styles_update(styles_update& update, bool changed, const std::function<void(const position&)>& redraw_box);
+ 
+         struct class_rule
+         {
+             litehtml::shared_ptr<css_selector> selector;
+             bool                          siblings = false; // has + or ~
+-            bool                          hard     = false; // :has(), or it styles a pseudo-element
++            bool                          has      = false; // has :has()
++            bool                          pseudo   = false; // styles a pseudo-element
+         };
+-        // Rules by each class they test anywhere, and where each rule is in the cascade.
++        // Rules by each class and each attribute they test anywhere, and where each rule is in the cascade.
+         std::unordered_map<string_id, std::vector<class_rule>> m_class_rules;
++        std::unordered_map<string_id, std::vector<class_rule>> m_attr_rules;
++        std::set<std::string>                                  m_content_attrs; // in content: attr(name)
+         std::unordered_map<const css_selector*, size_t>        m_rule_ranks;
+         void                                                   index_class_rules();
+         bool         change_focus(const litehtml::shared_ptr<element>& el, bool focus_visible);
+--- a/include/litehtml/el_before_after.h
++++ b/include/litehtml/el_before_after.h
+@@ -12,6 +12,11 @@
+         el_before_after_base(const litehtml::shared_ptr<document>& doc, bool before);
+ 
+         void add_style(const style& style) override;
++
++      private:
++        std::string m_plain_content; // what the children are made from, when that is nothing but text
++
++      public:
+         void compute_styles(bool recursive = true) override;
+ 
+         // Regenerates the content resolving the quote keywords against the document-wide quote nesting level.
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -47,6 +47,7 @@
+         // Node trees, by the container's numbers (0: the document's; -1: none): the one this element is in, the
+         // shadow tree it hosts, the shadow tree it is in a slot of.
+         int m_tree = 0, m_host_tree = -1, m_slot_tree = -1;
++        bool m_anonymous = false; // a box layout made in its parent, with the parent's inherited styles
+         // Computed styles shared by this element's text children. Created on demand by el_text::compute_styles.
+         litehtml::shared_ptr<css_properties>       m_text_css;
+         std::list<litehtml::weak_ptr<render_item>> m_renders;
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -975,6 +975,11 @@
+         {
+             m_display = display_grid;
+         }
++    } else // it may have been a flex item before
++    {
++        m_flex_grow   = 0;
++        m_flex_shrink = 1;
++        m_flex_basis.predef(flex_basis_auto);
+     }
+ }
+ 
+@@ -1121,6 +1126,10 @@
+     add_length("offset_top", m_css_offsets.top);
+     add_length("offset_bottom", m_css_offsets.bottom);
+ 
++    add("font", std::to_string(m_font)); // the widths of its letters
++    add_length("letter_spacing", m_letter_spacing);
++    add_float("aspect_ratio", m_aspect_ratio);
++    add_int("appearance", static_cast<int>(m_appearance));
+     add_length("line_height", m_css_line_height);
+     add_float("line_height_used", m_line_height.computed_value.value());
+ 
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1,4 +1,5 @@
+ #include "html.h"
++#include <cstring>
+ #include <list>
+ #include "document.h"
+ #include "document_container.h"
+@@ -1701,6 +1702,20 @@
+         el->compute_styles();
+     }
+ 
++    void document::fonts_changed()
++    {
++        for(auto& font : m_fonts)
++        {
++            m_container->delete_font(font.second.font);
++        }
++        m_fonts.clear();
++        if(m_root)
++        {
++            m_root->compute_styles();
++        }
++        finish_updates();
++    }
++
+     void document::finish_updates()
+     {
+         resolve_generated_quotes();
+@@ -1894,6 +1909,39 @@
+         return apply_styles_update(update, changed, redraw_box);
+     }
+ 
++    void document::restyle_anonymous(const styles_update& update) const
++    {
++        std::set<const render_item*> seen;
++        const auto                   walk = [&](const auto& self, const litehtml::shared_ptr<render_item>& item) -> void {
++            if(!item || !seen.insert(item.get()).second)
++            {
++                return;
++            }
++            if(item->src_el()->m_anonymous)
++            {
++                item->src_el()->compute_styles(false);
++            }
++            for(const auto& child : item->children())
++            {
++                self(self, child);
++            }
++        };
++        if(update.changed_renders.empty())
++        {
++            walk(walk, m_root_render);
++        }
++        for(const auto& item : update.changed_renders)
++        {
++            // An inline element with blocks in it is split: they are all in the block around it.
++            auto up = item ? item->parent() : nullptr;
++            while(up && up->parent() && (up->src_el()->m_anonymous || up->css().get_display() == display_inline))
++            {
++                up = up->parent();
++            }
++            walk(walk, up ? up : item);
++        }
++    }
++
+     bool document::apply_styles_update(styles_update& update, bool changed,
+                                        const std::function<void(const position&)>& redraw_box)
+     {
+@@ -1902,6 +1950,10 @@
+             // The quote text of the generated content changed, so the render tree has to be rebuilt.
+             update.render_tree_changed = true;
+         }
++        if(update.layout_changed && !update.render_tree_changed)
++        {
++            restyle_anonymous(update);
++        }
+         if(update.render_tree_changed || update.layout_changed)
+         {
+             // The cached intrinsic sizes and the layout feature flags describe the old styles.
+@@ -1942,7 +1994,7 @@
+             {
+                 m_rule_ranks.emplace(sel.get(), rank++);
+                 class_rule          rule{sel};
+-                std::set<string_id> classes;
++                std::set<string_id> classes, attrs;
+                 const auto          look = [&](const auto& self, const css_selector& s) -> void {
+                     for(const css_selector* part = &s; part; part = part->m_left.get())
+                     {
+@@ -1956,9 +2008,12 @@
+                             } else if(attr.type == select_attr && attr.name == class_attr)
+                             {
+                                 classes.insert(empty_id); // [class*=x]: any
++                            } else if(attr.type == select_attr)
++                            {
++                                attrs.insert(attr.name);
+                             }
+-                            rule.hard |= attr.type == select_pseudo_element ||
+-                                         (attr.type == select_pseudo_class && attr.name == _has_);
++                            rule.pseudo   |= attr.type == select_pseudo_element;
++                            rule.has      |= attr.type == select_pseudo_class && attr.name == _has_;
+                             rule.siblings |= attr.type == select_pseudo_class && !attr.selector_list.empty() &&
+                                              is_one_of(attr.name, _nth_child_, _nth_last_child_);
+                             for(const auto& inner : attr.selector_list)
+@@ -1976,21 +2031,70 @@
+                 {
+                     m_class_rules[cls].push_back(rule);
+                 }
++                for(string_id name : attrs)
++                {
++                    m_attr_rules[name].push_back(rule);
++                }
++                if(rule.pseudo && sel->m_style)
++                {
++                    const auto& content = sel->m_style->get_property(_content_);
++                    if(content.is<std::string>())
++                    {
++                        const std::string& text = content.get<std::string>();
++                        for(size_t at = text.find("attr("); at != std::string::npos; at = text.find("attr(", at + 1))
++                        {
++                            const size_t from = text.find_first_not_of(whitespace, at + 5);
++                            const size_t to   = text.find_first_of(whitespace + ",)", from);
++                            if(from != std::string::npos && to != std::string::npos)
++                            {
++                                m_content_attrs.insert(lowcase(text.substr(from, to - from)));
++                            }
++                        }
++                    }
++                }
+             }
+         }
+     }
+ 
+-    bool document::change_classes(const std::vector<std::pair<element::ptr, std::string>>& changes, bool layout,
+-                                  const std::function<void(const position&)>& redraw_box, bool& changed)
++    static bool is_universal(const css_element_selector& s)
++    {
++        return s.m_tag == star_id && std::none_of(s.m_attrs.begin(), s.m_attrs.end(), [](const css_attribute_selector& a) {
++                   return is_one_of(a.type, select_class, select_id, select_attr);
++               });
++    }
++
++    bool document::change_attributes(const std::vector<attr_change>& changes, bool layout,
++                                     const std::function<void(const position&)>& redraw_box, bool& changed,
++                                     std::vector<litehtml::shared_ptr<element>>& remake)
+     {
+         changed = false;
++        remake.clear();
+         if(m_rule_ranks.empty())
+         {
+             index_class_rules();
+         }
+-        // The rules that test a class that comes or goes
+-        std::map<const css_selector*, class_rule> rules;
+-        bool                                      siblings = false;
++        // The rules that test a class that comes or goes, or an attribute that changes
++        std::map<const css_selector*, class_rule> rules, has; // has: those that :has() is in
++        bool                                      siblings  = false;
++        bool                                      variables = false; // custom properties, which any descendant may use
++        std::vector<element::ptr>                 inline_styled;
++        const auto                                add = [&](const std::vector<class_rule>& list) {
++            for(const auto& rule : list)
++            {
++                if(rule.has)
++                {
++                    if(is_universal(rule.selector->m_right))
++                    {
++                        return false;
++                    }
++                    has.emplace(rule.selector.get(), rule);
++                    continue;
++                }
++                siblings |= rule.siblings;
++                rules.emplace(rule.selector.get(), rule);
++            }
++            return true;
++        };
+         const auto                                names    = [&](std::string text) {
+             if(mode() == quirks_mode)
+             {
+@@ -2006,42 +2110,61 @@
+             }
+             return ids;
+         };
+-        for(const auto& [el, value] : changes)
++        for(const auto& [el, name, value] : changes)
+         {
+-            const char*           had = el->get_attr("class");
+-            const auto            was = names(had ? had : "");
+-            const auto            now = names(value);
++            const char* had = el->get_attr(name.c_str());
++            if(name != "class")
++            {
++                if(value ? had && *value == had : !had)
++                {
++                    continue;
++                }
++                if(name == "style")
++                {
++                    inline_styled.push_back(el);
++                    variables = variables || (had && std::strstr(had, "--")) || (value && value->find("--") != std::string::npos);
++                }
++                if(m_content_attrs.count(name))
++                {
++                    remake.push_back(el);
++                }
++                const auto it = m_attr_rules.find(_id(name));
++                if(it != m_attr_rules.end() && !add(it->second))
++                {
++                    return false;
++                }
++                continue;
++            }
++            const auto             was = names(had ? had : "");
++            const auto             now = names(value.value_or(""));
+             std::vector<string_id> diff;
+             std::set_symmetric_difference(was.begin(), was.end(), now.begin(), now.end(), std::back_inserter(diff));
+-            if(value != (had ? had : ""))
++            if(value ? !had || *value != had : had != nullptr)
+             {
+                 diff.push_back(empty_id);
+             }
+             for(string_id id : diff)
+             {
+                 const auto it = m_class_rules.find(id);
+-                if(it == m_class_rules.end())
+-                {
+-                    continue;
+-                }
+-                for(const auto& rule : it->second)
++                if(it != m_class_rules.end() && !add(it->second))
+                 {
+-                    if(rule.hard)
+-                    {
+-                        return false;
+-                    }
+-                    siblings |= rule.siblings;
+-                    rules.emplace(rule.selector.get(), rule);
++                    return false;
+                 }
+             }
+         }
+         const auto set_all = [&]() {
+-            for(const auto& [el, value] : changes)
++            for(const auto& [el, name, value] : changes)
+             {
+-                el->set_attr("class", value.c_str());
++                if(value)
++                {
++                    el->set_attr(name.c_str(), value->c_str());
++                } else
++                {
++                    el->remove_attr(name.c_str());
++                }
+             }
+         };
+-        if(rules.empty())
++        if(rules.empty() && has.empty() && inline_styled.empty())
+         {
+             set_all();
+             return true;
+@@ -2052,7 +2175,7 @@
+         std::set<const element*>  in;
+         for(const auto& change : changes)
+         {
+-            auto top = siblings && change.first->parent() ? change.first->parent() : change.first;
++            auto top = siblings && change.el->parent() ? change.el->parent() : change.el;
+             if(in.insert(top.get()).second)
+             {
+                 tops.push_back(top);
+@@ -2069,26 +2192,41 @@
+             return false;
+         };
+         tops.erase(std::remove_if(tops.begin(), tops.end(), covered), tops.end());
+-        using match_list = std::vector<std::pair<element::ptr, litehtml::shared_ptr<css_selector>>>;
++        struct match
++        {
++            element::ptr                       el;
++            litehtml::shared_ptr<css_selector> rule;
++            bool                               applies; // now; else it may when a state (:hover, ...) changes
++        };
++        using match_list = std::vector<match>;
+         // By what the last compound asks first, so that few are matched whole
+-        std::unordered_map<string_id, std::vector<litehtml::shared_ptr<css_selector>>> by_class, by_tag;
+-        std::vector<litehtml::shared_ptr<css_selector>>                                others;
+-        for(const auto& [ptr, rule] : rules)
+-        {
+-            const auto& last = rule.selector->m_right;
+-            const auto  cls  = std::find_if(last.m_attrs.begin(), last.m_attrs.end(),
+-                                            [](const css_attribute_selector& a) { return a.type == select_class; });
+-            if(cls != last.m_attrs.end())
+-            {
+-                by_class[cls->name].push_back(rule.selector);
+-            } else if(last.m_tag != star_id)
+-            {
+-                by_tag[last.m_tag].push_back(rule.selector);
+-            } else
++        struct buckets
++        {
++            std::unordered_map<string_id, std::vector<litehtml::shared_ptr<css_selector>>> by_class, by_tag;
++            std::vector<litehtml::shared_ptr<css_selector>>                                others;
++
++            explicit buckets(const std::map<const css_selector*, class_rule>& from)
+             {
+-                others.push_back(rule.selector);
++                for(const auto& [ptr, rule] : from)
++                {
++                    const auto& last = rule.selector->m_right;
++                    const auto  cls =
++                        std::find_if(last.m_attrs.begin(), last.m_attrs.end(),
++                                     [](const css_attribute_selector& a) { return a.type == select_class; });
++                    if(cls != last.m_attrs.end())
++                    {
++                        by_class[cls->name].push_back(rule.selector);
++                    } else if(last.m_tag != star_id)
++                    {
++                        by_tag[last.m_tag].push_back(rule.selector);
++                    } else
++                    {
++                        others.push_back(rule.selector);
++                    }
++                }
+             }
+-        }
++        };
++        const buckets near(rules), anywhere(has); // a :has() may reach any element from here
+         const auto matches = [&]() {
+             match_list out;
+             const auto test = [&](const element::ptr& el, const std::vector<litehtml::shared_ptr<css_selector>>& list) {
+@@ -2096,41 +2234,48 @@
+                 {
+                     if(el->select(*sel, false) != select_no_match)
+                     {
+-                        out.emplace_back(el, sel);
++                        out.push_back({el, sel, el->select(*sel, true) != select_no_match});
+                     }
+                 }
+             };
+-            const auto walk = [&](const auto& self, const element::ptr& el) -> void {
++            const auto walk = [&](const auto& self, const element::ptr& el, const buckets& b) -> void {
+                 if(el->is_text() || el->css().get_display() == display_inline_text)
+                 {
+                     return;
+                 }
+-                if(!by_class.empty())
++                if(!b.by_class.empty())
+                 {
+                     if(const char* cls = el->get_attr("class"))
+                     {
+                         for(string_id id : names(cls))
+                         {
+-                            if(const auto it = by_class.find(id); it != by_class.end())
++                            if(const auto it = b.by_class.find(id); it != b.by_class.end())
+                             {
+                                 test(el, it->second);
+                             }
+                         }
+                     }
+                 }
+-                if(const auto it = by_tag.find(el->tag()); it != by_tag.end())
++                if(const auto it = b.by_tag.find(el->tag()); it != b.by_tag.end())
+                 {
+                     test(el, it->second);
+                 }
+-                test(el, others);
++                test(el, b.others);
+                 for(const auto& child : el->children())
+                 {
+-                    self(self, child);
++                    self(self, child, b);
+                 }
+             };
+             for(const auto& top : tops)
+             {
+-                walk(walk, top);
++                if(!rules.empty())
++                {
++                    walk(walk, top, near);
++                }
++            }
++            if(!has.empty())
++            {
++                walk(walk, m_root, anywhere);
+             }
+             return out;
+         };
+@@ -2140,37 +2285,54 @@
+ 
+         std::vector<element::ptr> touched;
+         std::set<const element*>  touched_set;
+-        bool                      variables = false; // custom properties, which any descendant may use
+-        const auto                touch     = [&](const element::ptr& el, const css_selector& sel) {
+-            variables = variables || (sel.m_style && sel.m_style->has_variables());
++        const auto                touch_el = [&](const element::ptr& el) {
+             if(touched_set.insert(el.get()).second)
+             {
+                 touched.push_back(el);
+             }
+         };
++        const auto touch = [&](const element::ptr& el, const css_selector& sel) {
++            const auto rule = rules.find(&sel);
++            if(rule != rules.end() ? rule->second.pseudo : has.at(&sel).pseudo)
++            {
++                remake.push_back(el);
++                return;
++            }
++            variables = variables || (sel.m_style && sel.m_style->has_variables());
++            touch_el(el);
++        };
++        for(const auto& el : inline_styled)
++        {
++            touch_el(el);
++        }
+         {
+-            std::set<std::pair<const element*, const css_selector*>> had, has;
+-            for(const auto& [el, sel] : before)
++            std::map<std::pair<const element*, const css_selector*>, bool> had, has;
++            for(const auto& [el, sel, applies] : before)
+             {
+-                had.emplace(el.get(), sel.get());
++                had.emplace(std::make_pair(el.get(), sel.get()), applies);
+             }
+-            for(const auto& [el, sel] : after)
++            for(const auto& [el, sel, applies] : after)
+             {
+-                has.emplace(el.get(), sel.get());
+-                if(!had.count({el.get(), sel.get()}))
++                has.emplace(std::make_pair(el.get(), sel.get()), applies);
++                const auto old = had.find({el.get(), sel.get()});
++                if(old == had.end())
+                 {
+                     el->use_rule(sel, m_rule_ranks);
++                }
++                if(applies != (old != had.end() && old->second))
++                {
+                     touch(el, *sel);
+                 }
+             }
+-            for(const auto& [el, sel] : before)
++            for(const auto& [el, sel, applies] : before)
+             {
+-                if(!has.count({el.get(), sel.get()}))
++                if(applies && !has.count({el.get(), sel.get()}))
+                 {
+                     touch(el, *sel);
+                 }
+             }
+         }
++        layout = layout && remake.empty();
+         if(touched.empty())
+         {
+             return true;
+@@ -2206,11 +2368,12 @@
+             }
+             update.changed_elements.push_back(el);
+         }
+-        // display, and how many children there are (::before and ::after come and go), of all in them
+-        std::vector<std::pair<int, size_t>> shape, shape_now;
+-        const auto                          shapes = [&](std::vector<std::pair<int, size_t>>& to) {
++        // display, and which children there are (::before and ::after come and go, and make their text again), of
++        // all in them
++        std::vector<std::pair<int, element::ptr>> shape, shape_now;
++        const auto                                shapes = [&](std::vector<std::pair<int, element::ptr>>& to) {
+             const auto walk = [&](const auto& self, const element::ptr& el) -> void {
+-                to.emplace_back(el->css().get_display(), el->children().size());
++                to.emplace_back(el->css().get_display(), el);
+                 for(const auto& child : el->children())
+                 {
+                     self(self, child);
+@@ -2222,9 +2385,10 @@
+             }
+         };
+         shapes(shape);
+-        for(const auto& el : touched)
++        // What uses a custom property has had its value put in place of var(): all in the element starts anew.
++        for(const auto& el : variables ? outer : touched)
+         {
+-            el->refresh_styles(false);
++            el->refresh_styles(variables);
+         }
+         for(const auto& el : outer)
+         {
+--- a/src/el_before_after.cpp
++++ b/src/el_before_after.cpp
+@@ -17,10 +17,21 @@
+ {
+     html_tag::add_style(style);
+ 
++    const auto& content_property = style.get_property(_content_);
++    if(content_property.is<std::string>())
++    {
++        const std::string& text = content_property.get<std::string>();
++        // Styled again with the same text: its boxes stay.
++        if(!m_children.empty() && text == m_plain_content)
++        {
++            return;
++        }
++        m_plain_content = text.find('(') == std::string::npos && text.find("quote") == std::string::npos ? text : "";
++    }
++
+     auto children = m_children;
+     m_children.clear();
+ 
+-    const auto& content_property = style.get_property(_content_);
+     if(content_property.is<std::string>())
+     {
+         // Quote text depends on the document-wide nesting level, which is only known after all styles have
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -27,6 +27,7 @@
+     litehtml::html_tag::html_tag(const element::ptr& parent, const std::string& style) :
+         element(parent->get_document())
+     {
++        m_anonymous = true;
+         m_attr_style.m_cascade_scope = cascade_scope_presentational_hints;
+         litehtml::style st;
+         st.add(style);

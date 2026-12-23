@@ -3180,7 +3180,7 @@ void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
 }
 
 void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name) {
-    if (frame == nullptr) return;
+    if (frame == nullptr || name == "lwv-scope") return;  // (:scope, while the prelude looks for something)
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
     ++frame->dom_version;
     ++dom_version;
