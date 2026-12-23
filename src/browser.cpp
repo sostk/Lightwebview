@@ -1190,13 +1190,21 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (argc > 1) of->not_async.insert(n);
             return JS_NewBool(ctx, of->not_async.count(n) == 0);
         }
-        case N_COMPUTED_STYLE: {  // (element): [name, value, ...] or null; (element, "--name"): its value
+        case N_COMPUTED_STYLE: {  // (element): [name, value, ...] or null; (element, name): its value, or null if it has no styles
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             Frame *of = frame_of_node(n);
             if (of == nullptr || !b->computed_style) return JS_NULL;
             if (argc > 1) {
-                const std::string v = b->custom_property(of, n, arg(1));
-                return JS_NewStringLen(ctx, v.data(), v.size());
+                const std::string name = arg(1);
+                if (name.compare(0, 2, "--") == 0) {
+                    const std::string v = b->custom_property(of, n, name);
+                    return JS_NewStringLen(ctx, v.data(), v.size());
+                }
+                const auto &all = b->computed_style(of, n);
+                if (all.empty()) return JS_NULL;
+                for (const auto &[have, v] : all)
+                    if (have == name) return JS_NewStringLen(ctx, v.data(), v.size());
+                return JS_UNDEFINED;
             }
             JSValue a = JS_NewArray(ctx);
             uint32_t i = 0;

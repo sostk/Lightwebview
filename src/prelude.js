@@ -2973,13 +2973,12 @@
     }
     const all = () => { const list = native.computedStyle(el) || [], m = new Map(); for (let i = 0; i < list.length; i += 2) m.set(list[i], list[i + 1]); return m; };
     const read = (name) => {
-      if (name.startsWith('--')) return native.computedStyle(el, name) || '';
-      const m = all();
-      if (!m.size) return '';
+      const v = native.computedStyle(el, name);
+      if (name.startsWith('--')) return v || '';
+      if (v === null) return '';
       if (name === 'z-index' && own.zIndex) return own.zIndex;
       if (name === 'text-align' && own.textAlign === 'left') return 'left';
-      const v = m.get(name);
-      if ((name === 'left' || name === 'top') && m.get('position') === 'absolute' && !v.endsWith('px')) return `${(name === 'left' ? el.offsetLeft : el.offsetTop) - (parseFloat(m.get('margin-' + name)) || 0)}px`;
+      if ((name === 'left' || name === 'top') && !v.endsWith('px') && read('position') === 'absolute') return `${(name === 'left' ? el.offsetLeft : el.offsetTop) - (parseFloat(read('margin-' + name)) || 0)}px`;
       if (v !== undefined) return v;
       return own.getPropertyValue(name);
     };

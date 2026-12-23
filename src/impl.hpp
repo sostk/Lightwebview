@@ -320,7 +320,7 @@ struct Browser::Impl {
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
     // What an element's styles come to: names and values. Empty when it is not in the laid out document.
-    std::function<std::vector<std::pair<std::string, std::string>>(Frame *, lxb_dom_node_t *)> computed_style;
+    std::function<const std::vector<std::pair<std::string, std::string>> &(Frame *, lxb_dom_node_t *)> computed_style;
     std::function<std::string(Frame *, lxb_dom_node_t *, const std::string &)> custom_property;
     std::function<void(Frame *, double, double)> scroll_to;
     std::function<void(Frame *, lxb_dom_node_t *)> node_gone;  // about to be freed

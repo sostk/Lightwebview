@@ -501,6 +501,7 @@ class View : public litehtml::document_container {
             frame_->changes_all = false;
             redo = !in_place_;
             looks = looks || restyled_;
+            ++looks_version_;  // (an element's own style attribute may have changed and nothing drawn)
         }
         if (!doc_) return redo;
         if (redo || page_.relayout || width != width_ || viewport_height != vh_) {
@@ -511,6 +512,7 @@ class View : public litehtml::document_container {
             doc_->render(width);
             page_.stats.layout_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++page_.stats.layouts;
+            ++looks_version_;
             redo = true;
         }
         sync_focus();
@@ -528,11 +530,14 @@ class View : public litehtml::document_container {
             return litehtml::element::ptr();
         };
         pointer_in_ = frame_->hovered != nullptr || frame_->pressed != nullptr;
-        return doc_->set_pointer(el(frame_->hovered), el(frame_->pressed), [](const litehtml::position &) {});
+        const bool changed = doc_->set_pointer(el(frame_->hovered), el(frame_->pressed), [](const litehtml::position &) {});
+        looks_version_ += changed;
+        return changed;
     }
     void node_gone(lxb_dom_node_t *n) {
         scrolls_.erase(n);
         scrollers_.erase(n);
+        if (n == computed_node_) computed_node_ = nullptr;
     }
 
     // --- elements that scroll ------------------------------------------------------------------------
@@ -766,7 +771,9 @@ class View : public litehtml::document_container {
             auto it = el_of_.find(frame_->focused);
             if (it != el_of_.end()) el = it->second;
         }
-        return doc_->get_focused_element() != el && doc_->set_focus(el, true, [](const litehtml::position &) {});  // and :focus styles, laid out
+        if (doc_->get_focused_element() == el || !doc_->set_focus(el, true, [](const litehtml::position &) {})) return false;  // and :focus styles, laid out
+        ++looks_version_;
+        return true;
     }
 
     // For rect_of over many nodes: the offsets of shared ancestors, worked out once (litehtml's
@@ -870,7 +877,16 @@ class View : public litehtml::document_container {
 
     // For rect_of's node: its borders and the size of what is in it.
     // getComputedStyle: sizes in pixels where the element has a box, as its styles say where it has none.
-    std::vector<std::pair<std::string, std::string>> computed_style(lxb_dom_node_t *node) const {
+    // Scripts read an element's one by one: they are kept until another is asked or something changed.
+    const std::vector<std::pair<std::string, std::string>> &computed_style(lxb_dom_node_t *node) {
+        if (computed_node_ != node || computed_at_ != looks_version_) {
+            computed_ = make_computed_style(node);
+            computed_node_ = node;
+            computed_at_ = looks_version_;
+        }
+        return computed_;
+    }
+    std::vector<std::pair<std::string, std::string>> make_computed_style(lxb_dom_node_t *node) const {
         std::vector<std::pair<std::string, std::string>> out;
         const auto found = el_of_.find(node);
         if (found == el_of_.end()) return out;
@@ -1851,6 +1867,10 @@ class View : public litehtml::document_container {
     uint64_t faces_sig_ = 0;
     bool pointer_in_ = false;  // at the last sync_pointer()
     bool in_place_ = false, restyled_ = false;  // what the last update() did: only styles, and whether any changed
+    uint64_t looks_version_ = 0;                 // counts the times styles or boxes may have changed
+    lxb_dom_node_t *computed_node_ = nullptr;     // computed_style: whose the kept ones are, and of when
+    uint64_t computed_at_ = 0;
+    std::vector<std::pair<std::string, std::string>> computed_;
     lxb_dom_node_t *focus_node_ = nullptr;  // focused at the last sync_focus(); to compare, not to follow
     std::vector<Anchor> anchors_{Anchor{}};  // while recording
     std::unordered_map<const litehtml::render_item *, int> stick_of_;  // of the last recording, in page_.sticks
@@ -4021,10 +4041,11 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
-    p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n) {
+    p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n) -> const std::vector<std::pair<std::string, std::string>> & {
         p->lay_out_for_script(f);
         auto it = p->views.find(f);
-        return it != p->views.end() ? it->second->computed_style(n) : std::vector<std::pair<std::string, std::string>>();
+        static const std::vector<std::pair<std::string, std::string>> none;
+        return it != p->views.end() ? it->second->computed_style(n) : none;
     };
     p->b.custom_property = [p](Frame *f, lxb_dom_node_t *n, const std::string &name) {
         p->lay_out_for_script(f);
