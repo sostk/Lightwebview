@@ -1,0 +1,292 @@
+css_length: 16 bytes in place of 48. What calc() and fit-content() need is behind one pointer; a computed style, which has
+some sixty lengths, is a third smaller.
+
+--- a/include/litehtml/css_length.h
++++ b/include/litehtml/css_length.h
+@@ -27,19 +27,75 @@
+     // https://developer.mozilla.org/en-US/docs/Web/CSS/length
+     class css_length
+     {
++        // What few lengths have: calc() and the like, or fit-content()'s argument. Shared, never changed.
++        struct extra
++        {
++            litehtml::shared_ptr<const css_math_expression> expression;
++            litehtml::shared_ptr<const css_length>          fit_content_argument;
++            unsigned                                        users = 1;
++        };
++        // A computed style has some sixty lengths, and there is one for each element: they are kept small.
+         union {
+             float m_value = 0;
+             int   m_predef;
+         };
+-        css_units                                  m_units         = css_units_none;
+-        bool                                       m_is_predefined = false;
+-        litehtml::shared_ptr<const css_math_expression> m_expression;
+-        litehtml::shared_ptr<const css_length>          m_fit_content_argument;
+-        bool                                       m_non_negative = false;
++        unsigned char m_units         = css_units_none; // css_units
++        bool          m_is_predefined = false;
++        bool          m_non_negative  = false;
++        extra*        m_extra         = nullptr;
++
++        void drop_extra()
++        {
++            if(m_extra)
++            {
++                release(m_extra);
++                m_extra = nullptr;
++            }
++        }
++        static void release(extra* e);
++
++        const css_math_expression* expression() const
++        {
++            return m_extra ? m_extra->expression.get() : nullptr;
++        }
+ 
+       public:
+         static constexpr float max_math_pixels = 16777215.0f;
+         css_length()                           = default;
++        css_length(const css_length& other) :
++            m_predef(other.m_predef),
++            m_units(other.m_units),
++            m_is_predefined(other.m_is_predefined),
++            m_non_negative(other.m_non_negative),
++            m_extra(other.m_extra)
++        {
++            if(m_extra)
++            {
++                m_extra->users++;
++            }
++        }
++        css_length(css_length&& other) noexcept :
++            m_predef(other.m_predef),
++            m_units(other.m_units),
++            m_is_predefined(other.m_is_predefined),
++            m_non_negative(other.m_non_negative),
++            m_extra(other.m_extra)
++        {
++            other.m_extra = nullptr;
++        }
++        css_length& operator=(css_length other) noexcept
++        {
++            m_predef        = other.m_predef;
++            m_units         = other.m_units;
++            m_is_predefined = other.m_is_predefined;
++            m_non_negative  = other.m_non_negative;
++            std::swap(m_extra, other.m_extra);
++            return *this;
++        }
++        ~css_length()
++        {
++            drop_extra();
++        }
+         css_length(float val, css_units units = css_units_px);
+         css_length& operator=(float val);
+ 
+@@ -59,7 +115,7 @@
+         const css_length* fit_content_argument() const;
+         bool              is_expression() const
+         {
+-            return m_expression != nullptr;
++            return expression() != nullptr;
+         }
+         bool has_percentage() const;
+         // Conservatively includes percentages that may cancel within an expression.
+@@ -71,7 +127,7 @@
+ 
+     inline css_length::css_length(float val, css_units units) :
+         m_value(val),
+-        m_units(units)
++        m_units(static_cast<unsigned char>(units))
+     {
+     }
+ 
+@@ -80,8 +136,7 @@
+         m_value         = val;
+         m_units         = css_units_px;
+         m_is_predefined = false;
+-        m_expression.reset();
+-        m_fit_content_argument.reset();
++        drop_extra();
+         m_non_negative = false;
+         return *this;
+     }
+@@ -95,8 +150,7 @@
+     {
+         m_predef        = val;
+         m_is_predefined = true;
+-        m_expression.reset();
+-        m_fit_content_argument.reset();
++        drop_extra();
+         m_non_negative = false;
+     }
+ 
+@@ -113,9 +167,8 @@
+     {
+         m_value         = val;
+         m_is_predefined = false;
+-        m_units         = units;
+-        m_expression.reset();
+-        m_fit_content_argument.reset();
++        m_units         = static_cast<unsigned char>(units);
++        drop_extra();
+         m_non_negative = false;
+     }
+ 
+@@ -132,17 +185,18 @@
+     inline void css_length::set_fit_content(const css_length& argument)
+     {
+         predef(sizing_fit_content_function);
+-        m_fit_content_argument = litehtml::make_shared<const css_length>(argument);
++        m_extra                       = new extra;
++        m_extra->fit_content_argument = litehtml::make_shared<const css_length>(argument);
+     }
+ 
+     inline const css_length* css_length::fit_content_argument() const
+     {
+-        return m_fit_content_argument.get();
++        return m_extra ? m_extra->fit_content_argument.get() : nullptr;
+     }
+ 
+     inline css_units css_length::units() const
+     {
+-        return m_units;
++        return static_cast<css_units>(m_units);
+     }
+ 
+ } // namespace litehtml
+--- a/src/css_length.cpp
++++ b/src/css_length.cpp
+@@ -449,28 +449,36 @@
+         }
+     } // namespace
+ 
++    void css_length::release(extra* e)
++    {
++        if(--e->users == 0)
++        {
++            delete e;
++        }
++    }
++
+     bool css_length::has_percentage() const
+     {
+-        if(m_fit_content_argument)
++        if(fit_content_argument())
+         {
+-            return m_fit_content_argument->has_percentage();
++            return fit_content_argument()->has_percentage();
+         }
+-        return !m_is_predefined && (m_units == css_units_percentage || (m_expression && m_expression->percentage));
++        return !m_is_predefined && (m_units == css_units_percentage || (expression() && expression()->percentage));
+     }
+ 
+     bool css_length::has_nonzero_percentage() const
+     {
+-        if(m_fit_content_argument)
++        if(fit_content_argument())
+         {
+-            return m_fit_content_argument->has_nonzero_percentage();
++            return fit_content_argument()->has_nonzero_percentage();
+         }
+         if(m_is_predefined)
+         {
+             return false;
+         }
+-        if(m_expression)
++        if(expression())
+         {
+-            return m_expression->has_nonzero_percentage();
++            return expression()->has_nonzero_percentage();
+         }
+         return m_units == css_units_percentage && std::fpclassify(m_value) != FP_ZERO;
+     }
+@@ -481,7 +489,7 @@
+         {
+             return 0;
+         }
+-        return m_expression ? calculation_value(m_expression->evaluate(0), m_non_negative, m_units) : m_value;
++        return expression() ? calculation_value(expression()->evaluate(0), m_non_negative, units()) : m_value;
+     }
+ 
+     pixel_t css_length::calc_percent(pixel_t width) const
+@@ -490,31 +498,34 @@
+         {
+             return 0_px;
+         }
+-        if(m_expression)
++        if(expression())
+         {
+-            double value = m_expression->evaluate(width.value());
++            double value = expression()->evaluate(width.value());
+             if(m_units == css_units_percentage)
+             {
+                 value *= width.value();
+             }
+-            return {calculation_value(value, m_non_negative, m_units)};
++            return {calculation_value(value, m_non_negative, units())};
+         }
+         return m_units == css_units_percentage ? width * m_value / 100.0_px : pixel_t(m_value);
+     }
+ 
+     void css_length::resolve_units(const std::function<float(float, css_units)>& convert)
+     {
+-        if(!m_expression)
++        if(!expression())
+         {
+             return;
+         }
+-        if(m_expression->needs_conversion)
++        if(expression()->needs_conversion)
+         {
+-            m_expression = convert_expression(m_expression, convert);
++            auto* converted       = new extra;
++            converted->expression = convert_expression(m_extra->expression, convert);
++            drop_extra();
++            m_extra = converted;
+         }
+         if(!has_percentage())
+         {
+-            const auto unit = m_units;
++            const auto unit = units();
+             // Keep number-valued calculations deferred until their consuming context
+             // (notably inherited line-height) resolves them.
+             if(unit != css_units_none)
+@@ -551,10 +562,11 @@
+             {
+                 return false;
+             }
+-            m_expression = std::move(expr);
+-            m_fit_content_argument.reset();
++            drop_extra();
++            m_extra             = new extra;
++            m_extra->expression = std::move(expr);
+             m_is_predefined = false;
+-            m_units         = unit;
++            m_units         = static_cast<unsigned char>(unit);
+             m_value         = 0;
+             m_non_negative  = (options & f_positive) != 0;
+             return true;
+@@ -626,17 +638,17 @@
+ 
+     std::string css_length::to_string() const
+     {
+-        if(m_fit_content_argument)
++        if(fit_content_argument())
+         {
+-            return "fit-content(" + m_fit_content_argument->to_string() + ")";
++            return "fit-content(" + fit_content_argument()->to_string() + ")";
+         }
+         if(m_is_predefined)
+         {
+             return "def(" + std::to_string(m_predef) + ")";
+         }
+-        if(m_expression)
++        if(expression())
+         {
+-            return m_expression->to_string();
++            return expression()->to_string();
+         }
+         std::string res  = std::to_string(m_value) + "{";
+         res             += css_values(css_units_strings).value_by_index(m_units);
