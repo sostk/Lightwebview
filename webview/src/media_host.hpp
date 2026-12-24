@@ -66,6 +66,7 @@ class KitMediaHost : public MediaHost {
         uint64_t last_report_ms = 0;
         bool adaptive = false;
         bool want_play = false;
+        bool shown = false;  // opened: it has a picture
         wnk::render::TextureId texture = wnk::render::kNoTexture;
         int tex_w = 0, tex_h = 0;
         uint64_t frame_serial = 0;

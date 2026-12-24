@@ -70,7 +70,8 @@ class MseSource : public wnk::media::MediaSource {
         int buffer = 0;
         std::unique_ptr<wnk::media::FfmpegSource> source;
         Reader *reader = nullptr;  // owned by source
-        int track = -1;            // the selected track in source, -1: not played
+        int video = -1, audio = -1;  // the selected tracks in source, -1: not played
+        bool used() const { return video >= 0 || audio >= 0; }
         bool has_packet = false, done = false;
         wnk::media::Packet packet;
     };

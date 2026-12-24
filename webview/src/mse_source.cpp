@@ -265,7 +265,6 @@ MseSource::Next MseSource::next_segment(int buffer, bool first, double at, int *
 }
 
 bool MseSource::open_lane(Lane &lane, double at, std::string *error) {
-    const int local = lane.track >= 0 ? lane.track % kTrackStride : -1;
     lane.source.reset();
     lane.has_packet = false;
     lane.done = false;
@@ -280,15 +279,17 @@ bool MseSource::open_lane(Lane &lane, double at, std::string *error) {
     }
     if (!source->open_reader(std::move(reader), webm ? "mse.webm" : "mse.mp4", error)) return false;
     lane.source = std::move(source);
-    if (local >= 0) {
-        const TrackInfo *t = lane.source->info().track(local);
-        if (t == nullptr) {
-            *error = "the stream changed its tracks";
-            return false;
+    if (lane.used()) {
+        for (const auto &[local, type] : {std::pair{lane.video, TrackType::Video}, std::pair{lane.audio, TrackType::Audio}}) {
+            if (local < 0) continue;
+            const TrackInfo *t = lane.source->info().track(local);
+            if (t == nullptr || t->type != type) {
+                *error = "the stream changed its tracks";
+                return false;
+            }
         }
         StreamFormat f;
-        const bool video = t->type == TrackType::Video;
-        if (!lane.source->select(video ? local : -1, video ? -1 : local, caps_, &f, error)) return false;
+        if (!lane.source->select(lane.video, lane.audio, caps_, &f, error)) return false;
     }
     return true;
 }
@@ -343,17 +344,15 @@ bool MseSource::select(int video_track, int audio_track, const BackendCaps &caps
     caps_ = caps;
     *out = StreamFormat{};
     for (Lane &lane : lanes_) {
-        lane.track = -1;
-        for (const int want : {video_track, audio_track}) {
-            if (want < 0 || want / kTrackStride != lane.buffer || !lane.source) continue;
-            const int local = want % kTrackStride;
-            const bool video = want == video_track;
-            StreamFormat f;
-            if (!lane.source->select(video ? local : -1, video ? -1 : local, caps, &f, error)) return false;
-            if (f.video) out->video = f.video;
-            if (f.audio) out->audio = f.audio;
-            lane.track = want;
-        }
+        // Both at once: a buffer may have sound and picture together.
+        const auto local = [&](int want) { return want >= 0 && want / kTrackStride == lane.buffer && lane.source ? want % kTrackStride : -1; };
+        lane.video = local(video_track);
+        lane.audio = local(audio_track);
+        if (!lane.used()) continue;
+        StreamFormat f;
+        if (!lane.source->select(lane.video, lane.audio, caps, &f, error)) return false;
+        if (f.video) out->video = f.video;
+        if (f.audio) out->audio = f.audio;
     }
     return true;
 }
@@ -363,7 +362,7 @@ MediaSource::Read MseSource::read(Packet *out, std::string *error) {
         Lane *best = nullptr;
         bool any = false;
         for (Lane &lane : lanes_) {
-            if (lane.track < 0 || lane.done) continue;
+            if (!lane.used() || lane.done) continue;
             any = true;
             while (!lane.has_packet && !lane.done) {
                 const Read r = lane.source->read(&lane.packet, error);
@@ -396,7 +395,7 @@ MediaSource::Read MseSource::read(Packet *out, std::string *error) {
         if (!any) return Read::EndOfStream;
         bool all_done = true;
         for (const Lane &lane : lanes_) {
-            if (lane.track >= 0 && !lane.done) all_done = false;
+            if (lane.used() && !lane.done) all_done = false;
         }
         if (all_done) return Read::EndOfStream;
     }
@@ -405,7 +404,7 @@ MediaSource::Read MseSource::read(Packet *out, std::string *error) {
 bool MseSource::seek(int64_t pts_us, std::string *error) {
     const double at = pts_us / 1e6;
     for (Lane &lane : lanes_) {
-        if (lane.track < 0) continue;
+        if (!lane.used()) continue;
         if (!open_lane(lane, at, error)) return false;
     }
     return true;

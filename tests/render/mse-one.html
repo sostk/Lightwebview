@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>One SourceBuffer with sound and picture together, over a page</title>
+<style>body{margin:0;background:#0a4}video{display:block;width:640px;height:360px}</style>
+<video id=v></video><script>
+const v=document.getElementById('v'),m=new MediaSource();v.src=URL.createObjectURL(m);
+m.onsourceopen=async()=>{
+  const b=m.addSourceBuffer('video/mp4; codecs="avc1.42c01e, mp4a.40.2"');
+  const d=await (await fetch('muxed.mp4')).arrayBuffer();
+  b.onupdateend=()=>{console.log('buffered '+v.buffered.end(0).toFixed(0));setTimeout(()=>v.play(),700)};b.appendBuffer(d)};
+v.addEventListener('playing',()=>{const t=setInterval(()=>{if(v.currentTime>1){clearInterval(t);console.log('plays');v.currentTime=4;v.onseeked=()=>setTimeout(()=>console.log('later '+(v.currentTime>4.3&&v.currentTime<7)),1500)}},100)},{once:true});
+</script>

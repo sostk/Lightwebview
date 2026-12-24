@@ -126,6 +126,11 @@ void KitMediaHost::start(int id, bool video, bool autoplay, std::unique_ptr<Medi
         PlaybackSnapshot now = it->second.controller->snapshot();
         now.state = to;
         now.error = snap.error;
+        const bool shown = to != PlayState::Idle && to != PlayState::Opening && to != PlayState::Error && to != PlayState::Stopped;
+        if (shown != it->second.shown) {
+            it->second.shown = shown;
+            ctx_.dispatcher().post([] {});  // drawn again
+        }
         if (to == PlayState::Ended && now.duration_us != kNoTime && now.duration_us > 0) now.position_us = now.duration_us;
         report(id, now);
     });
@@ -280,10 +285,8 @@ bool KitMediaHost::new_picture() const {
 
 void KitMediaHost::present(int id, const wnk::Rect &logical, wnk::render::Renderer &r) {
     auto it = players_.find(id);
-    if (it == players_.end() || !it->second.video) {
-        r.fill_rect(logical, wnk::render::kBlack);
-        return;
-    }
+    // Until there is a picture the page shows what is behind the element, as browsers do.
+    if (it == players_.end() || !it->second.video) return;
     Player &p = it->second;
     // Letterbox the picture inside the element's box, as object-fit: contain does.
     const auto &map = r.mapping();
@@ -295,7 +298,6 @@ void KitMediaHost::present(int id, const wnk::Rect &logical, wnk::render::Render
         if (p.controller) p.controller->set_video_area(px);
     }
 #if LWV_SOFT_VIDEO
-    r.fill_rect(logical, wnk::render::kBlack);
     if (p.soft == nullptr) return;
     auto pic = p.soft->current();
     if (!pic || pic->width <= 0) return;
@@ -313,6 +315,7 @@ void KitMediaHost::present(int id, const wnk::Rect &logical, wnk::render::Render
     const float w = pic->width * s, h = pic->height * s;
     r.draw_image(p.texture, {logical.x + (logical.w - w) / 2, logical.y + (logical.h - h) / 2, w, h});
 #else
+    if (!p.shown) return;
     // The hardware plane is under the UI: leave a transparent hole where the element is.
     r.draw_custom(logical, 1, [](const wnk::render::CustomTarget &) {
         glClearColor(0, 0, 0, 0);
