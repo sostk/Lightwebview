@@ -382,6 +382,11 @@ whole builds went from about 2100 to 125 ms on a GitHub page and from 820 to 360
 **Pages made for TVs.** `WebViewConfig::user_agent_for` names another user agent for some main documents (and what they
 load); `WebView::set_page_keys` gives such a page the remote's keys as they are, since it moves its own focus.
 
+**Pictures.** A picture's size is read from its file's header, so the page is laid out for it once; it is decoded when a
+recording draws it, to the size it is shown at (halved as often as that allows), and let go when it is far away and
+24 MB of such are kept (`Page::Impl::pixels`, `let_go`). Its file stays, and it is decoded again when it comes near.
+The WebView has the allocator give blocks of 1 MB and more back to the system.
+
 **Only what is near the screen is drawn.** The display list holds three screens above and below the scroll position
 (`Page::Impl::window_top`, `kAround`); litehtml skips what lies outside. When less than one and a half are left,
 `Page::nears_edge()` says so and `update()` records the same page again further on, with no layout and no new focus

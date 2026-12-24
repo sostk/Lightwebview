@@ -197,11 +197,24 @@ struct Page::Impl {
         lxb_dom_node_t *canvas = nullptr;
         float width = 0, height = 0;  // a canvas's own size
         bool loading = false;
+        // A picture's file, and its size, which is known without decoding it. It is decoded when it is drawn near the
+        // screen, no larger than it is shown needs, and let go when it is far away (pixels(), let_go()).
+        std::shared_ptr<const std::string> bytes;
+        float natural_width = 0, natural_height = 0;  // CSS pixels; 0: not here (yet)
         std::shared_ptr<const Image> image;
+        float decoded = 0;       // image's part of the file's size: 1, 1/2, 1/4, ...
+        bool decoding = false;
+        uint64_t used = 0;       // the last recording that drew it
+        bool shape_only = false;
         int media = 0;
         Frame *frame = nullptr;
     };
     std::vector<ImageEntry> images;
+    uint64_t recording = 0;  // counts them
+    std::shared_ptr<const Image> pixels(size_t index, float w, float h);
+    void picture_came(size_t index, std::shared_ptr<const std::string> bytes);
+    void decode_picture(size_t index, float part);
+    void let_go();
     std::map<std::string, size_t> image_index;
     // What <canvas> elements show.
     struct Shown {
@@ -1286,7 +1299,7 @@ class View : public litehtml::document_container {
         const auto &e = page_.images[id - 1];
         switch (e.kind) {
             case Page::Impl::ImageEntry::Kind::Url:
-                if (e.image) sz = {e.image->width / e.image->density, e.image->height / e.image->density};
+                sz = {e.natural_width, e.natural_height};
                 return;
             case Page::Impl::ImageEntry::Kind::Media: {
                 auto it = page_.b.media.find(e.media);
@@ -1304,7 +1317,7 @@ class View : public litehtml::document_container {
     bool image_has_only_shape(litehtml::uint_ptr id) override {
         if (id == 0 || id > page_.images.size()) return false;
         const auto &e = page_.images[id - 1];
-        return e.kind == Page::Impl::ImageEntry::Kind::Url && e.image && e.image->shape_only;
+        return e.kind == Page::Impl::ImageEntry::Kind::Url && e.shape_only;
     }
     // Inline <svg>: parsed once per distinct markup (ids are shared by the page's frames and builds).
     litehtml::uint_ptr svg_load(const char *code) override {
@@ -1358,8 +1371,7 @@ class View : public litehtml::document_container {
             return;
         }
         // Tiled backgrounds, within the clip box.
-        const auto &img = page_.images[id - 1].image;
-        if (!img) return;
+        if (page_.images[id - 1].natural_width <= 0) return;
         const Box o = box_of(layer.origin_box);
         Box area = box_of(layer.clip_box);
         if (o.w <= 0 || o.h <= 0) return;
@@ -1540,9 +1552,9 @@ class View : public litehtml::document_container {
             }
         } rest{ops, fills};
         if (id == 0 || id > page_.images.size() || page_.images[id - 1].kind != Page::Impl::ImageEntry::Kind::Url) return;
-        const auto &mask = page_.images[id - 1].image;
-        if (!mask || mask->width <= 0 || mask->height <= 0) return;  // not loaded (yet): nothing shows
         const Box o = box_of(layer.origin_box);
+        const auto mask = page_.pixels(id - 1, o.w, o.h);
+        if (!mask || mask->width <= 0 || mask->height <= 0) return;  // not loaded (yet): nothing shows
         if (o.w <= 0 || o.h <= 0) return;
         Box area = layer.no_clip ? box_of(layer.border_box) : box_of(layer.clip_box);
         const bool rx = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_x;
@@ -1990,9 +2002,9 @@ class View : public litehtml::document_container {
         op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
         switch (e.kind) {
             case Page::Impl::ImageEntry::Kind::Url:
-                if (!e.image) return;
+                op.image = page_.pixels(id - 1, box.w, box.h);
+                if (!op.image) return;
                 op.kind = Op::Kind::Image;
-                op.image = e.image;
                 push(op, clip, extra, own);
                 return;
             case Page::Impl::ImageEntry::Kind::Canvas:
@@ -2012,10 +2024,12 @@ class View : public litehtml::document_container {
                     bg.color = Color{0, 0, 0, static_cast<uint8_t>(std::lround(255 * opacity()))};
                     push(bg, clip, extra);
                     const size_t pid = page_.image_id(frame_, attr(m->second.node, "poster"), "");
-                    const auto img = pid != 0 && pid <= page_.images.size() ? page_.images[pid - 1].image : nullptr;
-                    if (!img || img->width <= 0 || img->height <= 0) return;
-                    const float iw = img->width / img->density, ih = img->height / img->density;
+                    if (pid == 0 || pid > page_.images.size()) return;
+                    const float iw = page_.images[pid - 1].natural_width, ih = page_.images[pid - 1].natural_height;
+                    if (iw <= 0 || ih <= 0) return;
                     const float k = std::min(box.w / iw, box.h / ih);
+                    const auto img = page_.pixels(pid - 1, iw * k, ih * k);
+                    if (!img) return;
                     op.kind = Op::Kind::Image;
                     op.image = img;
                     op.box = Box{box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k};
@@ -3155,27 +3169,126 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
     image_index[key] = index;
     if (e.kind != ImageEntry::Kind::Url) return index + 1;
 
-    // Fetch (or decode a data: URL) on a worker; the page is laid out again when it is ready.
+    // Fetched; the page is laid out again when its size is known.
     std::weak_ptr<bool> live = alive;
-    Page::Impl *self = this;
-    auto decoded = [self, live, index](std::shared_ptr<const Image> img) {
-        self->b.enqueue([self, live, index, img] {
-            if (live.expired() || index >= self->images.size()) return;
-            self->images[index].image = img;
-            self->images[index].loading = false;
-            if (img) self->relayout = true;
-        });
-    };
     images[index].loading = true;
     if (key.rfind("data:", 0) == 0) {
-        b.work([this, key, decoded] { decoded(decode(data_url_bytes(key))); });
+        b.work([this, key, live, index] {
+            auto body = std::make_shared<const std::string>(data_url_bytes(key));
+            b.enqueue([this, live, index, body] {
+                if (!live.expired()) picture_came(index, body);
+            });
+        });
         return index + 1;
     }
-    b.image_bytes(f, key, [this, live, decoded](std::shared_ptr<const std::string> body) {
-        if (!body || live.expired()) return;
-        b.work([this, body, decoded] { decoded(decode(*body)); });
+    b.image_bytes(f, key, [this, live, index](std::shared_ptr<const std::string> body) {
+        if (body && !live.expired()) picture_came(index, body);
     });
     return index + 1;
+}
+
+void Page::Impl::picture_came(size_t index, std::shared_ptr<const std::string> bytes) {
+    if (index >= images.size()) return;
+    ImageEntry &e = images[index];
+    e.loading = false;
+    int w = 0, h = 0;
+    if (!Svg::sniff(*bytes) && image_dimensions(*bytes, &w, &h)) {
+        e.bytes = std::move(bytes);
+        e.natural_width = static_cast<float>(w);
+        e.natural_height = static_cast<float>(h);
+        relayout = true;
+        return;
+    }
+    // One whose size only decoding tells (an SVG document, drawn at its own size): kept.
+    std::weak_ptr<bool> live = alive;
+    b.work([this, live, index, bytes] {
+        auto img = decode(*bytes);
+        b.enqueue([this, live, index, img] {
+            if (live.expired() || index >= images.size() || !img) return;
+            ImageEntry &e = images[index];
+            e.image = img;
+            e.decoded = 1;
+            e.shape_only = img->shape_only;
+            e.natural_width = static_cast<float>(img->width) / img->density;
+            e.natural_height = static_cast<float>(img->height) / img->density;
+            relayout = true;
+        });
+    });
+}
+
+// The picture, to be drawn w by h (all of it): what is decoded, and on its way if that is none or too little.
+std::shared_ptr<const Image> Page::Impl::pixels(size_t index, float w, float h) {
+    ImageEntry &e = images[index];
+    e.used = recording;
+    if (e.bytes && e.natural_width > 0 && e.natural_height > 0) {
+        // The screen has more pixels than the page has CSS pixels.
+        const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
+        const float need = std::max(w * scale / e.natural_width, h * scale / e.natural_height);
+        float part = 1;
+        while (part > 1.0f / 64 && need <= part / 2 && std::min(e.natural_width, e.natural_height) * part > 32) part /= 2;
+        if (part > e.decoded && !e.decoding) decode_picture(index, part);
+    }
+    return e.image;
+}
+
+void Page::Impl::decode_picture(size_t index, float part) {
+    ImageEntry &e = images[index];
+    e.decoding = true;
+    std::weak_ptr<bool> live = alive;
+    const int most_w = part < 1 ? static_cast<int>(std::ceil(e.natural_width * part)) : 0;
+    const int most_h = part < 1 ? static_cast<int>(std::ceil(e.natural_height * part)) : 0;
+    b.work([this, live, index, part, most_w, most_h, bytes = e.bytes] {
+        std::shared_ptr<const Image> img = live.expired() ? nullptr : decoder.decode(*bytes, most_w, most_h);
+        b.enqueue([this, live, index, part, img] {
+            if (live.expired() || index >= images.size()) return;
+            ImageEntry &e = images[index];
+            e.decoding = false;
+            if (!img || img->width <= 0 || img->height <= 0) {
+                e.bytes = nullptr;  // not a picture after all: as one that did not load
+                e.natural_width = e.natural_height = 0;
+                relayout = true;
+                return;
+            }
+            // Turned as its file says (a photo's orientation): its sides are the other way round.
+            if ((img->width > img->height) != (e.natural_width > e.natural_height) && img->width != img->height && std::fabs(e.natural_width - e.natural_height) > 1) {
+                std::swap(e.natural_width, e.natural_height);
+                relayout = true;
+            }
+            auto sized = std::const_pointer_cast<Image>(img);  // the decoder made it for us alone
+            sized->density = static_cast<float>(img->width) / e.natural_width;
+            e.image = std::move(sized);
+            e.decoded = part;
+            rerecord = true;
+        });
+    });
+}
+
+// After a recording: pictures it did not draw go, the longest unused first, until little is kept of them.
+void Page::Impl::let_go() {
+    constexpr size_t kKept = size_t{24} << 20;
+    std::vector<ImageEntry *> idle;
+    size_t bytes = 0;
+    for (ImageEntry &e : images) {
+        if (!e.image || !e.bytes || e.used == recording) continue;
+        idle.push_back(&e);
+        bytes += e.image->rgba.size();
+    }
+    if (bytes <= kKept) return;
+    std::sort(idle.begin(), idle.end(), [](const ImageEntry *a, const ImageEntry *b) { return a->used < b->used; });
+    std::set<const Image *> gone;
+    for (ImageEntry *e : idle) {
+        if (bytes <= kKept) break;
+        bytes -= e->image->rgba.size();
+        gone.insert(e->image.get());
+        e->image = nullptr;
+        e->decoded = 0;
+    }
+    std::erase_if(tinted, [&](const auto &x) { return gone.count(x.first.first) != 0; });
+    std::erase_if(changed, [&](const auto &x) {
+        if (gone.count(x.first.first) == 0) return false;
+        if (x.second.image) changed_bytes -= std::min(changed_bytes, x.second.image->rgba.size());
+        return true;
+    });
 }
 
 // SVG documents with nanosvg, at twice their size; everything else with the app's decoder.
@@ -3190,7 +3303,7 @@ std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
         shape->shape_only = true;
         return shape;
     }
-    return decoder.decode(bytes);
+    return decoder.decode(bytes, 0, 0);
 }
 
 // --- style sheets --------------------------------------------------------------------------------------
@@ -3329,7 +3442,7 @@ std::shared_ptr<const canvas::Bitmap> Page::Impl::canvas_image(const std::string
         return canvas_images.back().second;
     }
     std::shared_ptr<const Image> img;
-    if (const auto known = image_index.find(url); known != image_index.end()) img = images[known->second].image;
+    if (const auto known = image_index.find(url); known != image_index.end()) if (images[known->second].decoded >= 1) img = images[known->second].image;
     if (!img) {
         if (url.rfind("data:", 0) == 0) {
             img = decode(data_url_bytes(url));
@@ -4387,7 +4500,9 @@ bool Page::update() {
         dl.ops.reserve(1024);
         const auto t0 = std::chrono::steady_clock::now();
         p.sticks.clear();
+        ++p.recording;
         v->record(dl.ops, 0, 0, Box{0, 0, dl.width, dl.height}, Box{0, p.window_top, dl.width, p.window_bottom - p.window_top}, 1);
+        p.let_go();
         if (!slides) v->ensure_children();
         // Includes the layout of child frames, which record() lays out as it meets them.
         p.stats.record_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

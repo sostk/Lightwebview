@@ -7,6 +7,8 @@
 //                  main dispatcher
 #include "lwv/webview.hpp"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <atomic>
 #include <deque>
@@ -286,10 +288,10 @@ class KitFonts : public render::Fonts {
 
 class KitDecoder : public render::ImageDecoder {
  public:
-    std::shared_ptr<const render::Image> decode(const std::string &bytes) override {
+    std::shared_ptr<const render::Image> decode(const std::string &bytes, int max_width, int max_height) override {
         wnk::image::DecodeLimits limits;
         limits.animate = false;
-        auto r = wnk::image::decode_image(bytes, 0, 0, limits);
+        auto r = wnk::image::decode_image(bytes, max_width, max_height, limits);
         if (r.error != wnk::image::ImageError::None || !r.image) return nullptr;
         auto img = std::make_shared<render::Image>();
         img->width = r.image->width;
@@ -590,6 +592,15 @@ struct WebView::Impl {
         return vw > 0 && frame.w > 0 ? frame.w / static_cast<float>(vw) : 1.0f;
     }
 };
+
+// Pictures come and go: their memory is to go back to the system, not to stay with the allocator (which by itself
+// raises this limit each time a large block is freed).
+static void return_large_blocks() {
+#ifdef __GLIBC__
+    static std::once_flag once;
+    std::call_once(once, [] { mallopt(M_MMAP_THRESHOLD, 1 << 20); });
+#endif
+}
 
 WebView::WebView(wnk::app::Context &ctx, WebViewConfig config) : config_(std::move(config)), impl_(std::make_unique<Impl>(ctx)) {
     set_width(wnk::ui::Dim::fill());

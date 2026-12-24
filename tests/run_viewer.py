@@ -328,6 +328,8 @@ CASES = [
     ("class-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wide 60 60px done\n"]),
     ("sibling-change.html", "wait@1000,wait@1000,F13", [r"changed\n"]),
     ("dom-more.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in DOM_MORE]),
+    ("pictures.html", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"sizes 200 1615 320 200\n", r"still 200 200\n", r"scrolled\n"]),
+    ("pictures.html?end", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"scrolled\n"]),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),
@@ -425,7 +427,9 @@ CASES = [
 RANDOM = ["random-changes.html?%d" % n for n in (1, 2, 3, 4)]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"attr-change.html": [(x, 50, (0, 136, 0)) for x in (30, 130, 210, 290, 370, 450, 530, 610, 690, 770)],
+PIXELS = {"pictures.html": [(75, 50, (204, 0, 0)), (225, 50, (255, 255, 255)), (225, 150, (204, 0, 0)), (410, 20, (204, 0, 0)), (430, 5, (255, 255, 255))],
+          "pictures.html?end": [(25, 545, (0, 170, 0)), (75, 530, (255, 255, 255)), (125, 545, (0, 170, 0))],
+          "attr-change.html": [(x, 50, (0, 136, 0)) for x in (30, 130, 210, 290, 370, 450, 530, 610, 690, 770)],
           "class-change.html": [(50, 60, (0, 136, 0)), (130, 60, (0, 136, 0)), (210, 60, (0, 136, 0)), (290, 60, (0, 136, 0)), (370, 60, (0, 136, 0)), (450, 60, (0, 136, 0)), (530, 60, (0, 136, 0)), (610, 60, (0, 136, 0)), (690, 60, (0, 136, 0)), (770, 60, (0, 136, 0)), (850, 60, (0, 136, 0)), (930, 60, (0, 136, 0)), (1010, 60, (0, 136, 0)), (1090, 60, (0, 136, 0))],
           "sibling-change.html": [(50, 30, (0, 204, 204)), (50, 50, (0, 136, 0)), (50, 70, (0, 136, 0)), (50, 90, (0, 0, 204)), (130, 30, (204, 204, 0)), (130, 50, (0, 136, 0)), (210, 30, (0, 136, 0)), (290, 30, (0, 136, 0)), (450, 30, (0, 136, 0))],
           "long.html": [(600, 25, (34, 68, 102)), (100, 200, (255, 204, 153))],

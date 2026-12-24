@@ -70,7 +70,8 @@ std::vector<std::string> family_names(const std::string &list);
 class ImageDecoder {
  public:
     virtual ~ImageDecoder() = default;
-    virtual std::shared_ptr<const Image> decode(const std::string &bytes) = 0;  // null if it cannot
+    // Null if it cannot. Above 0, max_width and max_height are what it may be made smaller to fit in.
+    virtual std::shared_ptr<const Image> decode(const std::string &bytes, int max_width, int max_height) = 0;
 };
 
 // The picture of a <canvas>, which changes while a display list shows it. Its version grows as it does.

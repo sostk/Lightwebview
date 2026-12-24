@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<title>pictures</title>
+<!-- Large pictures down a long page: those far away are let go, and come back; their sizes are known all the while -->
+<style>body { margin: 0; } img { display: block; width: 300px; margin-bottom: 900px; } #own { width: auto; } #bg { height: 200px; background-size: 100px 50px; } #small { position: absolute; left: 400px; top: 0; width: 40px; }</style>
+<div id="all"></div>
+<script>
+const picture = (w, h, colour) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.fillStyle = colour; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.fillRect(w / 2, 0, w / 2, h / 2); return c.toDataURL(); };
+const all = document.getElementById('all');
+for (let i = 0; i < 16; i++) all.append(Object.assign(new Image(), { src: picture(2400, 1600 + i, `hsl(${i * 20}, 100%, 40%)`) }));
+const small = Object.assign(new Image(), { id: 'small', src: all.firstChild.src }), own = Object.assign(new Image(), { id: 'own', src: picture(320, 200, '#00f') }), bg = Object.assign(document.createElement('div'), { id: 'bg' });
+bg.style.backgroundImage = `url(${picture(1000, 500, '#0a0')})`;
+all.append(small, own, bg);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+onload = async () => {
+  await wait(300);
+  console.log('sizes', all.firstChild.offsetHeight, all.children[15].naturalHeight, own.offsetWidth, own.offsetHeight);
+  for (let y = 0; y < document.documentElement.scrollHeight; y += 1500) { scrollTo(0, y); await wait(40); }
+  await wait(200);
+  console.log('still', all.firstChild.offsetHeight, own.offsetHeight);
+  scrollTo(0, location.search ? document.documentElement.scrollHeight : 0);
+  await wait(300);
+  console.log('scrolled');
+};
+</script>
