@@ -60,7 +60,6 @@ constexpr size_t kMaxSvgs = 4096;     // distinct inline <svg> markups a page ke
 const char *const kAgentCss = R"css(
 video, iframe, frame, embed, object { display: inline-block; }
 iframe { border: 2px inset #eee; }
-video { background: #000; }
 audio:not([controls]), noscript, template { display: none; }
 slot { display: contents; }
 a:link { color: #0000ee; }
@@ -239,12 +238,15 @@ struct Page::Impl {
     // Pictures through a filter or cut by round corners, by the picture and all that was done to it.
     std::map<std::pair<const Image *, std::string>, Tinted> changed;
     size_t changed_bytes = 0;
+    std::set<std::shared_ptr<const Image>> masks_kept;       // whose addresses are in the names of changed ones
+    std::shared_ptr<const Image> plain = std::make_shared<Image>();  // the source of what is made of a colour
     template <class Make>
     std::shared_ptr<const Image> change(const std::shared_ptr<const Image> &source, const std::string &how, Make make) {
         const std::pair<const Image *, std::string> key{source.get(), how};
         if (const auto it = changed.find(key); it != changed.end()) return it->second.image;
         if (changed_bytes > (size_t{48} << 20) || changed.size() > 1000) {
             changed.clear();
+            masks_kept.clear();
             changed_bytes = 0;
         }
         std::shared_ptr<const Image> image = make();
@@ -1421,10 +1423,44 @@ class View : public litehtml::document_container {
     enum class Gradient { Linear, Radial, Conic };
     void draw_gradient(Gradient kind, const litehtml::background_layer::gradient_base &g, std::array<float, 4> at,
                        const litehtml::background_layer &layer, const litehtml::clipping *clip) {
+        const Box b = box_of(layer.border_box), o = box_of(layer.origin_box);
+        if (out_ == nullptr || b.w <= 0 || b.h <= 0) return;
+        Op op;
+        op.kind = Op::Kind::Image;
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+        // background-size: a picture of that size, again and again or once
+        if (o.w > 0 && o.h > 0 && (std::abs(b.w - o.w) > 2.5f || std::abs(b.h - o.h) > 2.5f || std::abs(b.x - o.x) > 2.5f || std::abs(b.y - o.y) > 2.5f)) {
+            op.image = gradient_picture(kind, g, {at[0] + b.x - o.x, at[1] + b.y - o.y, kind == Gradient::Linear ? at[2] + b.x - o.x : at[2], kind == Gradient::Linear ? at[3] + b.y - o.y : at[3]}, o, {});
+            if (!op.image) return;
+            const RoundBox own = round_of(layer.border_box, layer.border_radius);
+            const bool cornered = std::any_of(own.r.begin(), own.r.end(), [](float r) { return r > 0.5f; });
+            for (const Box &tile : tiles_of(o, box_of(layer.clip_box), layer.repeat)) {
+                op.box = tile;
+                push(op, clip, &layer.clip_box, cornered ? &own : nullptr);
+            }
+            return;
+        }
+        op.box = b;
+        op.image = gradient_picture(kind, g, at, b, layer.border_radius);
+        if (op.image) push(op, clip, &layer.clip_box);
+    }
+    // Where the picture at `o` is again and again within `area`.
+    static std::vector<Box> tiles_of(const Box &o, const Box &area, litehtml::background_repeat repeat) {
+        const bool rx = repeat == litehtml::background_repeat_repeat || repeat == litehtml::background_repeat_repeat_x;
+        const bool ry = repeat == litehtml::background_repeat_repeat || repeat == litehtml::background_repeat_repeat_y;
+        const float x0 = rx ? o.x - std::ceil((o.x - area.x) / o.w) * o.w : o.x, y0 = ry ? o.y - std::ceil((o.y - area.y) / o.h) * o.h : o.y;
+        std::vector<Box> all;
+        for (float y = y0; y < (ry ? area.y + area.h : y0 + 1); y += o.h)
+            for (float x = x0; x < (rx ? area.x + area.w : x0 + 1); x += o.w) {
+                if (all.size() >= 1500) return all;
+                all.push_back(Box{x, y, o.w, o.h});
+            }
+        return all;
+    }
+    std::shared_ptr<const Image> gradient_picture(Gradient kind, const litehtml::background_layer::gradient_base &g, std::array<float, 4> at, const Box &b,
+                                                  const litehtml::border_radiuses &rd) {
         const auto &pts = g.color_points;
-        const Box b = box_of(layer.border_box);
-        if (out_ == nullptr || pts.empty() || b.w <= 0 || b.h <= 0) return;
-        const auto &rd = layer.border_radius;
+        if (pts.empty() || b.w <= 0 || b.h <= 0) return nullptr;
         const std::array<float, 8> round{rd.top_left_x, rd.top_left_y, rd.top_right_x, rd.top_right_y, rd.bottom_right_x, rd.bottom_right_y, rd.bottom_left_x, rd.bottom_left_y};
         const bool cornered = std::any_of(round.begin(), round.end(), [](float r) { return r > 0.5f; });
         bool sharp = cornered;
@@ -1455,6 +1491,11 @@ class View : public litehtml::document_container {
                 const auto mix = [&](uint8_t x, uint8_t y) { return static_cast<uint8_t>(std::lround(a > 0 ? (x * pa + y * qa) / a : x)); };
                 along[static_cast<size_t>(i)] = {mix(p.color.red, q.color.red), mix(p.color.green, q.color.green), mix(p.color.blue, q.color.blue), static_cast<uint8_t>(std::lround(a))};
             }
+            // Where nothing shows, the colour next to it: drawing mixes neighbouring pixels
+            for (int i = 1; i <= kSteps; ++i)
+                if (along[i][3] == 0 && along[i - 1][3] != 0) for (int j = i; j <= kSteps && along[j][3] == 0; ++j) std::copy_n(along[i - 1].begin(), 3, along[j].begin());
+            for (int i = kSteps; i-- > 0;)
+                if (along[i][3] == 0 && along[i + 1][3] != 0) for (int j = i, n = 0; j >= 0 && along[j][3] == 0 && n < kSteps / 16; --j, ++n) std::copy_n(along[i + 1].begin(), 3, along[j].begin());
             auto img = std::make_shared<Image>();
             img->width = w, img->height = h;
             img->rgba.resize(static_cast<size_t>(w) * h * 4);
@@ -1482,12 +1523,7 @@ class View : public litehtml::document_container {
             }
             image = std::move(img);
         }
-        Op op;
-        op.kind = Op::Kind::Image;
-        op.box = b;
-        op.image = image;
-        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
-        push(op, clip, &layer.clip_box);
+        return image;
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &pos, bool,
                       const litehtml::clipping *clip) override {
@@ -1525,7 +1561,7 @@ class View : public litehtml::document_container {
     // CSS masks, in their commonest use: icons, a box of solid colour cut out by one mask image
     // (mask-image: url(icon.svg); background: currentColor). What an element drew between push_mask and
     // pop_mask becomes the mask image in that colour; a mask image not loaded yet hides it, as in
-    // browsers. Other masked drawing (text, images, gradients, several layers) is left unmasked.
+    // browsers. Masks of gradients or several layers, and masks over pictures: see mask_ops.
     void push_mask(litehtml::uint_ptr, const std::vector<litehtml::mask_layer> &layers) override {
         masks_.push_back({out_ != nullptr ? out_->size() : 0, layers});
     }
@@ -1533,10 +1569,15 @@ class View : public litehtml::document_container {
         if (masks_.empty()) return;
         MaskScope m = std::move(masks_.back());
         masks_.pop_back();
-        if (out_ == nullptr || m.start > out_->size() || m.layers.size() != 1) return;
+        if (out_ == nullptr || m.start >= out_->size() || m.layers.empty()) return;
         const litehtml::mask_layer &layer = m.layers[0];
-        if (layer.source.type != litehtml::image::type_url || !layer.source.image_id) return;
         std::vector<Op> &ops = *out_;
+        if (m.layers.size() > 1 || layer.source.type != litehtml::image::type_url ||
+            std::any_of(ops.begin() + static_cast<std::ptrdiff_t>(m.start), ops.end(), [](const Op &op) { return op.kind == Op::Kind::Image && !op.live; })) {
+            mask_ops(m.start, m.layers);
+            return;
+        }
+        if (!layer.source.image_id) return;
         const size_t id = *layer.source.image_id;
         std::vector<Op> fills(std::make_move_iterator(ops.begin() + static_cast<std::ptrdiff_t>(m.start)),
                               std::make_move_iterator(ops.end()));
@@ -1585,6 +1626,173 @@ class View : public litehtml::document_container {
                 }
             }
         }
+    }
+    // Any mask over any drawing: colours and pictures become pictures with the mask's alpha in them; a run of
+    // text or a border has the alpha of its middle.
+    struct MaskPart {
+        std::shared_ptr<const Image> image;  // null: nothing of it (yet)
+        Box at, area;                        // one picture; where the mask is
+        bool rx, ry, luminance;
+        litehtml::mask_composite composite;
+        float alpha(float x, float y) const {
+            if (!image || x < area.x || y < area.y || x >= area.x + area.w || y >= area.y + area.h) return 0;
+            float u = (x - at.x) / at.w, v = (y - at.y) / at.h;
+            if (rx) u -= std::floor(u);
+            if (ry) v -= std::floor(v);
+            if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
+            const float px = std::clamp(u * static_cast<float>(image->width) - 0.5f, 0.0f, static_cast<float>(image->width - 1));
+            const float py = std::clamp(v * static_cast<float>(image->height) - 0.5f, 0.0f, static_cast<float>(image->height - 1));
+            const int x0 = static_cast<int>(px), y0 = static_cast<int>(py), x1 = std::min(x0 + 1, image->width - 1), y1 = std::min(y0 + 1, image->height - 1);
+            const auto one = [&](int cx, int cy) {
+                const uint8_t *c = &image->rgba[(static_cast<size_t>(cy) * image->width + cx) * 4];
+                return luminance ? (0.2125f * c[0] + 0.7154f * c[1] + 0.0721f * c[2]) * c[3] / 65025.0f : c[3] / 255.0f;
+            };
+            const float fx = px - static_cast<float>(x0), fy = py - static_cast<float>(y0);
+            return (one(x0, y0) * (1 - fx) + one(x1, y0) * fx) * (1 - fy) + (one(x0, y1) * (1 - fx) + one(x1, y1) * fx) * fy;
+        }
+    };
+    void mask_ops(size_t start, const std::vector<litehtml::mask_layer> &layers) {
+        std::vector<Op> &ops = *out_;
+        std::vector<MaskPart> parts;
+        std::string how = "mask";  // all that makes it, but where it is
+        const auto add = [&how](float v) { how.append(reinterpret_cast<const char *>(&v), sizeof v); };
+        const Box base = box_of(layers[0].border_box);
+        for (const litehtml::mask_layer &layer : layers) {
+            MaskPart p;
+            p.at = box_of(layer.origin_box);
+            p.area = box_of(layer.no_clip ? layer.border_box : layer.clip_box);
+            if (layer.no_clip) p.area = {-1e9f, -1e9f, 2e9f, 2e9f};
+            p.rx = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_x;
+            p.ry = layer.repeat == litehtml::background_repeat_repeat || layer.repeat == litehtml::background_repeat_repeat_y;
+            p.luminance = layer.mode == litehtml::mask_mode_luminance;
+            p.composite = layer.composite;
+            if (p.at.w > 0 && p.at.h > 0) p.image = mask_picture(layer);
+            if (p.image && (p.image->width <= 0 || p.image->height <= 0)) p.image = nullptr;
+            const Image *of = p.image.get();
+            how.append(reinterpret_cast<const char *>(&of), sizeof of);
+            for (float v : {p.at.x - base.x, p.at.y - base.y, p.at.w, p.at.h, layer.no_clip ? 0.0f : p.area.x - base.x, p.area.y - base.y, p.area.w, p.area.h}) add(v);
+            how += {static_cast<char>(p.rx), static_cast<char>(p.ry), static_cast<char>(p.luminance), static_cast<char>(p.composite)};
+            page_.masks_kept.insert(p.image);  // or its address would be another's
+            parts.push_back(std::move(p));
+        }
+        const auto alpha = [&parts](float x, float y) {
+            float below = parts.back().alpha(x, y);  // the last is at the bottom
+            for (size_t i = parts.size() - 1; i-- > 0;) {
+                const float a = parts[i].alpha(x, y);
+                switch (parts[i].composite) {
+                    case litehtml::mask_composite_intersect: below = a * below; break;
+                    case litehtml::mask_composite_subtract: below = a * (1 - below); break;
+                    case litehtml::mask_composite_exclude: below = a + below - 2 * a * below; break;
+                    default: below = a + below - a * below;
+                }
+            }
+            return below;
+        };
+        const auto dim = [](Op &op, float a) { op.color.a = static_cast<uint8_t>(std::lround(op.color.a * std::clamp(a, 0.0f, 1.0f))); };
+        std::vector<Op> done;
+        for (size_t i = start; i < ops.size(); ++i) {
+            Op &op = ops[i];
+            const Box b = op.box;
+            const bool picture = op.kind == Op::Kind::Image && !op.live && op.image && op.image->width > 0;
+            if (op.kind == Op::Kind::Video || (op.kind == Op::Kind::Image && !picture)) {
+                done.push_back(std::move(op));
+                continue;
+            }
+            if (op.kind == Op::Kind::Text) {
+                float x = b.x + b.w / 2, y = b.y - b.h * 0.35f;  // its baseline is in y
+                dim(op, alpha(x, y));
+                if (op.color.a > 0) done.push_back(std::move(op));
+                continue;
+            }
+            Box seen = b;
+            if (op.clipped && !intersect(seen, op.clip)) continue;
+            if (seen.w <= 0 || seen.h <= 0) continue;
+            float least = 1, most = 0;
+            for (int gy = 0; gy <= 16; ++gy)
+                for (int gx = 0; gx <= 16; ++gx) {
+                    const float a = alpha(seen.x + 0.01f + (seen.w - 0.02f) * static_cast<float>(gx) / 16, seen.y + 0.01f + (seen.h - 0.02f) * static_cast<float>(gy) / 16);
+                    least = std::min(least, a), most = std::max(most, a);
+                }
+            const bool even = most - least < 0.01f && parts.size() == 1 && parts[0].at.w > 32 && parts[0].at.h > 32;
+            if (even || op.kind == Op::Kind::Border) {
+                dim(op, even ? most : alpha(b.x + b.w / 2, b.y + b.h / 2));
+                if (op.color.a > 0) done.push_back(std::move(op));
+                continue;
+            }
+            // A picture of what is seen of it: as fine as the screen, less so when it is large
+            const float scale = std::min(1.5f, 960.0f / std::max(seen.w, seen.h));
+            const int w = std::max(1, static_cast<int>(std::ceil(seen.w * scale))), h = std::max(1, static_cast<int>(std::ceil(seen.h * scale)));
+            std::string key = how;
+            const auto more = [&key](float v) { key.append(reinterpret_cast<const char *>(&v), sizeof v); };
+            for (float v : {seen.x - base.x, seen.y - base.y, seen.w, seen.h, b.x - base.x, b.y - base.y, b.w, b.h, op.radius, op.uv.x, op.uv.y, op.uv.w, op.uv.h}) more(v);
+            const Color color = op.color;
+            if (!picture) key += {static_cast<char>(color.r), static_cast<char>(color.g), static_cast<char>(color.b)};
+            const std::shared_ptr<const Image> source = picture ? op.image : page_.plain;
+            op.image = page_.change(source, key, [&] {
+                auto out = std::make_shared<Image>();
+                out->width = w, out->height = h;
+                out->rgba.resize(static_cast<size_t>(w) * h * 4);
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x) {
+                        const float sx = seen.x + (static_cast<float>(x) + 0.5f) * seen.w / static_cast<float>(w), sy = seen.y + (static_cast<float>(y) + 0.5f) * seen.h / static_cast<float>(h);
+                        float a = alpha(sx, sy);
+                        uint8_t *to = &out->rgba[(static_cast<size_t>(y) * w + x) * 4];
+                        if (picture) {
+                            const float u = op.uv.x + (sx - b.x) / b.w * op.uv.w, v = op.uv.y + (sy - b.y) / b.h * op.uv.h;
+                            const float px = std::clamp(u * static_cast<float>(source->width) - 0.5f, 0.0f, static_cast<float>(source->width - 1));
+                            const float py = std::clamp(v * static_cast<float>(source->height) - 0.5f, 0.0f, static_cast<float>(source->height - 1));
+                            const int x0 = static_cast<int>(px), y0 = static_cast<int>(py), x1 = std::min(x0 + 1, source->width - 1), y1 = std::min(y0 + 1, source->height - 1);
+                            const float fx = px - static_cast<float>(x0), fy = py - static_cast<float>(y0);
+                            const auto at = [&](int cx, int cy) { return &source->rgba[(static_cast<size_t>(cy) * source->width + cx) * 4]; };
+                            const uint8_t *c[4] = {at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)};
+                            const float k[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+                            float sum[3] = {0, 0, 0}, sa = 0;
+                            for (int n = 0; n < 4; ++n) {
+                                const float ka = k[n] * c[n][3];
+                                sa += ka;
+                                for (int j = 0; j < 3; ++j) sum[j] += ka * c[n][j];
+                            }
+                            for (int j = 0; j < 3; ++j) to[j] = static_cast<uint8_t>(std::lround(sa > 0 ? sum[j] / sa : 0));
+                            a *= sa / 255;
+                        } else {
+                            to[0] = color.r, to[1] = color.g, to[2] = color.b;
+                            if (op.radius > 0) {
+                                const float r = std::min({op.radius, b.w / 2, b.h / 2});
+                                const float ex = std::max({b.x + r - sx, sx - (b.x + b.w - r), 0.0f}), ey = std::max({b.y + r - sy, sy - (b.y + b.h - r), 0.0f});
+                                if (ex > 0 && ey > 0) a *= std::clamp(0.5f - (std::hypot(ex, ey) - r) * scale, 0.0f, 1.0f);
+                            }
+                        }
+                        to[3] = static_cast<uint8_t>(std::lround(255 * std::clamp(a, 0.0f, 1.0f)));
+                    }
+                return out;
+            });
+            op.kind = Op::Kind::Image;
+            if (!picture) op.color = Color{255, 255, 255, color.a};
+            op.box = seen;
+            op.uv = Op{}.uv;
+            op.radius = 0;
+            done.push_back(std::move(op));
+        }
+        ops.resize(start);
+        ops.insert(ops.end(), std::make_move_iterator(done.begin()), std::make_move_iterator(done.end()));
+    }
+    std::shared_ptr<const Image> mask_picture(const litehtml::mask_layer &layer) {
+        const Box o = box_of(layer.origin_box);
+        if (layer.source.type == litehtml::image::type_url) {
+            if (!layer.source.image_id) return nullptr;
+            const size_t id = *layer.source.image_id;
+            if (id == 0 || id > page_.images.size() || page_.images[id - 1].kind != Page::Impl::ImageEntry::Kind::Url) return nullptr;
+            return page_.pixels(id - 1, o.w, o.h);
+        }
+        if (layer.source.type != litehtml::image::type_gradient) return nullptr;
+        litehtml::background of;
+        of.m_image = {layer.source};
+        litehtml::background_layer at;
+        at.border_box = at.clip_box = at.origin_box = layer.origin_box;
+        if (const auto g = of.get_linear_gradient_layer(0, at)) return gradient_picture(Gradient::Linear, *g, {g->start.x - o.x, g->start.y - o.y, g->end.x - o.x, g->end.y - o.y}, o, {});
+        if (const auto g = of.get_radial_gradient_layer(0, at)) return gradient_picture(Gradient::Radial, *g, {g->position.x - o.x, g->position.y - o.y, g->radius.x, g->radius.y}, o, {});
+        if (const auto g = of.get_conic_gradient_layer(0, at)) return gradient_picture(Gradient::Conic, *g, {g->position.x - o.x, g->position.y - o.y, g->angle, 0}, o, {});
+        return nullptr;
     }
     // filter: what was drawn between push_filter and pop_filter has its colours changed.
     void push_filter(litehtml::uint_ptr, const std::string &value) override {

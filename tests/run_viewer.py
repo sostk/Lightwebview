@@ -42,6 +42,9 @@ def make_media():
                "-t", "8", *video, "-g", "30", "-keyint_min", "30", "-sc_threshold", "0", *audio, "-f", "dash", "-seg_duration", "2",
                "-use_template", "1", "-use_timeline", "0", "-init_seg_name", "init-$RepresentationID$.$ext$",
                "-media_seg_name", "seg-$RepresentationID$-$Number$.$ext$", "mse/%s/index.mpd" % kind)
+    if not os.path.exists(os.path.join(HERE, "muxed.mp4")):
+        ff("-i", "clip.mp4", "-vf", "scale=640:360", "-g", "30", "-c:v", "libx264", "-profile:v", "baseline", "-c:a", "copy",
+           "-movflags", "frag_keyframe+empty_moov+default_base_moof", "muxed.mp4")
     if not os.path.exists(os.path.join(HERE, "tone.mp3")):
         ff("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame", "tone.mp3")
 
@@ -418,7 +421,11 @@ CASES = [
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     # What these log in Chrome is in the .txt beside them.
-    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events")),
+    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers")),
+    ("masks.html", "wait@1000,wait@500,F13", []),
+    # Until there is a picture, what is behind the element shows; then sound and picture from one SourceBuffer.
+    ("mse-one.html", ",".join(["wait@1000"] * 9), [r"buffered 8\n", r"log: plays\n", r"later true\n"]),
+    ("video-empty.html", "wait@1000,F13", []),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),
@@ -516,7 +523,9 @@ CASES = [
 RANDOM = ["random-changes.html?%d" % n for n in (1, 2, 3, 4)]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
-PIXELS = {"pictures.html": [(75, 50, (204, 0, 0)), (225, 50, (255, 255, 255)), (225, 150, (204, 0, 0)), (410, 20, (204, 0, 0)), (430, 5, (255, 255, 255))],
+PIXELS = {"masks.html": [(155, 65, (5, 105, 205)), (120, 65, (179, 209, 240)), (60, 65, (255, 255, 255)), (215, 80, (230, 240, 250)), (300, 80, (0, 102, 204)), (498, 65, (0, 102, 204)), (430, 30, (255, 255, 255)), (650, 30, (200, 37, 93)), (650, 105, (248, 228, 235)), (822, 75, (255, 255, 255)), (842, 95, (0, 102, 204)), (1002, 20, (246, 0, 255)), (1088, 66, (255, 255, 255)), (106, 215, (191, 217, 242)), (302, 226, (255, 0, 0)), (302, 200, (255, 255, 255)), (415, 133, (238, 238, 238)), (425, 150, (204, 204, 204)), (612, 135, (51, 51, 51)), (620, 143, (255, 255, 255)), (802, 180, (78, 133, 78)), (1040, 170, (221, 221, 221)), (60, 260, (102, 163, 224)), (150, 320, (242, 247, 252)), (250, 300, (126, 177, 229)), (350, 300, (255, 255, 255)), (440, 290, (45, 150, 45)), (660, 285, (125, 0, 130)), (620, 250, (221, 221, 221))],
+          "video-empty.html": [(300, 150, (0, 170, 68))],
+          "pictures.html": [(75, 50, (204, 0, 0)), (225, 50, (255, 255, 255)), (225, 150, (204, 0, 0)), (410, 20, (204, 0, 0)), (430, 5, (255, 255, 255))],
           "pictures.html?end": [(25, 545, (0, 170, 0)), (75, 530, (255, 255, 255)), (125, 545, (0, 170, 0))],
           "attr-change.html": [(x, 50, (0, 136, 0)) for x in (30, 130, 210, 290, 370, 450, 530, 610, 690, 770)],
           "class-change.html": [(50, 60, (0, 136, 0)), (130, 60, (0, 136, 0)), (210, 60, (0, 136, 0)), (290, 60, (0, 136, 0)), (370, 60, (0, 136, 0)), (450, 60, (0, 136, 0)), (530, 60, (0, 136, 0)), (610, 60, (0, 136, 0)), (690, 60, (0, 136, 0)), (770, 60, (0, 136, 0)), (850, 60, (0, 136, 0)), (930, 60, (0, 136, 0)), (1010, 60, (0, 136, 0)), (1090, 60, (0, 136, 0))],
