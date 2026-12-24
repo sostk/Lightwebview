@@ -3423,8 +3423,10 @@ bool View::update() {
     }
     // Those that match differently now are made again, with what is in them; for :has() also what follows them,
     // which a rule may reach from there.
+    std::vector<litehtml::element::ptr> places;  // whose children are others now
     std::set<lxb_dom_node_t *> again;
     for (const auto &pr : probes) {
+        places.push_back(l.el);
         if (pr.test() == pr.before) continue;
         const Why why = pr.compound != nullptr ? Why::Has : Why::Siblings;
         const auto it = node_of_.find(pr.el.get());
@@ -3433,6 +3435,7 @@ bool View::update() {
         if (own == el_of_.end() || own->second != pr.el || flat_parent(it->second) == nullptr) return fail(why);
         again.insert(it->second);
         if (pr.compound == nullptr) continue;
+        places.push_back(parent);
         for (lxb_dom_node_t *s = it->second->next; s != nullptr; s = s->next)
             if (el_of_.count(s)) again.insert(s);
     }
@@ -3452,7 +3455,7 @@ bool View::update() {
         if (!parent->replaceChild(old, el)) return fail(Why::Other);
         doc_->style_subtree(el);
     }
-    doc_->finish_updates();
+    doc_->finish_updates(places);
     return true;
 }
 
@@ -3465,6 +3468,7 @@ lxb_dom_node_t *host_of(lxb_dom_node_t *n) {
 }
 
 // Shadow-tree CSS as document CSS: :host(...) and :host become the host's tag, ::slotted(x) becomes x.
+        places.push_back(parent);
 // Not scoped: a shadow tree's rules apply to the whole page, which is close enough for most components.
 }  // namespace
 

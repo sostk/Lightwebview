@@ -1,0 +1,342 @@
+What shows or goes makes only the boxes around it again, not the page's; rules for :has() are looked up by the elements' own class lists, and quotes only where some content has them
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -277,7 +277,9 @@
+         // (element::replaceChild), with every stylesheet, as finalization does for the whole tree; then
+         // finish_updates() once builds the render tree again.
+         void                         style_subtree(const litehtml::shared_ptr<element>& el);
+-        void                         finish_updates();
++        // places: the elements whose children came, went or show in another way; only the boxes around them are
++        // made again. None: all of the page's.
++        void                         finish_updates(const std::vector<litehtml::shared_ptr<element>>& places = {});
+         // Elements get other values of attributes only selectors read (class, data-*, ...) or of style: the rules that
+         // test a class that came or went, or the attribute, are matched before and after, and only the elements they
+         // start or stop to match are styled again, in place. False, and nothing done, if that cannot be (a rule for
+@@ -340,12 +342,18 @@
+         litehtml::shared_ptr<render_item> relayout_root_for(const litehtml::shared_ptr<render_item>& item,
+                                                        const styles_update&                update) const;
+         void                         rebuild_render_tree();
++        // Only in the nearest boxes around places; false when that is the whole tree.
++        bool rebuild_render_parts(const std::vector<litehtml::shared_ptr<element>>& places);
+         // Regenerates all ::before/::after content in document order, resolving the quote keywords of the
+         // `content` property against the document-wide quote nesting level. Returns true when any content
+         // was regenerated.
+         bool resolve_generated_quotes();
++        bool m_uses_quotes = false; // some content has had a quote keyword
++      public:
++        void uses_quotes() { m_uses_quotes = true; }
++      private:
+         void resolve_generated_quotes_in(element* el, int& quote_depth, bool& regenerated);
+-        void fix_tables_layout();
++        void fix_tables_layout(const litehtml::shared_ptr<render_item>& root);
+         // One stage of CSS 2.1 17.2.1 for one box. Each returns true when the tree changed.
+         bool drop_irrelevant_table_boxes(const litehtml::shared_ptr<render_item>& box);
+         bool fix_table_child_wrappers(const litehtml::shared_ptr<render_item>& box);
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -259,6 +259,11 @@
+         {
+             return false;
+         }
++        // Its classes; null for what can have none.
++        virtual const std::vector<string_id>* class_names() const
++        {
++            return nullptr;
++        }
+         // Returns the computed quotes value, inheriting from the parent when appropriate.
+         virtual css_quotes get_quotes() const
+         {
+@@ -318,6 +323,8 @@
+     {
+         // The element tree or the render tree structure changed; the render tree must be rebuilt.
+         bool render_tree_changed = false;
++        // Where it changed (see document::finish_updates); empty: anywhere.
++        std::vector<element::ptr> render_tree_places;
+         // A property that can change layout changed; the affected subtrees must be laid out again.
+         bool layout_changed = false;
+         // Only pseudo-classes of the user's doing (:focus, :hover, ...) changed: other selectors match as they did.
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -56,6 +56,10 @@
+         {
+             return m_classes;
+         }
++        const std::vector<string_id>* class_names() const override
++        {
++            return &m_classes;
++        }
+         const string_vector& str_classes() const
+         {
+             return m_str_classes;
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1664,7 +1664,7 @@
+     {
+         bool regenerated = false;
+         int  quote_depth = 0;
+-        if(m_root)
++        if(m_root && m_uses_quotes)
+         {
+             resolve_generated_quotes_in(m_root.get(), quote_depth, regenerated);
+         }
+@@ -1716,10 +1716,12 @@
+         finish_updates();
+     }
+ 
+-    void document::finish_updates()
++    void document::finish_updates(const std::vector<element::ptr>& places)
+     {
+-        resolve_generated_quotes();
+-        rebuild_render_tree();
++        if(resolve_generated_quotes() || !rebuild_render_parts(places))
++        {
++            rebuild_render_tree();
++        }
+     }
+ 
+     namespace
+@@ -1878,7 +1880,7 @@
+         }
+         m_root->clear_renders();
+         m_root_render = m_root->create_render_item(nullptr);
+-        fix_tables_layout();
++        fix_tables_layout(m_root_render);
+         if(m_root_render)
+         {
+             m_root_render = m_root_render->init();
+@@ -1901,6 +1903,125 @@
+         }
+     }
+ 
++    bool document::rebuild_render_parts(const std::vector<element::ptr>& places)
++    {
++        if(places.empty() || !m_root_render)
++        {
++            return false;
++        }
++        struct part
++        {
++            element::ptr                      el;
++            litehtml::shared_ptr<render_item> item, parent;
++        };
++        std::vector<part>        parts;
++        std::set<const element*> chosen;
++        for(const auto& place : places)
++        {
++            if(!place->parent())
++            {
++                return false;
++            }
++            bool shown = true;
++            for(auto up = place; up && shown; up = up->parent())
++            {
++                shown = up->css().get_display() != display_none;
++            }
++            if(!shown)
++            {
++                continue;
++            }
++            // The nearest box whose own place among its siblings does not depend on what is in it: not an inline
++            // (blocks in it split it), a part of a table, or an element without a box.
++            auto                              el = place;
++            litehtml::shared_ptr<render_item> item, parent;
++            for(; el; el = el->parent())
++            {
++                if(!is_one_of(el->css().get_display(), display_block, display_list_item, display_inline_block, display_flex,
++                              display_inline_flex, display_grid, display_inline_grid))
++                {
++                    continue;
++                }
++                size_t items = 0;
++                for(const auto& weak : el->m_renders)
++                {
++                    if(auto it = weak.lock())
++                    {
++                        items++;
++                        item = it;
++                    }
++                }
++                parent = items == 1 ? item->parent() : nullptr;
++                if(parent && std::find(parent->children().begin(), parent->children().end(), item) != parent->children().end())
++                {
++                    break;
++                }
++            }
++            if(!el || el == m_root)
++            {
++                return false;
++            }
++            if(chosen.insert(el.get()).second)
++            {
++                parts.push_back({el, item, parent});
++            }
++        }
++        parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const part& p) {
++            for(auto up = p.el->parent(); up; up = up->parent())
++            {
++                if(chosen.count(up.get()))
++                {
++                    return true;
++                }
++            }
++            return false;
++        }), parts.end());
++        LITEHTML_PERF_COUNT("document: render tree rebuilds in part");
++        invalidate_layout_cache();
++        for(const auto& p : parts)
++        {
++            // Scroll positions stay with their elements, as in rebuild_render_tree().
++            std::map<element::ptr, litehtml::shared_ptr<scroll_view>> scroll_views;
++            const auto save = [&](const auto& self, const litehtml::shared_ptr<render_item>& item) -> void {
++                if(item->m_scroll_view)
++                {
++                    scroll_views.emplace(item->src_el(), item->m_scroll_view);
++                }
++                for(const auto& child : item->children())
++                {
++                    self(self, child);
++                }
++            };
++            save(save, p.item);
++            p.el->clear_renders();
++            auto item = p.el->create_render_item(p.parent);
++            if(!item)
++            {
++                return false;
++            }
++            fix_tables_layout(item);
++            item = item->init();
++            item->parent(p.parent);
++            std::replace(p.parent->children().begin(), p.parent->children().end(), p.item, item);
++            const auto restore = [&](const auto& self, const litehtml::shared_ptr<render_item>& it) -> void {
++                const auto saved = scroll_views.find(it->src_el());
++                if(saved != scroll_views.end() && it->uses_overflow_scroll_view())
++                {
++                    it->m_scroll_view = saved->second;
++                }
++                for(const auto& child : it->children())
++                {
++                    self(self, child);
++                }
++            };
++            if(!scroll_views.empty())
++            {
++                restore(restore, item);
++            }
++        }
++        return true;
++    }
++
+     bool document::update_styles(const std::function<void(const position&)>& redraw_box, bool state_only)
+     {
+         styles_update update;
+@@ -1949,6 +2070,7 @@
+         {
+             // The quote text of the generated content changed, so the render tree has to be rebuilt.
+             update.render_tree_changed = true;
++            update.render_tree_places.clear();
+         }
+         if(update.layout_changed && !update.render_tree_changed)
+         {
+@@ -1971,7 +2093,14 @@
+ 
+         if(update.render_tree_changed)
+         {
+-            rebuild_render_tree();
++            if(!update.render_tree_places.empty())
++            {
++                restyle_anonymous(update);
++            }
++            if(!rebuild_render_parts(update.render_tree_places))
++            {
++                rebuild_render_tree();
++            }
+             if(m_render_width)
+             {
+                 redraw_everything();
+@@ -2245,11 +2374,12 @@
+                 }
+                 if(!b.by_class.empty())
+                 {
+-                    if(const char* cls = el->get_attr("class"))
++                    if(const auto* classes = el->class_names())
+                     {
+-                        for(string_id id : names(cls))
++                        for(auto id = classes->begin(); id != classes->end(); ++id)
+                         {
+-                            if(const auto it = b.by_class.find(id); it != b.by_class.end())
++                            const auto it = b.by_class.find(*id);
++                            if(it != b.by_class.end() && std::find(classes->begin(), id, *id) == id)
+                             {
+                                 test(el, it->second);
+                             }
+@@ -2396,6 +2526,10 @@
+         }
+         shapes(shape_now);
+         update.render_tree_changed = shape != shape_now;
++        for(const auto& el : outer)
++        {
++            update.render_tree_places.push_back(el->parent() ? el->parent() : el);
++        }
+         update.layout_changed      = variables;
+         for(size_t i = 0; i < touched.size() && !update.layout_changed; i++)
+         {
+@@ -2404,9 +2538,16 @@
+         }
+         if(!layout)
+         {
++            if(update.render_tree_changed || update.layout_changed)
++            {
++                restyle_anonymous(update); // (those outside what is built again)
++            }
+             if(update.render_tree_changed)
+             {
+-                rebuild_render_tree();
++                if(!rebuild_render_parts(update.render_tree_places))
++                {
++                    rebuild_render_tree();
++                }
+             } else if(update.layout_changed)
+             {
+                 invalidate_layout_cache();
+@@ -2712,9 +2853,9 @@
+         }
+     } // namespace
+ 
+-    void document::fix_tables_layout()
++    void document::fix_tables_layout(const litehtml::shared_ptr<render_item>& root)
+     {
+-        if(!m_root_render)
++        if(!root)
+         {
+             return;
+         }
+@@ -2726,7 +2867,7 @@
+         static constexpr stage stages[] = {&document::drop_irrelevant_table_boxes, &document::fix_table_child_wrappers,
+                                            &document::fix_table_cell_rows, &document::fix_table_parents};
+         std::vector<litehtml::shared_ptr<render_item>> boxes;
+-        collect_table_boxes(m_root_render, boxes);
++        collect_table_boxes(root, boxes);
+         for(int round = 0; round < 100 && !boxes.empty(); round++)
+         {
+             bool changed = false;
+@@ -2741,7 +2882,7 @@
+                 {
+                     changed = true;
+                     boxes.clear();
+-                    collect_table_boxes(m_root_render, boxes);
++                    collect_table_boxes(root, boxes);
+                 }
+             }
+             if(!changed)
+--- a/src/el_before_after.cpp
++++ b/src/el_before_after.cpp
+@@ -199,6 +199,7 @@
+             return; // none, normal
+         }
+         m_quote_spans.push_back({begin, m_children.size() - begin, action});
++        get_document()->uses_quotes();
+         advance_quote_depth(action, quote_depth);
+     };
+ 
