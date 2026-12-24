@@ -2642,7 +2642,7 @@
 
   // console
   const fmt = (args) => args.map((a) => {
-    if (typeof a === 'string') return a;
+    if (typeof a === 'string' || typeof a === 'number') return String(a);  // (JSON has no NaN)
     if (a instanceof Error) return a.stack ? `${a}\n${a.stack}` : String(a);
     if (a instanceof Node) return `<${(a.nodeName || '').toLowerCase()}>`;
     try { return JSON.stringify(a); } catch (e) { return String(a); }
