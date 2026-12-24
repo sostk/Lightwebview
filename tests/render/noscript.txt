@@ -1,0 +1,4 @@
+head 0
+true t "<b>no <i>scripts</i></b>" 1 noscript
+<noscript><b>x</b></noscript> 3 <img src="none.png"><p>no</p>
+0 rgba(0, 0, 0, 0)

@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset=utf-8><body><div id=a>One <b>two</b>
+ three<br>four <span style="display:none">no</span><span style="visibility:hidden">no</span><script>var x=1</script><style>p{}</style>five</div>
+<div id=b><p>First</p><p>Second</p><div>Third</div>after<ul><li>x</li><li>y</li></ul></div>
+<pre id=c>a  b
+ c</pre><table id=d><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>
+<div id=e style="text-transform:uppercase">shout <i>it</i></div><div id=f style="display:none">hid <b>den</b></div><button id=g> Press  me </button>
+<div id=h style="display:flex"><span>l</span><span>r</span></div><div id=i><span>a</span> <span>b</span><span> c</span></div><div id=j>x<div></div>y</div>
+<script>for(const e of document.querySelectorAll('[id]'))console.log(e.id,JSON.stringify(e.innerText));
+const w=document.createElement('div');w.innerHTML='<p>q</p>r';console.log(JSON.stringify(w.innerText))</script>

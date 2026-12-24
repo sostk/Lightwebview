@@ -992,6 +992,7 @@ void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
         shadow_hosts().erase(s->second);
         frame->shadow_roots.erase(s);
     }
+    frame->links.erase(node);
     auto it = frame->wrappers.find(node);
     if (it == frame->wrappers.end()) return;
     JS_SetOpaque(it->second, nullptr);  // the JavaScript object stays; it no longer reaches the node

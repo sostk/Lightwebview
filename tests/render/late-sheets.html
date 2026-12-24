@@ -1,0 +1,13 @@
+<!DOCTYPE html><html><head><meta charset=utf-8>
+<link rel=stylesheet href=late-a.css onload="log('a')">
+<link rel=preload as=style href=late-b.css onload="this.onload=null;this.rel='stylesheet';log('b')">
+<link rel=stylesheet media=print href=late-c.css onload="this.media='all';log('c')">
+<link rel=preload as=style href=gone.css onload="log('x')" onerror="log('gone')">
+<script>var got=[];function log(n){got.push(n)}
+const l=document.createElement('link');l.rel='stylesheet';l.href='late-d.css';l.onload=()=>log('d');document.head.append(l);
+const p=document.createElement('link');p.rel='preload';p.setAttribute('as','fetch');p.href='late-a.css';p.onerror=()=>log('p gone');p.onload=()=>log('p');document.head.append(p);
+const q=document.createElement('link');q.addEventListener('load',()=>{log('e');q.sheet&&log('e sheet '+q.sheet.cssRules.length)});q.href='late-e.css';document.head.append(q);setTimeout(()=>q.rel='stylesheet',100);
+</script></head><body><p id=a>a<p id=b>b<p id=c>c<p id=d>d<p id=e>e<script>
+setTimeout(()=>{console.log(got.sort().join(' '));console.log(['a','b','c','d','e'].map(i=>document.getElementById(i).offsetWidth).join(' '));
+console.log([...document.styleSheets].map(s=>(s.href||'').split('/').pop()).join(' '),!!l.sheet,p.sheet===null,l.sheet&&l.sheet.cssRules[0].selectorText)},1500)
+setTimeout(()=>{l.sheet.insertRule('#d{height:77px}',1);l.disabled=false;console.log(d.offsetHeight,l.sheet.cssRules.length);document.querySelector('link').disabled=true;console.log(a.offsetWidth,document.styleSheets.length)},1700)</script>

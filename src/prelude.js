@@ -229,6 +229,7 @@
     if (typeof prop === 'function') return prop;
     const set = handlers.get(target);
     if (set && typeof set[name] === 'function') return set[name];
+    if (set && set[name] && set[name].not === target.getAttribute(name)) return null;  // set to null: not the markup's either
     let attr = false;  // objects made from Element.prototype that are not nodes have no attributes
     try { attr = target instanceof Element && target.hasAttribute(name); } catch (e) {}
     if (attr) {
@@ -445,7 +446,42 @@
   reflect(E, 'id');
   reflect(E, 'className', 'class');
   reflect(E, 'slot');
-  define(E, 'innerText', function () { return this.textContent; }, function (v) { this.textContent = toStr(v); });
+  // The text as it is seen: not what is hidden, blocks on lines of their own, white space as one space.
+  const seenText = (root) => {
+    const styleOf = (el) => { const s = G.getComputedStyle(el); return [s.display, s.visibility, s.whiteSpace, s.textTransform]; };
+    if (!root.isConnected || styleOf(root)[0] === 'none') return root.textContent;
+    let out = '', breaks = 0, space = false;  // line breaks and a space due before what comes next
+    const put = (t) => { if (breaks) { if (out) out += '\n'.repeat(breaks); breaks = 0; space = false; } if (space) { if (out && !out.endsWith('\n')) out += ' '; space = false; } out += t; };
+    const need = (n) => { breaks = Math.max(breaks, n); };
+    const walk = (node, [, visibility, white, change]) => {
+      for (let n = node.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) {
+          let t = n.data;
+          if (visibility !== 'visible' && visibility) continue;
+          if (change === 'uppercase') t = t.toUpperCase(); else if (change === 'lowercase') t = t.toLowerCase();
+          if (/^(pre|break-spaces)/.test(white)) { if (t) put(t); continue; }
+          const parts = t.split(white === 'pre-line' ? /[ \t\r]+/ : /[ \t\r\n\f]+/);
+          parts.forEach((p, i) => { if (i) space = true; if (p) put(p); });
+          continue;
+        }
+        if (n.nodeType !== 1) continue;
+        const tag = n.localName;
+        if (tag === 'br') { put(''); out += '\n'; space = false; continue; }
+        if (/^(script|style|template|noscript|textarea|select|video|audio|canvas|iframe|object|svg|head|title)$/.test(tag)) continue;
+        const s = styleOf(n), d = s[0];
+        if (d === 'none') continue;
+        const cell = d === 'table-cell', block = !/^(inline|contents|ruby)/.test(d) && !cell;
+        const around = tag === 'p' ? 2 : 1;
+        if (block) need(around);
+        walk(n, s);
+        if (block) need(around);
+        if (cell && n.nextElementSibling) { put(''); out += '\t'; space = false; }
+      }
+    };
+    walk(root, styleOf(root));
+    return out;
+  };
+  define(E, 'innerText', function () { return seenText(this); }, function (v) { this.textContent = toStr(v); });
   define(E, 'outerText', function () { return this.textContent; });
   define(E, 'attributes', function () {
     const list = this.getAttributeNames().map((name) => ({ name, localName: name, value: this.getAttribute(name), nodeName: name, specified: true }));
@@ -840,7 +876,17 @@
     'pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange ' +
     'stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting wheel').split(' ');
   for (const ev of handlerEvents) {
-    for (const p of [H, Document.prototype]) if (!('on' + ev in p)) value(p, 'on' + ev, null);
+    const name = 'on' + ev;
+    for (const p of [H, Document.prototype]) {
+      if (name in p) continue;
+      const forWindow = p === H && /^(load|error|blur|focus|resize|scroll)$/.test(ev);  // the body's are the window's
+      define(p, name, function () { return this === p ? null : forWindow && this.localName === 'body' ? G[name] : inlineHandler(this, name); }, function (v) {
+        if (forWindow && this.localName === 'body') { G[name] = typeof v === 'function' ? v : null; return; }
+        let set = handlers.get(this);
+        if (!set) handlers.set(this, (set = Object.create(null)));
+        set[name] = typeof v === 'function' ? v : this instanceof Element ? { not: this.getAttribute(name) } : null;
+      });
+    }
   }
 
   // HTML element interfaces, by tag.
@@ -6148,8 +6194,29 @@
     }
     return sh;
   });
+  // A <link>'s: there once it has loaded. What another site's has in it is not told, as in browsers.
+  define(byTag.get('link'), 'sheet', function () {
+    const rel = toStr(this.getAttribute('rel')).toLowerCase().split(/\s+/);
+    if (!this.isConnected || !this.href || !rel.includes('stylesheet') || rel.includes('alternate') || this.hasAttribute('disabled')) return null;
+    const href = this.href;
+    let sh = elementSheets.get(this);
+    if (sh && sh.href === href) return sh;
+    if (native.sheetText(href) === null) return null;
+    sh = Object.create(CSSStyleSheet.prototype);
+    const el = this, open = this.hasAttribute('crossorigin') || new URL(href).origin === G.location.origin;
+    Object.defineProperty(sh, '_text', {
+      get: () => { if (!open) throw new DOMException("Failed to read the 'cssRules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError'); return native.sheetText(href) || ''; },
+      set: (v) => { native.sheetText(href, v); },
+    });
+    Object.assign(sh, { href, ownerNode: el, ownerRule: null, parentStyleSheet: null, title: el.getAttribute('title'), type: 'text/css' });
+    Object.defineProperty(sh, 'disabled', { get: () => el.hasAttribute('disabled'), set: (v) => { el.toggleAttribute('disabled', !!v); } });
+    sh.media = { mediaText: el.getAttribute('media') || '', length: 0 };
+    elementSheets.set(this, sh);
+    return sh;
+  });
+  define(byTag.get('link'), 'disabled', function () { return this.hasAttribute('disabled'); }, function (v) { this.toggleAttribute('disabled', !!v); });
   define(Document.prototype, 'styleSheets', function () {
-    return listOf([...this.querySelectorAll('style')].map((el) => el.sheet).filter(Boolean));
+    return listOf([...this.querySelectorAll('style,link[rel~=stylesheet i]')].map((el) => el.sheet).filter(Boolean));
   });
   for (const P of [Document.prototype, ShadowRoot.prototype]) {
     define(P, 'adoptedStyleSheets', function () { return adoptedOf.get(this) || []; }, function (list) {

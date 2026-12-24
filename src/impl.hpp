@@ -157,6 +157,7 @@ struct Frame {
     std::vector<lxb_dom_node_t *> async_scripts;    // run as they arrive
     std::deque<lxb_dom_node_t *> ordered_scripts;   // a script's, with async = false: run in the order they came
     bool reloading = false;                         // its next document is asked for again, whatever the cache has
+    std::unordered_map<lxb_dom_node_t *, std::string> links;  // <link>s that load something: what it is (load or error is fired once for each)
     std::set<lxb_dom_node_t *> not_async;           // of the markup, or async was set to false: no async of their own
     int load_waits = 0;                             // scripts its load event waits for
     std::function<void()> on_complete;              // set while it waits
@@ -371,6 +372,12 @@ struct Browser::Impl {
     // The page was laid out anew or scrolled: its documents are told (resize, scroll, the observers).
     std::function<void()> laid_out;
     std::function<void(Frame *)> new_document;     // parsed; none of its scripts ran
+    // A style sheet for a <link>: true when it is there or could not be had (*ok), else sheet_came(url) follows.
+    std::function<bool(Frame *, const std::string &url, bool *ok)> want_sheet;
+    std::function<std::string(const std::string &url, const std::string *write)> sheet_text;  // to read, or to change
+    void sheet_came(const std::string &url, bool ok);
+    void link_changed(Frame *f, lxb_dom_node_t *n);
+    void link_done(Frame *f, lxb_dom_node_t *n, const std::string &what, bool ok);
     std::function<void(Frame *)> wait_for_styles;  // before a script of its markup runs
     // In a text field: the place (UTF-16 units) nearest to a point of the frame's viewport; -1: none.
     std::function<int(Frame *, lxb_dom_node_t *, double x, double y)> caret_at;

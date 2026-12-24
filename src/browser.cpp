@@ -258,7 +258,7 @@ enum Native {
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
-    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN, N_SLOT_HOSTS, N_MEMORY
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN, N_SLOT_HOSTS, N_MEMORY, N_SHEET_TEXT
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
@@ -444,6 +444,15 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             if (is_connected(n)) b->attr_changed(of, n, "src");
             return JS_UNDEFINED;
+        }
+        case N_SHEET_TEXT: {  // (address): a linked style sheet's text, null when it is not there; (address, text): changes it
+            if (!b->sheet_text || argc < 1) return JS_NULL;
+            const std::string url = arg(0);
+            bool ok = false;
+            if (!b->want_sheet(f, url, &ok) || !ok) return JS_NULL;
+            const std::string to = argc > 1 ? arg(1) : std::string();
+            const std::string text = b->sheet_text(url, argc > 1 ? &to : nullptr);
+            return JS_NewStringLen(ctx, text.data(), text.size());
         }
         case N_MEMORY: return JS_NewInt64(ctx, argc > 0 && JS_ToBool(ctx, argv[0]) > 0 ? static_cast<int64_t>(b->opt.memory_limit) : device_memory());  // (of scripts): bytes
         case N_LOCAL_ZONE: {
@@ -1376,6 +1385,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("stream", 7, native, N_STREAM),
     JS_CFUNC_MAGIC_DEF("streamEnd", 1, native, N_STREAM_END),
     JS_CFUNC_MAGIC_DEF("memory", 1, native, N_MEMORY),
+    JS_CFUNC_MAGIC_DEF("sheetText", 2, native, N_SHEET_TEXT),
     JS_CFUNC_MAGIC_DEF("socketOpen", 4, native, N_SOCKET_OPEN),
     JS_CFUNC_MAGIC_DEF("socketSend", 2, native, N_SOCKET_SEND),
     JS_CFUNC_MAGIC_DEF("socketClose", 3, native, N_SOCKET_CLOSE),
@@ -2149,6 +2159,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->async_scripts.clear();
     f->ordered_scripts.clear();
     f->not_async.clear();
+    f->links.clear();
     f->load_waits = 0;
     f->on_complete = nullptr;
     f->media_seen.clear();
@@ -2258,6 +2269,7 @@ void Browser::Impl::load_frame(Frame *f, const std::string &url, const std::stri
     if (f->url.rfind("blob:", 0) == 0) f->base_url = f->url.substr(5);
 
     f->doc = lxb_html_document_create();
+    lxb_html_document_scripting_set(f->doc, true);  // <noscript> is a text: one in the head with an image would end it
     lxb_dom_document_t *dd = lxb_dom_interface_document(f->doc);
     if (g_lexbor_destroy == nullptr) g_lexbor_destroy = dd->destroy_interface;
     dd->destroy_interface = on_destroy;
@@ -2836,7 +2848,10 @@ void Browser::Impl::run_parser_scripts(Frame *f) {
     std::deque<lxb_dom_node_t *> deferred;
     uint64_t seen = 0;
     for (lxb_dom_node_t *n = root; n != nullptr && !f->no_scripts;) {
-        if (tag_name(n) == "link" && has_attr(n, "href") && attr(n, "rel") == "modulepreload") want_imports(f, f->base_url, {f->resolve(attr(n, "href"))});
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && n->local_name == LXB_TAG_LINK && has_attr(n, "href")) {
+            if (attr(n, "rel") == "modulepreload") want_imports(f, f->base_url, {f->resolve(attr(n, "href"))});
+            link_changed(f, n);
+        }
         if (n->first_child != nullptr) {
             n = n->first_child;
         } else {
@@ -2996,6 +3011,8 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
             if (f->parsing && f->writing) return;  // the in-order run will reach it
             if (!has_attr(n, "src") && text_content(n).empty()) return;  // runs when it gets text or src
             start_script(f, n, true);
+        } else if (tag == "link") {
+            link_changed(f, n);
         } else if (tag == "iframe" || tag == "frame") {
             attribute_changed(f, n, "src");
         } else if (opt.media && (tag == "video" || tag == "audio")) {
@@ -3040,6 +3057,49 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
     }
 }
 
+// A <link> that is to load something else than before: its load or error event comes when that is there. What is only
+// asked for ahead (preload) is not fetched but for style sheets, which most turn to with that event.
+void Browser::Impl::link_changed(Frame *f, lxb_dom_node_t *n) {
+    if (f->no_scripts || f->ctx == nullptr) return;
+    std::string rel = " " + attr(n, "rel") + " ", as = attr(n, "as"), what;
+    for (char &c : rel) c = std::isspace(static_cast<unsigned char>(c)) ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char &c : as) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string url = has_attr(n, "href") && !attr(n, "href").empty() ? f->resolve(attr(n, "href")) : std::string();
+    const bool sheet = rel.find(" stylesheet ") != std::string::npos && rel.find(" alternate ") == std::string::npos && !has_attr(n, "disabled");
+    const bool ahead = !sheet && (rel.find(" preload ") != std::string::npos ? !as.empty() : rel.find(" modulepreload ") != std::string::npos || rel.find(" prefetch ") != std::string::npos);
+    if (!url.empty() && (sheet || ahead)) what = (sheet ? "sheet " : "ahead ") + url;
+    const auto it = f->links.find(n);
+    if (it != f->links.end() ? it->second == what || it->second == what + '\n' : what.empty()) return;
+    if (what.empty()) {
+        f->links.erase(it);
+        return;
+    }
+    f->links[n] = what;
+    bool ok = true;
+    if ((sheet || as == "style") && url.rfind("data:", 0) != 0 && want_sheet && !want_sheet(f, url, &ok)) return;  // sheet_came
+    post(f, [this, f, n, what, ok] { link_done(f, n, what, ok); });
+}
+
+void Browser::Impl::sheet_came(const std::string &url, bool ok) {
+    for (const auto &f : frames) {
+        if (f->ctx == nullptr) continue;
+        for (const auto &[n, what] : f->links)
+            if (what.size() == url.size() + 6 && what.compare(6, std::string::npos, url) == 0)
+                post(f.get(), [this, f = f.get(), n = n, what = what, ok] { link_done(f, n, what, ok); });
+    }
+}
+
+void Browser::Impl::link_done(Frame *f, lxb_dom_node_t *n, const std::string &what, bool ok) {
+    const auto it = f->links.find(n);
+    if (f->ctx == nullptr || it == f->links.end() || it->second != what) return;  // gone, or loads another now
+    it->second += '\n';  // told; the same again is no change
+    active = f;
+    JSValue el = wrap(f, n);
+    fire(f, el, ok ? "load" : "error");
+    JS_FreeValue(f->ctx, el);
+    run_jobs();
+}
+
 void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::string &name) {
     const std::string tag = tag_name(n);
     if (!is_connected(n)) return;
@@ -3048,6 +3108,10 @@ void Browser::Impl::attribute_changed(Frame *f, lxb_dom_node_t *n, const std::st
             if (!has_attr(n, "src") && text_content(n).empty()) return;
             start_script(f, n, false);
         }
+        return;
+    }
+    if (tag == "link") {
+        if (name == "rel" || name == "href" || name == "as" || name == "disabled") link_changed(f, n);
         return;
     }
     if (tag == "iframe" || tag == "frame") {

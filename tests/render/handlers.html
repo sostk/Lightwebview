@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset=utf-8><button id=a onclick="console.log('markup')">a</button><button id=b onclick="console.log('markup b')">b</button><button id=c>c</button><script>
+const [a,b,c]=['a','b','c'].map(i=>document.getElementById(i));
+console.log(typeof a.onclick,c.onclick,'onclick' in c,Object.keys(c).length);a.click();
+const old=a.onclick;a.onclick=function(e){old.call(this,e);console.log('then',this.id)};a.click();
+b.onclick=null;b.click();console.log(b.onclick);b.setAttribute('onclick',"console.log('again')");b.click();
+c.onclick=()=>console.log('c');c.click();c.onclick='x';c.click();console.log(c.onclick);
+document.onclick=()=>console.log('doc');c.click();document.onclick=null;c.click();
+const v=document.createElement('video');v.onplay=()=>console.log('play');v.dispatchEvent(new Event('play'));
+document.body.onload=()=>console.log('body onload');
+</script>

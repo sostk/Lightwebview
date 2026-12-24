@@ -263,14 +263,14 @@ struct Page::Impl {
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
-    std::set<std::string> css_loading;
+    std::set<std::string> css_loading, css_failed;
     void fetch_sheet(Frame *f, const std::string &full);
     void fetch_sheets(Frame *f);
     // Those that came, on whatever thread, until the engine takes them.
     struct Sheets {
         std::mutex mutex;
         std::condition_variable came;
-        std::map<std::string, std::string> ready;
+        std::map<std::string, std::pair<std::string, bool>> ready;  // the text, and whether it could be had
     };
     std::shared_ptr<Sheets> sheets = std::make_shared<Sheets>();
     void take_sheets();
@@ -2956,6 +2956,7 @@ uint64_t View::style_signature() const {
                     mix(attr(n, "href"));
                     mix(attr(n, "media"));
                     mix(rel);
+                    mix(has_attr(n, "disabled") ? "off" : "on");
                 }
             }
             auto sr = frame_->shadow_roots.find(n);
@@ -3707,7 +3708,7 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             if (auto part = attrs.find("part"); part != attrs.end()) attrs["lwv-part"] = part->second;
         // Trees of the same styles are one to litehtml, and give them once.
         const bool again = own != 0 && (tag == "style" || tag == "link") && !styled_.insert({own, style_place(c)}).second;
-        if (again) attrs.erase("rel");
+        if (again || (tag == "link" && attrs.count("disabled") != 0)) attrs.erase("rel");
         auto e = doc_->create_element(tag.c_str(), attrs);
         if (!e) return nullptr;
         e->set_trees(own, hosted, slot);
@@ -3930,9 +3931,10 @@ void Page::Impl::fetch_sheet(Frame *f, const std::string &full) {
     std::weak_ptr<bool> still = alive;
     b.start_request(f, RequestKind::Other, std::move(req),
                     [into = sheets, full](const std::shared_ptr<HttpResponse> &r) {
-                        std::string text = r->status >= 200 && r->status < 300 ? own_css(r->body) : std::string();
+                        const bool ok = r->status >= 200 && r->status < 300;
+                        std::string text = ok ? own_css(r->body) : std::string();
                         std::lock_guard<std::mutex> lock(into->mutex);
-                        into->ready[full] = std::move(text);
+                        into->ready[full] = {std::move(text), ok};
                         into->came.notify_all();
                     },
                     [this, still](HttpResponse &) {
@@ -3941,15 +3943,17 @@ void Page::Impl::fetch_sheet(Frame *f, const std::string &full) {
 }
 
 void Page::Impl::take_sheets() {
-    std::map<std::string, std::string> ready;
+    decltype(sheets->ready) ready;
     {
         std::lock_guard<std::mutex> lock(sheets->mutex);
         ready.swap(sheets->ready);
     }
     if (ready.empty()) return;
-    for (auto &[url, text] : ready) {
-        css[url] = std::move(text);
+    for (auto &[url, sheet] : ready) {
+        css[url] = std::move(sheet.first);
         css_loading.erase(url);
+        if (!sheet.second) css_failed.insert(url);
+        b.sheet_came(url, sheet.second);
     }
     // The same stylesheet texts now import more: the parsed sheets are stale, and the trees are built again.
     for (const auto &[f, v] : views) litehtml::css_cache_forget(v.get(), true);
@@ -4810,6 +4814,24 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
+    p->b.want_sheet = [p](Frame *f, const std::string &url, bool *ok) {
+        if (p->css.count(url) == 0) {
+            if (url.rfind("http", 0) != 0) return *ok = false, true;
+            p->fetch_sheet(f, url);
+            return false;
+        }
+        *ok = p->css_failed.count(url) == 0;
+        return true;
+    };
+    p->b.sheet_text = [p](const std::string &url, const std::string *write) {
+        if (write != nullptr) {
+            p->css[url] = own_css(*write);
+            for (const auto &[f, v] : p->views) litehtml::css_cache_forget(v.get(), true);
+            for (auto &f : p->b.frames)
+                if (f->doc != nullptr) p->b.dom_changed(f.get());
+        }
+        return p->css[url];
+    };
     p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n) -> const std::vector<std::pair<std::string, std::string>> & {
         p->lay_out_for_script(f);
         auto it = p->views.find(f);
@@ -4979,6 +5001,8 @@ Page::~Page() {
     impl_->b.wait_for_styles = nullptr;
     impl_->b.caret_at = nullptr;
     impl_->b.element_at = nullptr;
+    impl_->b.want_sheet = nullptr;
+    impl_->b.sheet_text = nullptr;
     impl_->b.show_message = nullptr;
     impl_->b.canvas_text = nullptr;
     impl_->b.canvas_image = nullptr;
@@ -5017,6 +5041,7 @@ void Page::Impl::begin_document() {
     p.image_index.clear();
     p.css.clear();
     p.css_loading.clear();
+    p.css_failed.clear();
     p.sheets = std::make_shared<Sheets>();
     p.scans.clear();
     std::erase_if(p.web_fonts, [](const auto &w) {

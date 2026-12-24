@@ -1,0 +1,11 @@
+function null true 0
+markup
+markup
+then a
+null
+again
+c
+null
+doc
+play
+body onload
