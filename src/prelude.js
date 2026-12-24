@@ -4623,13 +4623,21 @@
     const headers = [...req.headers._list];
     if (b.type && !req.headers.has('content-type')) headers.push(['content-type', b.type]);
     return new Promise((resolve, reject) => {
-      let done = false;
-      if (req.signal) req.signal.addEventListener('abort', () => { if (!done) { done = true; reject(new DOMException('The operation was aborted.', 'AbortError')); } });
-      native.request(req.method, req.url, headers, b.data, 'fetch', (r) => {
-        if (done) return;
-        done = true;
-        if (!r.status) reject(new TypeError('Failed to fetch'));
-        else resolve(toResponse(r, req.url));
+      let id = 0, body = null, over = false;  // body: what gives the page the answer's as it comes
+      const stop = (e) => { if (over) return; over = true; native.streamEnd(id); if (body) body.error(e); else reject(e); };
+      if (req.signal) req.signal.addEventListener('abort', () => stop(req.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')));
+      id = native.stream(req.method, req.url, headers, b.data, 'fetch', (r, bytes, ended, error) => {
+        if (over) return;
+        if (r) {
+          if (!r.status) { over = true; reject(new TypeError('Failed to fetch')); return; }
+          if (ended && !error) { over = true; r.body = bytes || new ArrayBuffer(0); resolve(toResponse(r, req.url)); return; }
+          r.body = new ReadableStream({ start(c) { body = c; }, cancel() { over = true; native.streamEnd(id); } });
+          resolve(toResponse(r, req.url));
+        }
+        if (bytes) body.enqueue(new Uint8Array(bytes));
+        if (!ended) return;
+        over = true;
+        if (error) body.error(new TypeError('network error')); else body.close();
       }, req.cache);
     });
   }
@@ -4733,14 +4741,17 @@
       super();
       this.readyState = 0; this.status = 0; this.statusText = ''; this.responseURL = ''; this.responseType = '';
       this.timeout = 0; this.withCredentials = false; this.upload = new XMLHttpRequestEventTarget();
-      this._headers = []; this._resHeaders = []; this._bytes = null; this._aborted = false;
+      this._headers = []; this._resHeaders = []; this._parts = []; this._aborted = false; this._size = 0;
       for (const h of ['onreadystatechange', 'onload', 'onerror', 'onloadend', 'onloadstart', 'onprogress', 'onabort', 'ontimeout']) this[h] = null;
     }
     open(method, url, async = true) {
       this._method = String(method).toUpperCase();
       this._url = new URL(toStr(url), native.url()).href;
       this._async = async !== false;
-      this._headers = [];
+      this._sent = false;
+      this._over();
+      this._headers = []; this._resHeaders = []; this._parts = []; this._size = 0;
+      this.status = 0; this.statusText = ''; this.responseURL = '';
       this._aborted = false;
       this._state(1);
     }
@@ -4751,29 +4762,60 @@
       return v.length ? v.join(', ') : null;
     }
     getAllResponseHeaders() { return this._resHeaders.filter(([k]) => k !== 'set-cookie').map(([k, v]) => `${k}: ${v}\r\n`).join(''); }
-    abort() { this._aborted = true; if (this.readyState > 0 && this.readyState < 4) { this._state(4); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; }
-    _state(n) { this.readyState = n; dispatch(this, new Event('readystatechange')); }
-    _fire(t) { dispatch(this, new ProgressEvent(t, { loaded: this._bytes ? this._bytes.byteLength : 0, total: this._bytes ? this._bytes.byteLength : 0, lengthComputable: true })); }
-    _finish(r) {
-      if (this._aborted) return;
-      if (!r.status) {
-        this.status = 0;
-        this._state(4);
-        this._fire('error');
-        this._fire('loadend');
-        return;
+    // the body so far, in one piece
+    get _bytes() {
+      if (this._parts.length > 1) {
+        const all = new Uint8Array(this._size);
+        let at = 0;
+        for (const p of this._parts) { all.set(new Uint8Array(p), at); at += p.byteLength; }
+        this._parts = [all.buffer];
       }
-      this.status = r.status;
-      this.statusText = STATUS_TEXT[r.status] || '';
-      this.responseURL = r.url;
-      this._resHeaders = r.headers;
-      this._bytes = r.body;
-      this._state(2);
-      this._state(3);
-      this._fire('progress');
+      return this._parts[0] || null;
+    }
+    _over(id = this._id) { this._id = 0; if (id) native.streamEnd(id); if (this._timer) { clearTimeout(this._timer); this._timer = 0; } }
+    abort() { this._over(); this._aborted = true; const on = this.readyState > 1 || (this.readyState === 1 && this._sent); this.status = 0; this.statusText = ''; this._parts = []; this._size = 0; this._resHeaders = []; if (on && this.readyState < 4) { this._state(4); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; }
+    _state(n) { this.readyState = n; dispatch(this, new Event('readystatechange')); }
+    _fire(t) {
+      const length = this.getResponseHeader('content-encoding') ? NaN : parseInt(this.getResponseHeader('content-length'), 10);
+      const total = this.readyState === 4 ? this._size : length >= this._size ? length : 0;
+      dispatch(this, new ProgressEvent(t, { loaded: this._size, total, lengthComputable: total > 0 || this.readyState === 4 }));
+    }
+    _fail(what) {
+      this._over();
+      this.status = 0; this.statusText = ''; this._parts = []; this._size = 0; this._resHeaders = [];
       this._state(4);
-      this._fire('load');
+      this._fire(what);
       this._fire('loadend');
+    }
+    _finish(r) { this._came(r, r.body, true, r.status ? null : r.error || 'failed'); }
+    // As it comes: the answer's status and headers, a piece of its body, whether that was all. A handler may abort
+    // it, or open it for another.
+    _came(r, bytes, ended, error) {
+      const id = this._id, mine = () => this._id === id && !this._aborted;
+      if (this._aborted) return;
+      if (r) {
+        if (!r.status) { this._id = 0; this._fail('error'); return; }
+        this.status = r.status;
+        this.statusText = STATUS_TEXT[r.status] || '';
+        this.responseURL = r.url;
+        this._resHeaders = r.headers;
+        this._state(2);
+        if (!mine()) return;
+      }
+      if (bytes && bytes.byteLength) { this._parts.push(bytes); this._size += bytes.byteLength; }
+      if ((bytes && bytes.byteLength) || (r && ended)) {
+        this._state(3);
+        if (mine()) this._fire('progress');
+        if (!mine()) return;
+      }
+      if (!ended) return;
+      if (error) { this._id = 0; this._fail('error'); return; }
+      this._id = 0;
+      this._over();
+      this._state(4);
+      if (this.readyState !== 4) return;
+      this._fire('load');
+      if (this.readyState === 4) this._fire('loadend');
     }
     send(body) {
       if (this.readyState !== 1) throw new DOMException('InvalidStateError', 'InvalidStateError');
@@ -4784,7 +4826,9 @@
       this._fire('loadstart');
       if (local) { native.post(() => this._finish(local)); return; }
       if (!this._async) { this._finish(native.requestSync(this._method, this._url, headers, b.data, 'xhr')); return; }
-      native.request(this._method, this._url, headers, b.data, 'xhr', (r) => this._finish(r));
+      this._sent = true;
+      const id = this._id = native.stream(this._method, this._url, headers, b.data, 'xhr', (r, bytes, ended, error) => { if (this._id === id) this._came(r, bytes, ended, error); });
+      if (this.timeout > 0) this._timer = setTimeout(() => { this._timer = 0; if (this._id === id) this._fail('timeout'); }, this.timeout);
     }
     get responseText() {
       if (this.responseType && this.responseType !== 'text') throw new DOMException('InvalidStateError', 'InvalidStateError');
@@ -4792,7 +4836,8 @@
     }
     get responseXML() { return null; }
     get response() {
-      if (this.readyState !== 4 || !this._bytes) return this.responseType === '' || this.responseType === 'text' ? '' : null;
+      if (this.responseType === '' || this.responseType === 'text') return this.responseText;
+      if (this.readyState !== 4 || !this._bytes) return null;
       switch (this.responseType) {
         case 'arraybuffer': return this._bytes;
         case 'blob': return new Blob([this._bytes], { type: this.getResponseHeader('content-type') || '' });
@@ -4804,6 +4849,70 @@
   }
   Object.assign(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
   W('XMLHttpRequest', XMLHttpRequest); W('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
+
+  // Events a server sends, for as long as it likes; the connection is made again when it ends.
+  class EventSource extends EventTarget {
+    constructor(url, init = {}) {
+      need(arguments, 1, 'EventSource');
+      super();
+      let u;
+      try { u = new URL(toStr(url), native.url()); } catch (e) { throw new DOMException(`Failed to construct 'EventSource': Cannot open an EventSource to '${url}'. The URL is invalid.`, 'SyntaxError'); }
+      for (const name of ['onopen', 'onmessage', 'onerror']) this[name] = null;
+      value(this, '_s', { url: u.href, state: 0, credentials: !!(init && init.withCredentials), wait: 3000, last: '', id: 0, timer: 0 });
+      this._connect();
+    }
+    get url() { return this._s.url; }
+    get readyState() { return this._s.state; }
+    get withCredentials() { return this._s.credentials; }
+    close() { const s = this._s; s.state = 2; native.streamEnd(s.id); clearTimeout(s.timer); }
+    _connect() {
+      const s = this._s, headers = [['Accept', 'text/event-stream'], ['Cache-Control', 'no-cache']];
+      if (s.last) headers.push(['Last-Event-ID', s.last]);
+      const decoder = new TextDecoder();
+      let rest = '', data = [], type = '', last = s.last, origin = '', cr = false;
+      const line = (l) => {
+        if (l === '') {
+          s.last = last;
+          if (data.length) dispatch(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+          data = []; type = '';
+          return;
+        }
+        const at = l.indexOf(':'), name = at < 0 ? l : l.slice(0, at), v = at < 0 ? '' : l.slice(at + (l[at + 1] === ' ' ? 2 : 1));
+        if (name === 'data') data.push(v);
+        else if (name === 'event') type = v;
+        else if (name === 'id') { if (!v.includes('\0')) last = v; }
+        else if (name === 'retry' && /^\d+$/.test(v)) s.wait = Number(v);
+      };
+      const over = (again) => {
+        if (s.state === 2) return;
+        s.state = again ? 0 : 2;
+        if (again) s.timer = setTimeout(() => this._connect(), s.wait);
+        dispatch(this, new Event('error'));
+      };
+      const id = s.id = native.stream('GET', s.url, headers, null, 'fetch', (r, bytes, ended) => {
+        if (s.state === 2 || s.id !== id) return;
+        if (r) {
+          if (!r.status) { over(true); return; }
+          const kind = (r.headers.find(([k]) => k === 'content-type') || ['', ''])[1];
+          if (r.status !== 200 || !/^text\/event-stream\s*(;|$)/i.test(kind)) { native.streamEnd(id); over(false); return; }
+          origin = new URL(r.url).origin;
+          s.state = 1;
+          dispatch(this, new Event('open'));
+        }
+        if (bytes && s.state === 1) {
+          let text = decoder.decode(bytes, { stream: true });
+          if (cr && text[0] === '\n') text = text.slice(1);  // its \r ended the piece before
+          if (text) cr = text.endsWith('\r');
+          const lines = (rest + text).split(/\r\n|\n|\r/);
+          rest = lines.pop();
+          for (const l of lines) { line(l); if (s.state !== 1) return; }
+        }
+        if (ended) over(true);
+      }, 'no-store');
+    }
+  }
+  for (const [i, k] of ['CONNECTING', 'OPEN', 'CLOSED'].entries()) for (const o of [EventSource, EventSource.prototype]) Object.defineProperty(o, k, { value: i, enumerable: true });
+  W('EventSource', EventSource);
 
   // Observers: nothing changes size or scrolls here; lazy loaders see everything as visible.
   // MutationObserver: the engine tells of each change (dom.cpp's mutation) once something observes; the

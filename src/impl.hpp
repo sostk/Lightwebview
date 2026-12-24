@@ -121,6 +121,25 @@ struct Frame {
     std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
     std::map<lxb_dom_node_t *, std::shared_ptr<canvas::Canvas>> canvases;  // <canvas> with a 2D context -> what it shows
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
+    // Requests whose answers its scripts get as they come (fetch(), XMLHttpRequest, EventSource), likewise.
+    struct Stream {
+        std::mutex mutex;
+        std::shared_ptr<HttpResponse> head;  // not given to the script yet
+        std::string data, error;
+        bool ended = false, queued = false;  // queued: a task that gives it what there is, is on its way
+        std::atomic<bool> cancel{false};
+        int64_t since = 0;
+        bool counted = true;  // among pending_requests
+    };
+    struct StreamEnd {
+        std::shared_ptr<Stream> stream;
+        std::shared_ptr<Held> callback;  // the engine's thread alone may hold it
+    };
+    std::map<int, StreamEnd> streams;
+    void end_streams() {
+        for (auto &[id, s] : streams) s.stream->cancel = true;
+        streams.clear();
+    }
     JSValue hooks = JS_UNDEFINED;       // what the prelude returns: fire, error, proto, ...
     bool parsing = false;               // the initial, in-order script run
     bool writing = false;               // document.write: what it adds during that run is part of it
@@ -307,6 +326,11 @@ struct Browser::Impl {
     void fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done);
     void work(std::function<void()> fn);  // runs fn on a worker thread
     void ensure_workers();
+    void add_worker();
+    int start_stream(Frame *frame, RequestKind kind, HttpRequest request, std::shared_ptr<Held> callback);
+    void give_stream(Frame *frame, int id);  // what has come of it, to its callback
+    int next_stream = 0;
+    void log_status(LoadResult *log, size_t index, const std::string &url, long status);
     void dom_changed(Frame *frame);  // anything may have changed
     void node_changed(Frame *frame, lxb_dom_node_t *node);  // its subtree (text, markup)
     void children_changed(Frame *frame, lxb_dom_node_t *node);  // a child came or went

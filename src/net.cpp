@@ -175,22 +175,42 @@ std::string trim(const std::string &s) {
     return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
 }
 
-size_t on_body(char *p, size_t size, size_t n, void *ud) {
-    static_cast<std::string *>(ud)->append(p, size * n);
-    return size * n;
-}
-
 struct HeaderSink {
     HttpResponse *response;
     CookieJar *jar;
     std::string url;  // the URL the response answers (its Set-Cookie is kept for it)
+    const HttpRequest *request;
+    long status = 0;
 };
+
+size_t on_body(char *p, size_t size, size_t n, void *ud) {
+    constexpr size_t kMost = 8u << 20;
+    auto *sink = static_cast<HeaderSink *>(ud);
+    HttpResponse &r = *sink->response;
+    if (r.told && sink->request->on_data) sink->request->on_data(p, size * n);
+    if (r.told && r.whole && r.body.size() + size * n > kMost) r.whole = false, std::string().swap(r.body);
+    if (r.whole) r.body.append(p, size * n);
+    return size * n;
+}
 
 size_t on_header(char *p, size_t size, size_t n, void *ud) {
     auto *sink = static_cast<HeaderSink *>(ud);
     std::string line(p, size * n);
     if (line.rfind("HTTP/", 0) == 0) {
         sink->response->headers.clear();  // a new response (redirect or 100-continue)
+        const size_t space = line.find(' ');
+        sink->status = space == std::string::npos ? 0 : std::strtol(line.c_str() + space, nullptr, 10);
+        return size * n;
+    }
+    if (line == "\r\n" || line == "\n") {  // the headers are all there
+        HttpResponse &r = *sink->response;
+        const bool moved = sink->status >= 300 && sink->status < 400;  // (or the same as the cache has)
+        if (sink->request->on_head && sink->status >= 200 && !moved && !r.told) {
+            r.status = sink->status;
+            r.told = true;
+            r.whole = r.header("content-type").rfind("text/event-stream", 0) != 0;
+            sink->request->on_head(r);
+        }
         return size * n;
     }
     const size_t colon = line.find(':');
@@ -532,7 +552,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     }
     curl_slist *headers = nullptr;
     for (const auto &[k, v] : request.headers) headers = api.slist_append(headers, (k + ": " + v).c_str());
-    HeaderSink sink{&r, jar, request.url};
+    HeaderSink sink{&r, jar, request.url, &request};
     api.easy_setopt(c, CURLOPT_URL, request.url.c_str());
     api.easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     api.easy_setopt(c, CURLOPT_MAXCONNECTS, 1L);
@@ -542,7 +562,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
     api.easy_setopt(c, CURLOPT_USERAGENT, user_agent.c_str());
     api.easy_setopt(c, CURLOPT_HTTPHEADER, headers);
     api.easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
-    api.easy_setopt(c, CURLOPT_WRITEDATA, &r.body);
+    api.easy_setopt(c, CURLOPT_WRITEDATA, &sink);
     api.easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     api.easy_setopt(c, CURLOPT_HEADERDATA, &sink);
     trust::apply(api, c, trusted);
@@ -566,7 +586,7 @@ HttpResponse transfer(const HttpRequest &request, CookieJar *jar, const std::str
         return r;
     }
     const CURLcode rc = api.easy_perform(c);
-    if (rc != CURLE_OK) r.error = api.easy_strerror(rc);
+    if (rc != CURLE_OK) r.error = api.easy_strerror(rc), r.status = 0;
     else api.easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
     if (rc == CURLE_OK) {
         api.easy_reset(c);  // it must not keep what points into this call
@@ -621,7 +641,7 @@ HttpResponse cached_transfer(HttpRequest request, CookieJar *jar, const std::str
         }
         r = std::move(kept.response);
     }
-    cache->store(asked, r);
+    if (r.whole) cache->store(asked, r);
     return r;
 }
 

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<title>answers as they come</title>
+<!-- Every line as Chrome writes it, with the slow answers of run_viewer.py -->
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms)), t0 = performance.now(), log = (name, ...a) => console.log(name + ': ' + a.join(' '));
+const drip = (q) => '/slow/drip?' + q;  // n pieces "0;" "1;" ..., 120 ms apart
+(async () => {
+  {
+    const start = performance.now(), r = await fetch(drip('n=4')), head = performance.now() - start, seen = [];
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let x; !(x = await reader.read()).done;) seen.push(x.value);
+    log('fetch in pieces', head < 300, seen.length > 2, seen.join(''), performance.now() - start > 350);
+  }
+  log('fetch whole', await (await fetch(drip('n=3'))).text(), (await (await fetch(drip('n=2&json'))).json()).length);
+  {
+    const stop = new AbortController(), r = await fetch(drip('n=90&mark=a'), { signal: stop.signal }), reader = r.body.getReader();
+    await reader.read(); stop.abort();
+    log('aborted', await reader.read().catch((e) => e.name));
+    const stop2 = new AbortController(); setTimeout(() => stop2.abort(new TypeError('enough')), 50);
+    log('aborted before it began', await fetch(drip('n=1&hold=400'), { signal: stop2.signal }).catch((e) => e.name + ' ' + e.message));
+    const r3 = await fetch(drip('n=90&mark=b')); await r3.body.cancel();
+    await wait(500);
+    log('the server saw both end', await (await fetch('/slow/ended')).text());
+  }
+  log('cut off', await (await fetch(drip('n=3&cut'))).text().catch((e) => e.name));
+  log('nothing in it', (await fetch(drip('n=0'))).status, JSON.stringify(await (await fetch(drip('n=0'))).text()));
+  const xhr = (url, set = () => {}) => new Promise((done) => {
+    const x = new XMLHttpRequest(), seen = []; let parts = 0;
+    x.onreadystatechange = () => { if (x.readyState !== 3) seen.push(x.readyState + '/' + x.status); else if (!parts++) seen.push('3'); };
+    for (const k of ['load', 'error', 'abort', 'timeout', 'loadend']) x.addEventListener(k, () => { seen.push(k); if (k === 'loadend') setTimeout(() => done(seen.join(' ') + ' ' + (parts > 2 ? 'many' : 'few') + ' ' + JSON.stringify(x.responseText)), 0); });
+    x.open('GET', url); set(x); x.send();
+  });
+  log('xhr', await xhr(drip('n=5')));
+  log('xhr timeout', await xhr(drip('n=50'), (x) => { x.timeout = 200; }));
+  log('xhr aborted', await xhr(drip('n=50'), (x) => setTimeout(() => x.abort(), 200)));
+  log('xhr cut off', await xhr(drip('n=3&cut')));
+  log('xhr long', await xhr('/slow/drip?n=1&hold=700'));
+  {
+    const seen = [], es = new EventSource('/slow/events');
+    log('source', es.readyState, es.url.endsWith('/slow/events'), es.withCredentials, EventSource.OPEN);
+    es.onopen = () => seen.push('open' + es.readyState);
+    es.onmessage = (e) => seen.push(JSON.stringify(e.data) + '#' + e.lastEventId + (e.origin === location.origin));
+    es.addEventListener('tick', (e) => { seen.push('tick ' + e.data); if (e.data === 'last') { es.close(); seen.push(es.readyState); } });
+    es.onerror = () => seen.push('error' + es.readyState);
+    await wait(2300);
+    console.log('events: ' + seen.join(' | '));
+    const no = new EventSource('/slow/drip?n=1'), end = await new Promise((r) => { no.onerror = () => r(no.readyState); });
+    log('not events', end);
+  }
+  // Many that last do not keep others waiting.
+  const sources = Array.from({ length: 5 }, (_, i) => new EventSource('/slow/events?quiet=' + i));
+  await wait(300);
+  log('beside five that last', await (await fetch(drip('n=1'))).text());
+  sources.forEach((s) => s.close());
+  console.log('all streamed');
+})();
+</script>

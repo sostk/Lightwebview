@@ -382,6 +382,11 @@ whole builds went from about 2100 to 125 ms on a GitHub page and from 820 to 360
 **Pages made for TVs.** `WebViewConfig::user_agent_for` names another user agent for some main documents (and what they
 load); `WebView::set_page_keys` gives such a page the remote's keys as they are, since it moves its own focus.
 
+**Answers as they come.** `fetch()`, `XMLHttpRequest` and `EventSource` ask through `native.stream`
+(`Browser::Impl::start_stream`): the network's thread adds what comes to a `Frame::Stream`, and a task gives it to the
+script, at once when all of it is there. Aborting, or leaving the page, ends the transfer. There is no limit on how long
+one takes in a WebView (`lwv` keeps its 20 s); one that lasts gets a worker more, so that others go on.
+
 **Pictures.** A picture's size is read from its file's header, so the page is laid out for it once; it is decoded when a
 recording draws it, to the size it is shown at (halved as often as that allows), and let go when it is far away and
 24 MB of such are kept (`Page::Impl::pixels`, `let_go`). Its file stays, and it is decoded again when it comes near.

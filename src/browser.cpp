@@ -257,7 +257,7 @@ enum Native {
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
-    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
@@ -398,9 +398,20 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
     auto arg = [&](int i) { return i < argc ? js_string(ctx, argv[i]) : std::string(); };
     if (f->ctx == nullptr) return JS_UNDEFINED;  // kept by another document, after its own is gone
     switch (magic) {
+        case N_STREAM_END: {  // (number): nothing more of it is wanted
+            int32_t id = 0;
+            if (argc > 0) JS_ToInt32(ctx, &id, argv[0]);
+            if (const auto it = f->streams.find(id); it != f->streams.end()) {
+                it->second.stream->cancel = true;
+                f->streams.erase(it);
+            }
+            return JS_UNDEFINED;
+        }
         case N_REQUEST:
+        case N_STREAM:
         case N_REQUEST_SYNC: {
-            // (method, url, headers, body, kind[, callback[, cache mode]])
+            // (method, url, headers, body, kind[, callback[, cache mode]]). stream: gives its number; the callback gets
+            // (answer or null, bytes or null, whether that was all, error or null) as often as something came
             HttpRequest req;
             req.method = arg(0);
             for (char &c : req.method) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -427,6 +438,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             if (argc < 6 || !JS_IsFunction(ctx, argv[5])) return JS_ThrowTypeError(ctx, "request: no callback");
             auto cb = std::make_shared<Held>(ctx, argv[5]);
+            if (magic == N_STREAM) return JS_NewInt32(ctx, b->start_stream(f, kind, std::move(req), cb));
             auto deliver = [b, f, cb](HttpResponse &r) {
                 JSValue o = response_object(f->ctx, r);
                 JSValue ret = JS_Call(f->ctx, cb->v, JS_UNDEFINED, 1, &o);
@@ -1305,6 +1317,8 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("utf8Encode", 1, native, N_UTF8_ENCODE),
     JS_CFUNC_MAGIC_DEF("utf8Decode", 1, native, N_UTF8_DECODE),
     JS_CFUNC_MAGIC_DEF("random", 1, native, N_RANDOM),
+    JS_CFUNC_MAGIC_DEF("stream", 7, native, N_STREAM),
+    JS_CFUNC_MAGIC_DEF("streamEnd", 1, native, N_STREAM_END),
     JS_CFUNC_MAGIC_DEF("socketOpen", 4, native, N_SOCKET_OPEN),
     JS_CFUNC_MAGIC_DEF("socketSend", 2, native, N_SOCKET_SEND),
     JS_CFUNC_MAGIC_DEF("socketClose", 3, native, N_SOCKET_CLOSE),
@@ -1713,6 +1727,7 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
 Browser::Impl::~Impl() {
     flush();
     quitting = true;
+    for (auto &f : frames) f->end_streams();
     jobs_cv.notify_all();
     for (auto &w : workers) w.join();
     for (auto &f : frames) {
@@ -2008,6 +2023,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->scopes.clear();
     ++dom_version;
     forget_shadow_roots(f);
+    f->end_streams();
     for (auto &[id, s] : f->sockets) {
         (void)id;
         s->stop();
@@ -3057,16 +3073,7 @@ void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest re
         enqueue([this, ep, r, status, done, index, log_to, asked = request.url] {
             --pending_requests;
             if (ep != epoch) return;  // an older page
-            if (log_to != nullptr && log_to == result && index < result->requests.size() && result->requests[index].url == asked) {
-                result->requests[index].status = status;
-            } else if (log_to != nullptr && log_to == result) {
-                for (size_t i = result->requests.size(); i-- > 0;) {
-                    if (result->requests[i].status == 0 && result->requests[i].url == asked) {
-                        result->requests[i].status = status;
-                        break;
-                    }
-                }
-            }
+            log_status(log_to, index, asked, status);
             last_activity_ms = now_ms();
             done(*r);
             run_jobs();
@@ -3078,6 +3085,139 @@ void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest re
         (urgent ? urgent_jobs : jobs).push_back(std::move(job));
     }
     jobs_cv.notify_one();
+}
+
+void Browser::Impl::log_status(LoadResult *log, size_t index, const std::string &url, long status) {
+    if (log == nullptr || log != result) return;
+    if (index < result->requests.size() && result->requests[index].url == url) {
+        result->requests[index].status = status;
+        return;
+    }
+    for (size_t i = result->requests.size(); i-- > 0;) {
+        if (result->requests[i].status == 0 && result->requests[i].url == url) {
+            result->requests[i].status = status;
+            break;
+        }
+    }
+}
+
+int Browser::Impl::start_stream(Frame *f, RequestKind kind, HttpRequest request, std::shared_ptr<Held> callback) {
+    const int id = ++next_stream;
+    const uint64_t gen = f->generation, ep = epoch;
+    auto s = std::make_shared<Frame::Stream>();
+    s->since = now_ms();
+    f->streams[id] = {s, std::move(callback)};
+    // Has the callback told; s->mutex is held.
+    auto tell = [this, f, gen, id, s] {
+        if (s->queued) return;
+        s->queued = true;
+        enqueue([this, f, gen, id] {
+            if (f->ctx != nullptr && f->generation == gen) give_stream(f, id);
+        });
+    };
+    std::shared_ptr<HttpResponse> ready;
+    if (request.url.empty()) {
+        ready = std::make_shared<HttpResponse>();
+        ready->error = "invalid URL";
+    } else if (!allow(f, kind, request.method, request.url, &request)) {
+        ready = std::make_shared<HttpResponse>();
+        ready->error = "blocked";
+    } else if (served) {
+        ready = std::move(served);
+    }
+    if (ready) {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        s->data = std::move(ready->body);
+        s->error = ready->error;
+        s->head = std::move(ready);
+        s->ended = true;
+        tell();
+        return id;
+    }
+    const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
+    LoadResult *log_to = result;
+    ensure_workers();
+    // One that lasts (events, a long poll) takes a worker for as long: others are to go on.
+    size_t lasting = 0;
+    for (const auto &x : frames)
+        for (const auto &[n, other] : x->streams) lasting += now_ms() - other.stream->since > 2000;
+    if (workers.size() < 8 + lasting && workers.size() < 40) add_worker();
+    ++pending_requests;
+    request.cancel = &s->cancel;
+    if (interactive) request.timeout_ms = 0;
+    // It counts as pending until it ends; one of events, which need not end, until it begins.
+    auto settled = [this, ep, s, index, log_to, asked = request.url](long status) {
+        enqueue([this, ep, s, index, log_to, asked, status] {
+            if (!s->counted) return;
+            s->counted = false;
+            --pending_requests;
+            if (ep != epoch) return;
+            log_status(log_to, index, asked, status);
+            last_activity_ms = now_ms();
+        });
+    };
+    request.on_head = [s, tell, settled](const HttpResponse &r) {
+        if (!r.whole) settled(r.status);
+        std::lock_guard<std::mutex> lock(s->mutex);
+        s->head = std::make_shared<HttpResponse>(r);
+        tell();
+    };
+    request.on_data = [s, tell](const char *p, size_t n) {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        if (s->cancel) return;
+        s->data.append(p, n);
+        tell();
+    };
+    auto job = [this, request, s, tell, settled, ua = opt.user_agent] {
+        HttpResponse r;
+        if (!s->cancel) r = Http::perform(request, &jar, ua, cache.get());
+        {
+            std::lock_guard<std::mutex> lock(s->mutex);
+            if (!r.told) {
+                s->data = std::move(r.body);
+                s->head = std::make_shared<HttpResponse>(r);
+            }
+            s->error = r.error;
+            s->ended = true;
+            tell();
+        }
+        settled(r.status);
+    };
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex);
+        urgent_jobs.push_back(std::move(job));
+    }
+    jobs_cv.notify_one();
+    return id;
+}
+
+void Browser::Impl::give_stream(Frame *f, int id) {
+    const auto it = f->streams.find(id);
+    if (it == f->streams.end()) return;
+    const std::shared_ptr<Frame::Stream> s = it->second.stream;
+    const std::shared_ptr<Held> callback = it->second.callback;
+    std::shared_ptr<HttpResponse> head;
+    std::string data, error;
+    bool ended = false;
+    {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        s->queued = false;
+        head.swap(s->head);
+        data.swap(s->data);
+        error = s->error;
+        ended = s->ended;
+    }
+    if (ended) f->streams.erase(it);
+    active = f;
+    JSContext *ctx = f->ctx;
+    if (head) std::string().swap(head->body);
+    JSValue args[4] = {head ? response_object(ctx, *head) : JS_NULL, data.empty() ? JS_NULL : JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t *>(data.data()), data.size()),
+                       JS_NewBool(ctx, ended), error.empty() ? JS_NULL : JS_NewStringLen(ctx, error.data(), error.size())};
+    JSValue ret = JS_Call(ctx, callback->v, JS_UNDEFINED, 4, args);
+    if (JS_IsException(ret)) report_exception(f);
+    JS_FreeValue(ctx, ret);
+    for (JSValue &a : args) JS_FreeValue(ctx, a);
+    run_jobs();
 }
 
 void Browser::Impl::fetch_async(Frame *frame, RequestKind kind, HttpRequest request, std::function<void(HttpResponse &)> done) {
@@ -3134,22 +3274,24 @@ int Browser::Impl::open_socket(Frame *f, WebSocket::Request request, const std::
 
 void Browser::Impl::ensure_workers() {
     if (!workers.empty()) return;
-    for (int i = 0; i < 8; ++i) {
-        workers.emplace_back([this] {
-            for (;;) {
-                std::function<void()> job;
-                {
-                    std::unique_lock<std::mutex> lock(jobs_mutex);
-                    jobs_cv.wait(lock, [this] { return quitting || !jobs.empty() || !urgent_jobs.empty(); });
-                    if (quitting) return;
-                    auto &from = urgent_jobs.empty() ? jobs : urgent_jobs;
-                    job = std::move(from.front());
-                    from.pop_front();
-                }
-                job();
+    for (int i = 0; i < 8; ++i) add_worker();
+}
+
+void Browser::Impl::add_worker() {
+    workers.emplace_back([this] {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> lock(jobs_mutex);
+                jobs_cv.wait(lock, [this] { return quitting || !jobs.empty() || !urgent_jobs.empty(); });
+                if (quitting) return;
+                auto &from = urgent_jobs.empty() ? jobs : urgent_jobs;
+                job = std::move(from.front());
+                from.pop_front();
             }
-        });
-    }
+            job();
+        }
+    });
 }
 
 void Browser::Impl::work(std::function<void()> fn) {

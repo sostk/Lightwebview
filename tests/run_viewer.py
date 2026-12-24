@@ -66,12 +66,55 @@ def make_fonts():
         out.write(f.read(9000))
 
 
+ENDED = []
+
+
+def slow(h):
+    """/slow/drip?n=N: N pieces, 120 ms apart (&hold=MS first, &cut: ends too early). /slow/events: a text/event-stream."""
+    q = h.path.partition("?")[2]
+    get = lambda k, d=0: int((re.search(r"\b%s=(\d+)" % k, q) or [0, d])[1])
+    if h.path == "/slow/ended":
+        body = ",".join(sorted(ENDED)).encode()
+        h.send_response(200), h.send_header("Content-Length", str(len(body))), h.end_headers()
+        return h.wfile.write(body)
+    h.protocol_version = "HTTP/1.1"
+    h.close_connection = True
+    piece = lambda b: (h.wfile.write(b"%x\r\n%s\r\n" % (len(b), b)), h.wfile.flush())
+    try:
+        if h.path.startswith("/slow/events"):
+            again = h.headers.get("Last-Event-ID")
+            h.send_response(200), h.send_header("Content-Type", "text/event-stream; charset=utf-8"), h.send_header("Transfer-Encoding", "chunked"), h.end_headers(), h.wfile.flush()
+            if "quiet" in q:
+                for _ in range(100):
+                    time.sleep(0.1), piece(b": nothing\n\n")
+            elif again is None:
+                for b in ("retry: 300\n: a comment\n\ndata: one\n\nda", "ta: two\r\ndata:2\r", "\n\r\nid: 7\ndata:  caf\u00e9\n\nevent: tick\ndata: a\n\nevent: tick\n\ndata\n\n", "data: never ended\n"):
+                    piece(b.encode("utf-8")), time.sleep(0.05)
+            else:
+                piece(("event: tick\ndata: again %s\n\nevent: tick\ndata: last\n\ndata: after\n\n" % again).encode()), time.sleep(1)
+        else:
+            time.sleep(get("hold") / 1000)
+            h.send_response(200), h.send_header("Content-Type", "text/plain"), h.send_header("X-Content-Type-Options", "nosniff"), h.send_header("Cache-Control", "no-store"), h.send_header("Transfer-Encoding", "chunked"), h.end_headers(), h.wfile.flush()
+            n = get("n")
+            for i in range(n):
+                piece(b"[1,2]" if "json" in q and i == 0 else b" " if "json" in q else b"%d;" % i)
+                time.sleep(0.12)
+            if "cut" in q:
+                return
+        h.wfile.write(b"0\r\n\r\n")
+    except OSError:
+        if "mark" in q:
+            ENDED.append(re.search(r"mark=(\w+)", q)[1])
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.endswith("?slow"):  # late-styles.html
             time.sleep(3)
         if self.path.endswith("?slowish"):  # modules.html
             time.sleep(0.4)
+        if self.path.startswith("/slow/"):
+            return slow(self)
         super().do_GET()
 
     def end_headers(self):
@@ -90,6 +133,27 @@ def lines_of(name, word="typing: "):
     with open(os.path.join(HERE, name), encoding="utf-8") as f:
         return [re.escape(word + l) + r"\n" for l in f.read().splitlines()]
 
+
+# What streams.html logs in Chrome.
+STREAMS = [
+    'fetch in pieces: true true 0;1;2;3; true',
+    'fetch whole: 0;1;2; 2',
+    'aborted: AbortError',
+    'aborted before it began: TypeError enough',
+    'the server saw both end: a,b',
+    'cut off: TypeError',
+    'nothing in it: 200 ""',
+    'xhr: 1/0 2/200 3 4/200 load loadend many "0;1;2;3;4;"',
+    'xhr timeout: 1/0 2/200 3 4/0 timeout loadend few ""',
+    'xhr aborted: 1/0 2/200 3 4/0 abort loadend few ""',
+    'xhr cut off: 1/0 2/200 3 4/0 error loadend many ""',
+    'xhr long: 1/0 2/200 3 4/200 load loadend few "0;"',
+    'source: 0 true false 1',
+    'events: open1 | "one"#true | "two\\n2"#true | " café"#7true | tick a | ""#7true | error0 | open1 | tick again 7 | tick last | 2',
+    'not events: 2',
+    'beside five that last: 0;',
+    'all streamed',
+]
 
 # What dom-more.html logs in Chrome.
 DOM_MORE = [
@@ -330,6 +394,7 @@ CASES = [
     ("dom-more.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in DOM_MORE]),
     ("pictures.html", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"sizes 200 1615 320 200\n", r"still 200 200\n", r"scrolled\n"]),
     ("pictures.html?end", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"scrolled\n"]),
+    ("streams.html", ",".join(["wait@1000"] * 11), [re.escape("log: " + l + "\n") for l in STREAMS]),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),

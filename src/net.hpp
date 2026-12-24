@@ -20,9 +20,14 @@ struct HttpRequest {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
-    long timeout_ms = 20000;
+    long timeout_ms = 20000;  // of the whole transfer; 0: as long as it takes
     CacheMode cache = CacheMode::Default;
     const std::atomic<bool> *cancel = nullptr;  // set to true: the transfer ends as soon as it can
+    // Told of the answer as it comes, on the thread of perform(): its status and headers, then its body in pieces.
+    // Neither is called for a redirect, nor for an answer without a body or from the cache: that is what perform()
+    // returns.
+    std::function<void(const struct HttpResponse &)> on_head;
+    std::function<void(const char *, size_t)> on_data;
 };
 
 struct HttpResponse {
@@ -31,6 +36,8 @@ struct HttpResponse {
     std::vector<std::pair<std::string, std::string>> headers;  // names lowercased, last response only
     std::string body;
     std::string error;
+    bool told = false;  // on_head was called, and on_data with all of the body
+    bool whole = true;  // body has all of it (one told of is kept for the cache, if it is not large)
     std::string header(const std::string &lower_name) const;
 };
 
