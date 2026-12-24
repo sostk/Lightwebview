@@ -1,0 +1,5 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0}*{box-sizing:border-box}.t{width:0;height:0;border:20px solid;padding:5px}</style>
+<div class=t id=a></div><div><span class=t id=b style="display:inline-block"></span></div><div class=t id=c style="float:left"></div><div class=t id=d style="position:absolute;left:300px;top:0"></div>
+<div style="display:flex;clear:both"><i class=t id=e></i><i class=t id=f style="width:30px;height:10px"></i></div>
+<div style="display:grid;grid-template-columns:auto 1fr"><i class=t id=g></i><i id=h>x</i></div><div class=t id=k style="width:10px;height:80px"></div>
+<script>for(const e of document.querySelectorAll('[id]')){const r=e.getBoundingClientRect(),c=getComputedStyle(e);console.log(e.id,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),c.width,c.height,e.offsetWidth)}</script>

@@ -345,6 +345,7 @@ struct Browser::Impl {
         double left = 0, top = 0, right = 0, bottom = 0;        // its borders' widths
         double scroll_w = 0, scroll_h = 0;                      // of what is in it, at least the padding box
         bool positioned = false, fixed = false;                 // position is not static; is fixed
+        double shaped[4] = {0, 0, 0, 0};                        // the border box as transforms turn and scale it: what bounds it
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
     // What an element's styles come to: names and values. Empty when it is not in the laid out document.

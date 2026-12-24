@@ -255,6 +255,11 @@ struct Page::Impl {
         return image;
     }
     std::map<std::string, std::shared_ptr<const Image>> gradients;  // pictures of gradients, by all that makes them
+    struct Turned {
+        std::vector<std::shared_ptr<const Image>> sources;  // whose addresses are in its name
+        std::shared_ptr<const Image> image;
+    };
+    std::map<std::string, Turned> turned;  // pictures of what a transform turns, by all that makes them
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
     // Style sheets by URL (empty while loading).
     std::map<std::string, std::string> css;
@@ -898,6 +903,31 @@ class View : public litehtml::document_container {
         return true;
     }
 
+    // rect_of's box as transforms of it and of what it is in turn and scale it: what bounds it then.
+    void shape_rect(lxb_dom_node_t *node, double r[4]) {
+        const auto it = el_of_.find(node);
+        if (it == el_of_.end()) return;
+        std::array<litehtml::pointF, 4> at;
+        bool any = false;
+        for (auto ri = it->second->get_render_item(); ri; ri = ri->is_viewport_fixed() ? nullptr : ri->parent()) {
+            std::array<float, 6> m;
+            if (!ri->shape_matrix(m)) continue;
+            if (!any)
+                for (size_t i = 0; i < 4; ++i) at[i] = litehtml::pointF(static_cast<float>(r[0] + (i & 1 ? r[2] : 0)), static_cast<float>(r[1] + (i & 2 ? r[3] : 0)));
+            any = true;
+            const litehtml::position p = ri->get_placement();
+            const float ox = p.x + m[4], oy = p.y + m[5];
+            for (auto &q : at) {
+                const float x = q.x - ox, y = q.y - oy;
+                q.x = ox + m[0] * x + m[2] * y, q.y = oy + m[1] * x + m[3] * y;
+            }
+        }
+        if (!any) return;
+        const auto [x0, x1] = std::minmax({at[0].x, at[1].x, at[2].x, at[3].x});
+        const auto [y0, y1] = std::minmax({at[0].y, at[1].y, at[2].y, at[3].y});
+        r[0] = x0, r[1] = y0, r[2] = x1 - x0, r[3] = y1 - y0;
+    }
+
     // For rect_of's node: its borders and the size of what is in it.
     // getComputedStyle: sizes in pixels where the element has a box, as its styles say where it has none.
     // Scripts read an element's one by one: they are kept until another is asked or something changed.
@@ -1025,6 +1055,22 @@ class View : public litehtml::document_container {
         set("letter-spacing", c.letter_spacing().is_predefined() ? "normal" : px(c.letter_spacing().val()));
         set("line-height", c.line_height().css_value.is_predefined() ? "normal" : px(static_cast<double>(c.line_height().computed_value)));
         set("text-align", c.get_text_align() == litehtml::text_align_left ? "start" : word(litehtml::text_align_strings, c.get_text_align()));
+        {
+            const auto &steps = c.get_transform(), &origin = c.get_transform_origin();
+            const litehtml::pixel_t w = ri ? ri->content_width() : litehtml::pixel_t(0), h = ri ? ri->content_height() : litehtml::pixel_t(0);
+            constexpr size_t step = litehtml::css_properties::transform_step;
+            std::array<double, 6> m{1, 0, 0, 1, 0, 0};
+            for (size_t i = c.get_transform_own(); i + step <= steps.size(); i += step) {
+                const double x = static_cast<float>(steps[i].calc_percent(w)), y = static_cast<float>(steps[i + 1].calc_percent(h));
+                const double sa = steps[i + 2].val(), sb = steps[i + 3].val(), sc = steps[i + 4].val(), sd = steps[i + 5].val();
+                m = {m[0] * sa + m[2] * sb, m[1] * sa + m[3] * sb, m[0] * sc + m[2] * sd, m[1] * sc + m[3] * sd, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]};
+            }
+            std::string all;
+            for (double v : m) all += (all.empty() ? "matrix(" : ", ") + number(std::abs(v) < 5e-7 ? 0 : v);
+            set("transform", steps.size() > c.get_transform_own() ? all + ")" : "none");
+            set("transform-origin", px(origin.size() == 2 ? static_cast<float>(origin[0].calc_percent(w)) : static_cast<float>(w) / 2) + " " +
+                                        px(origin.size() == 2 ? static_cast<float>(origin[1].calc_percent(h)) : static_cast<float>(h) / 2));
+        }
         set("text-transform", word(litehtml::text_transform_strings, c.get_text_transform()));
         set("text-indent", length(c.get_text_indent(), "0px"));
         std::string lines;
@@ -1534,29 +1580,170 @@ class View : public litehtml::document_container {
             return a.width == b.width && a.style == b.style && a.color.red == b.color.red && a.color.green == b.color.green &&
                    a.color.blue == b.color.blue && a.color.alpha == b.color.alpha;
         };
+        const auto plain = [](const litehtml::border &b) { return !is_one_of(b.style, litehtml::border_style_dotted, litehtml::border_style_dashed, litehtml::border_style_double); };
         const Box p = box_of(pos);
-        if (visible(bd.top) && same(bd.top, bd.left) && same(bd.top, bd.right) && same(bd.top, bd.bottom)) {
+        if (p.w <= 0 || p.h <= 0) return;
+        // Double: two borders, each a third as wide, one in the other.
+        const std::array<const litehtml::border *, 4> sides{&bd.left, &bd.top, &bd.right, &bd.bottom};
+        if (std::all_of(sides.begin(), sides.end(), [&](const litehtml::border *b) { return !visible(*b) || (b->style == litehtml::border_style_double && static_cast<float>(b->width) >= 3); }) &&
+            std::any_of(sides.begin(), sides.end(), [&](const litehtml::border *b) { return visible(*b); })) {
+            litehtml::borders one = bd;
+            std::array<float, 4> in{};  // how far in the inner one is
+            size_t n = 0;
+            for (litehtml::border *b : {&one.left, &one.top, &one.right, &one.bottom}) {
+                const float w = visible(*b) ? static_cast<float>(b->width) : 0, line = std::round(w / 3);
+                in[n++] = w - line;
+                b->width = line;
+                b->style = w > 0 ? litehtml::border_style_solid : litehtml::border_style_none;
+            }
+            draw_borders(0, one, pos, false, clip);
+            litehtml::position inner = pos;
+            inner.x += in[0], inner.y += in[1], inner.width -= in[0] + in[2], inner.height -= in[1] + in[3];
+            const auto less = [](litehtml::pixel_t &r, float by) { r = std::max(0.0f, static_cast<float>(r) - by); };
+            less(one.radius.top_left_x, in[0]), less(one.radius.bottom_left_x, in[0]), less(one.radius.top_right_x, in[2]), less(one.radius.bottom_right_x, in[2]);
+            less(one.radius.top_left_y, in[1]), less(one.radius.top_right_y, in[1]), less(one.radius.bottom_left_y, in[3]), less(one.radius.bottom_right_y, in[3]);
+            draw_borders(0, one, inner, false, clip);
+            return;
+        }
+        const RoundBox rounded = round_of(pos, bd.radius);
+        const bool even = std::all_of(rounded.r.begin(), rounded.r.end(), [&](float r) { return std::fabs(r - rounded.r[0]) < 0.6f; });
+        if (visible(bd.top) && even && plain(bd.top) && same(bd.top, bd.left) && same(bd.top, bd.right) && same(bd.top, bd.bottom)) {
             Op op;
             op.kind = Op::Kind::Border;
             op.box = p;
             op.width = bd.top.width;
-            op.radius = bd.radius.top_left_x;
+            op.radius = rounded.r[0];
             op.color = color_of(bd.top.color, opacity());
             push(op, clip);
             return;
         }
-        auto side = [&](const litehtml::border &b, Box r) {
-            if (!visible(b)) return;
+        // Each corner by itself, where two sides meet on a slant or it is round; and the sides between them.
+        const auto width = [&](const litehtml::border &b) { return b.style == litehtml::border_style_none || b.style == litehtml::border_style_hidden ? 0.0f : static_cast<float>(b.width); };
+        const float wt = width(bd.top), wr = width(bd.right), wb = width(bd.bottom), wl = width(bd.left);
+        if (wt + wr + wb + wl <= 0) return;
+        const auto &r = rounded.r;
+        struct Corner { float w, h; };  // what of the sides it takes: left and right ones h, top and bottom ones w
+        const auto corner = [&](const litehtml::border &across, const litehtml::border &down, float wa, float wd, float rx, float ry, bool right, bool bottom) -> Corner {
+            if (wa <= 0 && wd <= 0) return {0, 0};
+            const bool round = rx >= 0.6f && ry >= 0.6f;
+            if (!round && (wa <= 0 || wd <= 0)) return {0, 0};
+            if (!round && (!plain(across) || !plain(down))) return {0, 0};
+            const Corner c{std::min(p.w, round ? std::max(rx, wd) : wd), std::min(p.h, round ? std::max(ry, wa) : wa)};
+            const Color ca = visible(across) ? color_of(across.color, 1) : Color{0, 0, 0, 0}, cd = visible(down) ? color_of(down.color, 1) : Color{0, 0, 0, 0};
+            if (ca.a == 0 && cd.a == 0) return c;
             Op op;
-            op.kind = Op::Kind::Fill;
-            op.box = r;
+            op.box = Box{right ? p.x + p.w - c.w : p.x, bottom ? p.y + p.h - c.h : p.y, c.w, c.h};
+            if (!round && ca.r == cd.r && ca.g == cd.g && ca.b == cd.b && ca.a == cd.a) {
+                op.kind = Op::Kind::Fill;
+                op.color = color_of(across.color, opacity());
+                push(op, clip);
+                return c;
+            }
+            op.kind = Op::Kind::Image;
+            op.image = corner_picture(c.w, c.h, wa, wd, round ? rx : 0, round ? ry : 0, ca, cd, right, bottom);
+            op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+            push(op, clip);
+            return c;
+        };
+        const Corner tl = corner(bd.top, bd.left, wt, wl, r[0], r[1], false, false), tr = corner(bd.top, bd.right, wt, wr, r[2], r[3], true, false);
+        const Corner br = corner(bd.bottom, bd.right, wb, wr, r[4], r[5], true, true), bl = corner(bd.bottom, bd.left, wb, wl, r[6], r[7], false, true);
+        const auto side = [&](const litehtml::border &b, Box at, bool lies) {
+            if (!visible(b) || at.w <= 0 || at.h <= 0) return;
+            Op op;
             op.color = color_of(b.color, opacity());
+            const float w = lies ? at.h : at.w, length = lies ? at.w : at.h;
+            const bool dots = b.style == litehtml::border_style_dotted;
+            if ((dots || b.style == litehtml::border_style_dashed) && length > w * 2 && length < 8000) {
+                op.kind = Op::Kind::Image;
+                op.box = at;
+                op.image = dash_picture(w, length, dots, lies, op.color);
+                op.color = Color{255, 255, 255, op.color.a};
+                push(op, clip);
+                return;
+            }
+            op.kind = Op::Kind::Fill;
+            op.box = at;
             push(op, clip);
         };
-        side(bd.top, Box{p.x, p.y, p.w, static_cast<float>(bd.top.width)});
-        side(bd.bottom, Box{p.x, p.y + p.h - bd.bottom.width, p.w, static_cast<float>(bd.bottom.width)});
-        side(bd.left, Box{p.x, p.y, static_cast<float>(bd.left.width), p.h});
-        side(bd.right, Box{p.x + p.w - bd.right.width, p.y, static_cast<float>(bd.right.width), p.h});
+        side(bd.top, Box{p.x + tl.w, p.y, p.w - tl.w - tr.w, wt}, true);
+        side(bd.bottom, Box{p.x + bl.w, p.y + p.h - wb, p.w - bl.w - br.w, wb}, true);
+        side(bd.left, Box{p.x, p.y + tl.h, wl, p.h - tl.h - bl.h}, false);
+        side(bd.right, Box{p.x + p.w - wr, p.y + tr.h, wr, p.h - tr.h - br.h}, false);
+    }
+    template <class Make>
+    std::shared_ptr<const Image> shape_picture(const std::string &key, Make make) {
+        if (page_.gradients.size() > 200) page_.gradients.clear();
+        auto &image = page_.gradients[key];
+        if (!image) image = make();
+        return image;
+    }
+    // A corner of a border: `wa` the width of the side that goes across, `wd` of the one that goes down; the side
+    // of a point is told by the slant from the outer corner to the inner one.
+    std::shared_ptr<const Image> corner_picture(float w, float h, float wa, float wd, float rx, float ry, Color across, Color down, bool right, bool bottom) {
+        std::string key = "corner";
+        for (float v : {w, h, wa, wd, rx, ry}) key.append(reinterpret_cast<const char *>(&v), sizeof v);
+        for (const Color &c : {across, down}) key += {static_cast<char>(c.r), static_cast<char>(c.g), static_cast<char>(c.b), static_cast<char>(c.a)};
+        key += {static_cast<char>(right), static_cast<char>(bottom)};
+        return shape_picture(key, [&] {
+            const float scale = std::min(2.0f, 800 / std::max(w, h));
+            auto img = std::make_shared<Image>();
+            img->width = std::max(1, static_cast<int>(std::ceil(w * scale))), img->height = std::max(1, static_cast<int>(std::ceil(h * scale)));
+            img->rgba.resize(static_cast<size_t>(img->width) * img->height * 4);
+            const float irx = rx - wd, iry = ry - wa;
+            constexpr int kSub = 4;
+            for (int y = 0; y < img->height; ++y)
+                for (int x = 0; x < img->width; ++x) {
+                    int na = 0, nd = 0;
+                    bool is_across = false;
+                    for (int s = 0; s < kSub * kSub; ++s) {
+                        float px = (static_cast<float>(x) + (static_cast<float>(s % kSub) + 0.5f) / kSub) * w / static_cast<float>(img->width);
+                        float py = (static_cast<float>(y) + (static_cast<float>(s / kSub) + 0.5f) / kSub) * h / static_cast<float>(img->height);
+                        if (right) px = w - px;
+                        if (bottom) py = h - py;
+                        is_across = wd <= 0 || (wa > 0 && py * wd < px * wa);
+                        if (px < rx && py < ry && std::hypot((rx - px) / rx, (ry - py) / ry) > 1) continue;
+                        if (px >= wd && py >= wa) {
+                            if (irx <= 0 || iry <= 0 || px >= rx || py >= ry) continue;
+                            if (std::hypot((rx - px) / irx, (ry - py) / iry) < 1) continue;
+                        }
+                        ++(is_across ? na : nd);
+                    }
+                    const float a = static_cast<float>(na * across.a), d = static_cast<float>(nd * down.a), all = a + d;
+                    const Color &of = a > 0 || (d <= 0 && (across.a > 0 && (is_across || down.a == 0))) ? across : down;
+                    uint8_t *to = &img->rgba[(static_cast<size_t>(y) * img->width + x) * 4];
+                    const auto mix = [&](uint8_t m, uint8_t n, uint8_t one) { return all > 0 ? static_cast<uint8_t>(std::lround((m * a + n * d) / all)) : one; };
+                    to[0] = mix(across.r, down.r, of.r), to[1] = mix(across.g, down.g, of.g), to[2] = mix(across.b, down.b, of.b);
+                    to[3] = static_cast<uint8_t>(std::lround(all / (kSub * kSub)));
+                }
+            return img;
+        });
+    }
+    // A side of a border in dashes or dots, as many as fit with the same gaps between them, one at each end.
+    std::shared_ptr<const Image> dash_picture(float w, float length, bool dots, bool lies, Color color) {
+        std::string key = "dashes";
+        for (float v : {w, length}) key.append(reinterpret_cast<const char *>(&v), sizeof v);
+        key += {static_cast<char>(dots), static_cast<char>(lies), static_cast<char>(color.r), static_cast<char>(color.g), static_cast<char>(color.b)};
+        return shape_picture(key, [&] {
+            const float on = dots ? w : w >= 3 ? w * 2 : w * 3, want = dots || w >= 3 ? w : w * 2;
+            const float n = std::max(1.0f, std::floor((length + want) / (on + want))), more = (length - (n + 1) * on) / n;
+            float gap = n > 1 ? (length - n * on) / (n - 1) : length;
+            if (more > 0 && std::abs(more - want) <= std::abs(gap - want)) gap = more;
+            const bool balls = dots && w >= 2;
+            const float scale = std::min(2.0f, 4096 / length);
+            const int along = std::max(1, static_cast<int>(std::ceil(length * scale))), thick = balls ? std::max(1, static_cast<int>(std::ceil(w * scale))) : 1;
+            auto img = std::make_shared<Image>();
+            img->width = lies ? along : thick, img->height = lies ? thick : along;
+            img->rgba.resize(static_cast<size_t>(along) * thick * 4);
+            for (int i = 0; i < along; ++i)
+                for (int j = 0; j < thick; ++j) {
+                    const float at = (static_cast<float>(i) + 0.5f) * length / static_cast<float>(along), in = std::fmod(at, on + gap);
+                    float a = std::clamp((on - in) * scale + 0.5f, 0.0f, 1.0f);
+                    if (balls) a = std::clamp(0.5f - (std::hypot(in - w / 2, (static_cast<float>(j) + 0.5f) * w / static_cast<float>(thick) - w / 2) - w / 2) * scale, 0.0f, 1.0f);
+                    uint8_t *to = &img->rgba[(static_cast<size_t>(lies ? j : i) * img->width + (lies ? i : j)) * 4];
+                    to[0] = color.r, to[1] = color.g, to[2] = color.b, to[3] = static_cast<uint8_t>(std::lround(255 * a));
+                }
+            return img;
+        });
     }
     // CSS masks, in their commonest use: icons, a box of solid colour cut out by one mask image
     // (mask-image: url(icon.svg); background: currentColor). What an element drew between push_mask and
@@ -1793,6 +1980,200 @@ class View : public litehtml::document_container {
         if (const auto g = of.get_radial_gradient_layer(0, at)) return gradient_picture(Gradient::Radial, *g, {g->position.x - o.x, g->position.y - o.y, g->radius.x, g->radius.y}, o, {});
         if (const auto g = of.get_conic_gradient_layer(0, at)) return gradient_picture(Gradient::Conic, *g, {g->position.x - o.x, g->position.y - o.y, g->angle, 0}, o, {});
         return nullptr;
+    }
+    // transform: what was drawn between push_transform and pop_transform is scaled as it is when it is only that, else
+    // drawn on a bitmap, turned (videos and canvases keep their boxes' bounds).
+    void push_transform(litehtml::uint_ptr, const std::array<float, 6> &matrix, const std::array<const litehtml::clipping *, 4> &outer) override {
+        shapes_.push_back({out_ != nullptr ? out_->size() : 0, matrix, outer, frame_clip_});
+    }
+    void pop_transform(litehtml::uint_ptr) override {
+        if (shapes_.empty()) return;
+        const Shape s = shapes_.back();
+        shapes_.pop_back();
+        if (out_ == nullptr || s.start >= out_->size()) return;
+        std::vector<Op> ops(std::make_move_iterator(out_->begin() + static_cast<std::ptrdiff_t>(s.start)), std::make_move_iterator(out_->end()));
+        out_->resize(s.start);
+        const auto [a, b, c, d, ox, oy] = s.matrix;
+        if (std::abs(a * d - b * c) < 1e-5f) return;  // nothing is left of it
+        const float ma = a, mb = b, mc = c, md = d, mx = ox - a * ox - c * oy, my = oy - b * ox - d * oy;
+        const auto bounds = [&](const Box &q) {
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (int i = 0; i < 4; ++i) {
+                const float x = q.x + (i & 1 ? q.w : 0), y = q.y + (i & 2 ? q.h : 0), px = ma * x + mc * y + mx, py = mb * x + md * y + my;
+                x0 = std::min(x0, px), y0 = std::min(y0, py), x1 = std::max(x1, px), y1 = std::max(y1, py);
+            }
+            return Box{x0, y0, x1 - x0, y1 - y0};
+        };
+        const auto around = [&](Op op) {  // the clippings around it, as push has them
+            if (s.frame) {
+                if (op.clipped) { if (!intersect(op.clip, *s.frame)) return; }
+                else op.clipped = true, op.clip = *s.frame;
+            }
+            push(std::move(op), s.outer[0]);
+        };
+        const bool upright = std::abs(b) < 1e-4f && std::abs(c) < 1e-4f;
+        const bool text = std::any_of(ops.begin(), ops.end(), [](const Op &op) { return op.kind == Op::Kind::Text; });
+        const bool even = std::abs(a - d) < 0.02f * std::abs(a);
+        if (upright && (!text || (even && a > 0))) {
+            const float k = std::min(std::abs(a), std::abs(d));
+            for (Op &op : ops) {
+                if (op.kind == Op::Kind::Text) {
+                    op.box = Box{a * op.box.x + mx, d * op.box.y + my, a * op.box.w, d * op.box.h};
+                    op.scale *= a;
+                } else {
+                    op.box = bounds(op.box);
+                    op.radius *= k, op.width *= k;
+                    if (a < 0) op.uv.x += op.uv.w, op.uv.w = -op.uv.w;
+                    if (d < 0) op.uv.y += op.uv.h, op.uv.h = -op.uv.h;
+                }
+                if (op.clipped) op.clip = bounds(op.clip);
+                around(std::move(op));
+            }
+            return;
+        }
+        // Pieces between videos are pictures of their own, in their order.
+        std::vector<Op> piece;
+        const auto flush = [&] {
+            if (piece.empty()) return;
+            Op op = turned(piece, {ma, mb, mc, md, mx, my}, bounds, s.outer[0]);
+            piece.clear();
+            if (op.image) around(std::move(op));
+        };
+        for (Op &op : ops) {
+            if (op.kind != Op::Kind::Video && !op.live) {
+                piece.push_back(std::move(op));
+                continue;
+            }
+            flush();
+            op.box = bounds(op.box);
+            if (op.clipped) op.clip = bounds(op.clip);
+            around(std::move(op));
+        }
+        flush();
+    }
+    template <class Bounds>
+    Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer) {
+        Op made;
+        made.kind = Op::Kind::Image;
+        made.color = Color{255, 255, 255, 255};
+        Box all{0, 0, 0, 0};
+        const auto extent = [](const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; };
+        for (const Op &op : ops) {
+            Box q = extent(op);
+            if (op.clipped && !intersect(q, op.clip)) continue;
+            q = bounds(q);
+            if (all.w <= 0) { all = q; continue; }
+            const float x1 = std::max(all.x + all.w, q.x + q.w), y1 = std::max(all.y + all.h, q.y + q.h);
+            all.x = std::min(all.x, q.x), all.y = std::min(all.y, q.y), all.w = x1 - all.x, all.h = y1 - all.y;
+        }
+        for (const litehtml::clipping *cl = outer; cl != nullptr; cl = cl->parent()) {
+            Box r = box_of(cl->pos());
+            if (!cl->clips_x()) r.x = -1e9f, r.w = 2e9f;
+            if (!cl->clips_y()) r.y = -1e9f, r.h = 2e9f;
+            if (!intersect(all, r)) return made;
+        }
+        if (all.w <= 0 || all.h <= 0) return made;
+        all = Box{std::floor(all.x) - 1, std::floor(all.y) - 1, std::ceil(all.w) + 3, std::ceil(all.h) + 3};
+        const float scale = std::min({1.5f, 2048 / std::max(all.w, all.h), std::sqrt(2.5e6f / (all.w * all.h))});
+        const int w = std::max(1, static_cast<int>(std::lround(all.w * scale))), h = std::max(1, static_cast<int>(std::lround(all.h * scale)));
+        // By all that makes it, where it is apart
+        std::string key = "turned";
+        const auto add = [&key](float v) { v = std::round(v * 64) / 64; key.append(reinterpret_cast<const char *>(&v), sizeof v); };
+        const auto put = [&](const Box &q) { add(q.x - all.x), add(q.y - all.y), add(q.w), add(q.h); };
+        for (double v : {m.a, m.b, m.c, m.d}) { const float f = static_cast<float>(v); key.append(reinterpret_cast<const char *>(&f), sizeof f); }
+        add(static_cast<float>(m.a * all.x + m.c * all.y + m.e) - all.x), add(static_cast<float>(m.b * all.x + m.d * all.y + m.f) - all.y);
+        add(all.w), add(all.h);
+        std::vector<std::shared_ptr<const Image>> sources;
+        for (const Op &op : ops) {
+            key += static_cast<char>(op.kind);
+            put(op.box);
+            key += {static_cast<char>(op.color.r), static_cast<char>(op.color.g), static_cast<char>(op.color.b), static_cast<char>(op.color.a), static_cast<char>(op.clipped)};
+            if (op.clipped) put(op.clip);
+            for (float v : {op.radius, op.width, op.spacing, op.scale, op.uv.x, op.uv.y, op.uv.w, op.uv.h}) add(v);
+            const Image *of = op.image.get();
+            key.append(reinterpret_cast<const char *>(&of), sizeof of);
+            key.append(reinterpret_cast<const char *>(&op.font), sizeof op.font);
+            key += op.text, key += '\0';
+            if (op.image) sources.push_back(op.image);
+        }
+        if (page_.turned.size() > 200) page_.turned.clear();
+        auto &kept = page_.turned[key];
+        if (!kept.image) {
+            kept.sources = std::move(sources);
+            canvas::Canvas on(w, h);
+            const canvas::Matrix place{scale, 0, 0, scale, -all.x * scale, -all.y * scale}, full = place.times(m);
+            for (const Op &op : ops) {
+                on.save();
+                auto &st = on.state();
+                st.matrix = full;
+                if (op.clipped) {
+                    canvas::Path clip;
+                    // (within what there is: a clip open to a side reaches very far)
+                    Box q = extent(op);
+                    if (!intersect(q, op.clip)) { on.restore(); continue; }
+                    if (q.w < extent(op).w || q.h < extent(op).h) {
+                        clip.rect({}, q.x, q.y, q.w, q.h);
+                        on.clip(clip, full, false);
+                    }
+                }
+                auto paint = std::make_shared<canvas::Paint>();
+                paint->color = {op.color.r, op.color.g, op.color.b, op.color.a};
+                st.fill = paint;
+                const auto rounded = [&](canvas::Path &p, const Box &q, double r) {
+                    r = std::clamp<double>(r, 0, std::min(q.w, q.h) / 2);
+                    if (r > 0) p.round_rect({}, q.x, q.y, q.w, q.h, {canvas::Point{r, r}, {r, r}, {r, r}, {r, r}});
+                    else p.rect({}, q.x, q.y, q.w, q.h);
+                };
+                if (op.kind == Op::Kind::Fill || op.kind == Op::Kind::Border) {
+                    canvas::Path p;
+                    rounded(p, op.box, op.radius);
+                    const float t = op.width;
+                    if (op.kind == Op::Kind::Border && op.box.w > 2 * t && op.box.h > 2 * t) rounded(p, Box{op.box.x + t, op.box.y + t, op.box.w - 2 * t, op.box.h - 2 * t}, op.radius - t);
+                    on.fill(p, full, true);
+                } else if (op.kind == Op::Kind::Text) {
+                    const float px = op.box.h > 0 ? op.box.h : 16;
+                    st.font.size = px;
+                    st.letter_spacing = op.spacing;
+                    st.matrix = full.times({op.scale, 0, 0, op.scale, op.box.x, op.box.y});
+                    on.draw_text([&](const canvas::Font &, const std::string &text, float at, std::vector<canvas::Glyph> *glyphs) {
+                        canvas::TextSize size;
+                        size.width = page_.fonts.width(op.font, text);
+                        if (glyphs != nullptr)
+                            page_.fonts.letters(op.font, text, at, [&](float pen, int gw, int gh, int left, int top, std::shared_ptr<const std::vector<uint8_t>> alpha) {
+                                glyphs->push_back({pen, gw, gh, static_cast<float>(left), static_cast<float>(top), std::move(alpha)});
+                            });
+                        return size;
+                    }, op.text, 0, 0, INFINITY, false);
+                } else if (op.image && op.image->width > 0 && op.image->height > 0) {
+                    std::shared_ptr<const canvas::Bitmap> picture;
+                    if (op.color.r == 255 && op.color.g == 255 && op.color.b == 255) {
+                        picture = canvas::premultiplied(op.image->rgba.data(), op.image->width, op.image->height);
+                    } else {
+                        std::vector<uint8_t> px = op.image->rgba;
+                        for (size_t i = 0; i + 3 < px.size(); i += 4)
+                            px[i] = static_cast<uint8_t>(px[i] * op.color.r / 255), px[i + 1] = static_cast<uint8_t>(px[i + 1] * op.color.g / 255), px[i + 2] = static_cast<uint8_t>(px[i + 2] * op.color.b / 255);
+                        picture = canvas::premultiplied(px.data(), op.image->width, op.image->height);
+                    }
+                    st.alpha = op.color.a / 255.0;
+                    Box q = op.box, uv = op.uv;
+                    if (uv.w < 0 || uv.h < 0) {  // mirrored within
+                        const float fx = uv.w < 0 ? -1.f : 1.f, fy = uv.h < 0 ? -1.f : 1.f;
+                        st.matrix = full.times({fx, 0, 0, fy, fx < 0 ? 2 * q.x + q.w : 0, fy < 0 ? 2 * q.y + q.h : 0});
+                        if (fx < 0) uv.x += uv.w, uv.w = -uv.w;
+                        if (fy < 0) uv.y += uv.h, uv.h = -uv.h;
+                    }
+                    on.draw_image(picture, uv.x * op.image->width, uv.y * op.image->height, uv.w * op.image->width, uv.h * op.image->height, q.x, q.y, q.w, q.h);
+                }
+                on.restore();
+            }
+            auto img = std::make_shared<Image>();
+            img->width = w, img->height = h;
+            img->rgba = on.get(0, 0, w, h);
+            kept.image = std::move(img);
+        }
+        made.box = all;
+        made.image = kept.image;
+        return made;
     }
     // filter: what was drawn between push_filter and pop_filter has its colours changed.
     void push_filter(litehtml::uint_ptr, const std::string &value) override {
@@ -2163,11 +2544,14 @@ class View : public litehtml::document_container {
         op.fixed = anchors_.back().fixed;
         op.stick = anchors_.back().stick;
         if (op.color.a == 0 && op.kind != Op::Kind::Image && op.kind != Op::Kind::Video) return;
-        bool clipped = false;
+        bool clipped = op.clipped;
         std::vector<RoundBox> rounds;
         if (own != nullptr) rounds.push_back(*own);
-        Box c{-1e9f, -1e9f, 2e9f, 2e9f};
-        litehtml::clipping::apply(clip, [&](const litehtml::clipping &cl) {
+        Box c = clipped ? op.clip : Box{-1e9f, -1e9f, 2e9f, 2e9f};
+        // Within a transform, only the clippings in it: those around come when it is shaped (pop_transform).
+        const auto around = [&](const litehtml::clipping *cl) { return !shapes_.empty() && std::find(shapes_.back().outer.begin(), shapes_.back().outer.end(), cl) != shapes_.back().outer.end(); };
+        for (const litehtml::clipping *each = clip; each != nullptr && !around(each); each = each->parent()) {
+            const litehtml::clipping &cl = *each;
             Box r = box_of(cl.pos());
             if (!cl.clips_x()) {
                 r.x = -1e9f;
@@ -2183,12 +2567,13 @@ class View : public litehtml::document_container {
                 const RoundBox round = round_of(cl.pos(), cl.radius());
                 if (std::any_of(round.r.begin(), round.r.end(), [](float v) { return v >= 1; })) rounds.push_back(round);
             }
-        });
+        }
         if (extra != nullptr && static_cast<float>(extra->width) > 0 && static_cast<float>(extra->height) > 0) {
             intersect(c, box_of(*extra));
             clipped = true;
         }
-        if (frame_clip_) {
+        const auto same = [](const std::optional<Box> &x, const std::optional<Box> &y) { return x && y && x->x == y->x && x->y == y->y && x->w == y->w && x->h == y->h; };
+        if (frame_clip_ && (shapes_.empty() || !same(frame_clip_, shapes_.back().frame))) {
             intersect(c, *frame_clip_);
             clipped = true;
         }
@@ -2407,6 +2792,13 @@ class View : public litehtml::document_container {
         std::vector<litehtml::mask_layer> layers;
     };
     std::vector<MaskScope> masks_;
+    struct Shape {
+        size_t start;                                    // where in the list it began
+        std::array<float, 6> matrix;
+        std::array<const litehtml::clipping *, 4> outer;  // the clippings around it
+        std::optional<Box> frame;
+    };
+    std::vector<Shape> shapes_;
     std::vector<std::pair<size_t, std::string>> filters_;  // where in the list each began, and its value
     Color background_{255, 255, 255, 255};
     std::string title_;
@@ -3999,7 +4391,7 @@ void Page::Impl::collect_in(Frame *f, View *v, double ox, double oy, const doubl
                 }
             } else if (focusable(n)) {
                 double r[4];
-                if (v->rect_of(n, r, &memo) && r[2] > 0 && r[3] > 0 && v->shown(n)) {
+                if (v->rect_of(n, r, &memo) && (v->shape_rect(n, r), r[2] > 0 && r[3] > 0) && v->shown(n)) {
                     // kept to the frame's box: half a button outside it is the half the remote can reach
                     const double x0 = std::max(clip[0], r[0] + ox), y0 = std::max(clip[1], r[1] + oy);
                     const double x1 = std::min(clip[0] + clip[2], r[0] + ox + r[2]);
@@ -4408,9 +4800,13 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         out.w = r[2];
         out.h = r[3];
         it->second->measure(n, out);
+        it->second->shape_rect(n, r);
+        std::copy(r, r + 4, out.shaped);
         if (f == p->b.main && !it->second->fixed(n)) {
             out.x -= p->sx.load();
             out.y -= p->sy.load();
+            out.shaped[0] -= p->sx.load();
+            out.shaped[1] -= p->sy.load();
         }
         return out;
     };

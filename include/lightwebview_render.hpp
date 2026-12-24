@@ -109,6 +109,7 @@ struct Op {
     float width = 0;
     int font = 0;
     float spacing = 0;     // Text: added after each character (letter-spacing); box.w has it
+    float scale = 1;       // Text: how much larger than its font it is drawn (a transform); spacing is before it
     std::string text;
     std::shared_ptr<const Image> image;
     std::shared_ptr<const LiveImage> live;  // Image: a <canvas>, in place of image

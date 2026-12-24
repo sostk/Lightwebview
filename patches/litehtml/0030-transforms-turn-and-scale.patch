@@ -1,0 +1,682 @@
+Transforms turn, scale and slant (container push_transform), translate, rotate and scale by themselves; a border box is never smaller than its paddings and borders
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -53,8 +53,11 @@
+         float            m_opacity     = 1.0f;
+         std::string      m_filter;                 // empty: none
+         bool             m_static_inline = false; // out of flow, and inline before that
+-        // Alternating x/y translations; an empty list is transform:none.
++        // Steps of transform_step lengths (style::parse_transform); an empty list is transform:none.
+         length_vector           m_transform;
++        size_t                  m_transform_own = 0; // where transform's own begin, after translate, rotate and scale
++        length_vector           m_transform_origin; // x, y; empty: the middle
++        std::string             m_backface;         // "hidden" or nothing
+         vertical_align          m_vertical_align = va_baseline;
+         element_float           m_float          = float_none;
+         element_clear           m_clear          = clear_none;
+@@ -234,6 +237,20 @@
+         float get_opacity() const;
+         void  set_opacity(float mOpacity);
+ 
++        static constexpr size_t transform_step = 7;
++        size_t                  get_transform_own() const
++        {
++            return m_transform_own;
++        }
++        const length_vector& get_transform_origin() const
++        {
++            return m_transform_origin;
++        }
++        bool backface_hidden() const
++        {
++            return !m_backface.empty();
++        }
++
+         const length_vector& get_transform() const
+         {
+             return m_transform;
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -1,6 +1,7 @@
+ #ifndef LITEHTML_DOCUMENT_CONTAINER_H
+ #define LITEHTML_DOCUMENT_CONTAINER_H
+ 
++#include <array>
+ #include "pointers.h"
+ #include "types.h"
+ #include "web_color.h"
+@@ -126,6 +127,11 @@
+         virtual void pop_mask(litehtml::uint_ptr /*hdc*/) {}
+ 
+         // What is drawn between the two goes through a CSS filter (the text of the property's value).
++        // What is drawn until pop_transform is shaped by the matrix (a, b, c, d) about a point; the clippings are
++        // those around it, which are not.
++        virtual void push_transform(litehtml::uint_ptr /*hdc*/, const std::array<float, 6>& /*matrix*/,
++                                    const std::array<const clipping*, 4>& /*outer*/) {}
++        virtual void pop_transform(litehtml::uint_ptr /*hdc*/) {}
+         virtual void push_filter(litehtml::uint_ptr /*hdc*/, const std::string& /*filter*/) {}
+         virtual void pop_filter(litehtml::uint_ptr /*hdc*/) {}
+ 
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -1,6 +1,7 @@
+ #ifndef LITEHTML_RENDER_ITEM_H
+ #define LITEHTML_RENDER_ITEM_H
+ 
++#include <array>
+ #include "pointers.h"
+ #include <memory>
+ #include <list>
+@@ -317,6 +318,11 @@
+         }
+ 
+         bool has_transform() const;
++        // How a transform turns, scales and slants the box (a, b, c, d) and about which point, from the content box's
++        // corner; false when it only moves it, which is in pos(). back: it is seen from behind.
++        bool shape_matrix(std::array<float, 6>& out, bool* back = nullptr) const;
++        // A point (from the parent's content box) as it is in the box before it is shaped; false: nothing of it shows.
++        bool unshape(pixel_t& x, pixel_t& y) const;
+         bool is_viewport_fixed() const;
+ 
+         // Calculates the position of the element in the document
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -151,7 +151,7 @@
+         _column_count_, _column_width_, _columns_, _column_fill_, _column_span_, _column_rule_, _column_rule_color_,
+         _column_rule_style_, _column_rule_width_,
+ 
+-        _box_decoration_break_, _transform_, _direction_, _overflow_x_, _overflow_y_,
++        _box_decoration_break_, _transform_, _transform_origin_, _translate_, _rotate_, _scale_, _backface_visibility_, _direction_, _overflow_x_, _overflow_y_,
+ 
+         // SVG properties are appended here for the same reason.
+         _fill_, _stroke_, _stop_color_, _stroke_width_, _stroke_dasharray_, _stroke_dashoffset_, _stroke_opacity_,
+--- a/include/litehtml/style.h
++++ b/include/litehtml/style.h
+@@ -143,6 +143,7 @@
+         void inherit_property(string_id name, bool important);
+         // To every longhand of a property (all: of every property known).
+         void set_everywhere(string_id name, const property_value& value);
++        static bool parse_transform(string_id name, const css_token_vector& value, length_vector& steps);
+ 
+         void parse_background(const css_token_vector& tokens, const std::string& baseurl, bool important,
+                               document_container* container);
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -373,7 +373,23 @@
+         m_filter.clear();
+     }
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+-    m_transform = el->get_property<length_vector>(_transform_, false, {}, offset(m_transform));
++    // translate, rotate and scale come before what transform has.
++    m_transform.clear();
++    for(const auto name : {_translate_, _rotate_, _scale_, _transform_})
++    {
++        const auto steps = el->get_property<length_vector>(name, false, {}, offset(m_transform));
++        if(name == _transform_)
++        {
++            m_transform_own = m_transform.size();
++        }
++        m_transform.insert(m_transform.end(), steps.begin(), steps.end());
++    }
++    m_transform_origin = el->get_property<length_vector>(_transform_origin_, false, {}, offset(m_transform_origin));
++    for(auto& length : m_transform_origin)
++    {
++        doc->cvt_units(length, m_font_metrics, 0_px);
++    }
++    m_backface = el->get_property<std::string>(_backface_visibility_, false, "", offset(m_backface));
+     for(auto& length : m_transform)
+     {
+         doc->cvt_units(length, m_font_metrics, 0_px);
+@@ -1100,6 +1116,10 @@
+     {
+         add_length("transform", length);
+     }
++    for(const auto& length : m_transform_origin)
++    {
++        add_length("transform_origin", length);
++    }
+ 
+     add_int("white_space", static_cast<int>(m_white_space));
+     add_int("text_align", static_cast<int>(m_text_align));
+--- a/src/flex_item.cpp
++++ b/src/flex_item.cpp
+@@ -315,6 +315,7 @@
+         base_size = el->css().get_flex_basis().calc_percent(self_size.render_width) + el->render_offset_width();
+     }
+ 
++    base_size                 = std::max(base_size, el->content_offset_width()); // its content is 0 wide at least
+     scaled_flex_shrink_factor = (base_size - el->render_offset_width()) * pixel_t(shrink);
+ }
+ 
+@@ -608,6 +609,7 @@
+         }
+     }
+ 
++    base_size                 = std::max(base_size, el->content_offset_height());
+     scaled_flex_shrink_factor = (base_size - el->render_offset_height()) * pixel_t(shrink);
+ }
+ 
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -49,6 +49,20 @@
+         const litehtml::mask&         mask      = el->src_el()->css().get_mask();
+         const bool                    masked    = !mask.is_empty() && el->creates_stacking_context();
+ 
++        // Turned, scaled or slanted: what is drawn until pop_transform is, about a point.
++        std::array<float, 6> shape{};
++        bool                 back   = false;
++        const bool           shaped = el->shape_matrix(shape, &back);
++        if(back && el->src_el()->css().backface_hidden())
++        {
++            return;
++        }
++        if(shaped)
++        {
++            shape[4] += static_cast<float>(x + el->pos().x);
++            shape[5] += static_cast<float>(y + el->pos().y);
++            container->push_transform(hdc, shape, {draw_clipping, cur_clipping, abs_clipping, fixed_clipping});
++        }
+         if(layer)
+         {
+             container->push_opacity(hdc, opacity);
+@@ -86,6 +100,10 @@
+         {
+             container->pop_opacity(hdc);
+         }
++        if(shaped)
++        {
++            container->pop_transform(hdc);
++        }
+     }
+ } // namespace
+ 
+@@ -859,6 +877,43 @@
+            supports_atomic_painting(css());
+ }
+ 
++bool litehtml::render_item::shape_matrix(std::array<float, 6>& out, bool* back) const
++{
++    if(back)
++    {
++        *back = false;
++    }
++    if(!has_transform())
++    {
++        return false;
++    }
++    const auto& steps = css().get_transform();
++    float       a = 1, b = 0, c = 0, d = 1, face = 1;
++    for(size_t i = 0; i + css_properties::transform_step <= steps.size(); i += css_properties::transform_step)
++    {
++        const float sa = steps[i + 2].val(), sb = steps[i + 3].val(), sc = steps[i + 4].val(), sd = steps[i + 5].val();
++        const float na = a * sa + c * sb, nb = b * sa + d * sb, nc = a * sc + c * sd, nd = b * sc + d * sd;
++        a = na, b = nb, c = nc, d = nd;
++        face *= steps[i + 6].val();
++    }
++    if(back)
++    {
++        *back = face < 0;
++    }
++    const auto near = [](float v, float w) { return std::abs(v - w) < 1e-4f; };
++    if(near(a, 1) && near(b, 0) && near(c, 0) && near(d, 1))
++    {
++        return false;
++    }
++    const auto&   origin = css().get_transform_origin();
++    const pixel_t w = content_width(), h = content_height();
++    const auto    x = static_cast<float>(origin.size() == 2 ? origin[0].calc_percent(w) : w / 2_px);
++    const auto    y = static_cast<float>(origin.size() == 2 ? origin[1].calc_percent(h) : h / 2_px);
++    out = {a, b, c, d, x - static_cast<float>(m_padding.left + m_borders.left),
++           y - static_cast<float>(m_padding.top + m_borders.top)};
++    return true;
++}
++
+ int litehtml::render_item::stacking_z_index() const
+ {
+     if(has_transform() && css().get_position() == element_position_static && !is_flex_item() && !is_grid_item())
+@@ -904,11 +959,19 @@
+ {
+     if(has_transform())
+     {
+-        const auto& translations = css().get_transform();
+-        for(size_t i = 0; i < translations.size(); i += 2)
+-        {
+-            m_translation.width  += translations[i].calc_percent(content_width());
+-            m_translation.height += translations[i + 1].calc_percent(content_height());
++        // The steps' moves are in m_pos; how they turn and scale is for drawing (shape_matrix).
++        const auto& steps  = css().get_transform();
++        const auto  matrix = [&](size_t i) { return steps[i].val(); };
++        float       a = 1, b = 0, c = 0, d = 1;
++        for(size_t i = 0; i + css_properties::transform_step <= steps.size(); i += css_properties::transform_step)
++        {
++            const auto x          = static_cast<float>(steps[i].calc_percent(content_width()));
++            const auto y          = static_cast<float>(steps[i + 1].calc_percent(content_height()));
++            m_translation.width  += a * x + c * y;
++            m_translation.height += b * x + d * y;
++            const float sa = matrix(i + 2), sb = matrix(i + 3), sc = matrix(i + 4), sd = matrix(i + 5);
++            const float na = a * sa + c * sb, nb = b * sa + d * sb, nc = a * sc + c * sd, nd = b * sc + d * sd;
++            a = na, b = nb, c = nc, d = nd;
+         }
+         m_pos.x += m_translation.width;
+         m_pos.y += m_translation.height;
+@@ -1083,6 +1146,7 @@
+             pixel_t min_height_value = min_height.calc_percent(containing_block_size.height);
+             height                   = std::max(height, min_height_value);
+         }
++        height = std::max(height, el->box_sizing_height()); // not smaller than its paddings and borders
+         height += el->content_offset_height() - el->box_sizing_height();
+         return height;
+     };
+@@ -1107,6 +1171,7 @@
+             pixel_t min_width_value = min_width.calc_percent(containing_block_size.width);
+             width                   = std::max(width, min_width_value);
+         }
++        width = std::max(width, el->box_sizing_width());
+         width += el->content_offset_width() - el->box_sizing_width();
+         return width;
+     };
+@@ -2396,6 +2461,13 @@
+ 
+     element::ptr ret;
+ 
++    // Where the point is in a box that is turned or scaled: is_point_inside() finds it by itself.
++    const pixel_t at_x = x, at_y = y;
++    if(!unshape(x, y))
++    {
++        return nullptr;
++    }
++
+     std::map<int, bool> z_indexes;
+ 
+     for(const auto& i : m_stacking_contexts)
+@@ -2482,7 +2554,7 @@
+         }
+     } else
+     {
+-        if(is_point_inside(x, y) && is_point_visible(doc_x, doc_y, client_x, client_y))
++        if(is_point_inside(at_x, at_y) && is_point_visible(doc_x, doc_y, client_x, client_y))
+         {
+             if(!check || check(this->shared_from_this()))
+             {
+@@ -2494,8 +2566,31 @@
+     return ret;
+ }
+ 
++bool litehtml::render_item::unshape(pixel_t& x, pixel_t& y) const
++{
++    std::array<float, 6> m{};
++    if(!shape_matrix(m))
++    {
++        return true;
++    }
++    const float det = m[0] * m[3] - m[1] * m[2];
++    if(std::abs(det) < 1e-5f)
++    {
++        return false;
++    }
++    const auto ox = static_cast<float>(m_pos.x) + m[4], oy = static_cast<float>(m_pos.y) + m[5];
++    const auto dx = static_cast<float>(x) - ox, dy = static_cast<float>(y) - oy;
++    x = ox + (m[3] * dx - m[2] * dy) / det;
++    y = oy + (m[0] * dy - m[1] * dx) / det;
++    return true;
++}
++
+ bool litehtml::render_item::is_point_inside(pixel_t x, pixel_t y) const
+ {
++    if(!unshape(x, y))
++    {
++        return false;
++    }
+     if(src_el()->css().get_visibility() != visibility_visible)
+     {
+         return false; // (what is visible within it may be there)
+@@ -2943,8 +3038,9 @@
+     // Fix box sizing
+     if(ret.width.type != containing_block_context::cbc_value_type_auto)
+     {
+-        ret.render_width            = ret.width.value - box_sizing_width();
+-        ret.unclamped_render_width -= box_sizing_width();
++        // A border box is never smaller than its paddings and borders.
++        ret.render_width           = std::max(0_px, ret.width.value - box_sizing_width());
++        ret.unclamped_render_width = std::max(0_px, ret.unclamped_render_width - box_sizing_width());
+     }
+     if(ret.min_width.type != containing_block_context::cbc_value_type_none)
+     {
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -334,7 +334,9 @@
+             std::string name = decl.name.substr(0, 2) == "--" ? decl.name : lowcase(decl.name);
+             // -webkit-mask and -webkit-mask-*: the mask properties under their old names, which browsers
+             // still take and many pages use alone (icons drawn with -webkit-mask-image). Also -webkit-appearance.
+-            if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask" || name == "-webkit-appearance")
++            if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask" ||
++               is_one_of(name, "-webkit-appearance", "-webkit-transform", "-webkit-transform-origin",
++                         "-webkit-backface-visibility"))
+             {
+                 name.erase(0, 8);
+             }
+@@ -445,6 +447,213 @@
+     }
+ 
+     // `value` is a list of component values with all whitespace tokens removed, including those inside component values
++    // A transform as steps of css_properties::transform_step lengths: how far it moves (x, y), then a turn, scale or
++    // slant (a, b, c, d), then -1 when it shows the back.
++    bool style::parse_transform(string_id name, const css_token_vector& value, length_vector& steps)
++    {
++        const float degree = 3.14159265358979f / 180;
++        const auto  number = [](const css_token& tok, float& out) {
++            css_length length;
++            if(!length.from_token(tok, f_number | f_percentage) || length.is_predefined())
++            {
++                return false;
++            }
++            out = length.has_percentage() ? static_cast<float>(length.calc_percent(1_px)) : length.val();
++            return true;
++        };
++        const auto step = [&steps](const css_length& x, const css_length& y, float a = 1, float b = 0, float c = 0,
++                                   float d = 1, float face = 1) {
++            steps.push_back(x);
++            steps.push_back(y);
++            for(const float v : {a, b, c, d, face})
++            {
++                steps.emplace_back(v, css_units_px);
++            }
++        };
++        const css_length zero(0);
++        // Turned about an axis other than the one towards the viewer, it is seen narrower.
++        const auto turn = [&](float x, float y, float z, float angle) {
++            const float c = std::cos(angle * degree), s = std::sin(angle * degree);
++            const float length = std::sqrt(x * x + y * y + z * z);
++            if(length <= 0)
++            {
++                step(zero, zero);
++                return;
++            }
++            x /= length, y /= length, z /= length;
++            step(zero, zero, c + x * x * (1 - c), x * y * (1 - c) + z * s, x * y * (1 - c) - z * s, c + y * y * (1 - c),
++                 c + z * z * (1 - c) < -1e-4f ? -1.0f : 1.0f);
++        };
++
++        if(name == _translate_)
++        {
++            css_length x(0), y(0);
++            if(value.empty() || value.size() > 3 || !x.from_token(value[0], f_length_percentage) ||
++               (value.size() > 1 && !y.from_token(value[1], f_length_percentage)))
++            {
++                return false;
++            }
++            step(x, y);
++            return true;
++        }
++        if(name == _scale_)
++        {
++            float x = 1, y = 1;
++            if(value.empty() || value.size() > 3 || !number(value[0], x) || (value.size() > 1 && !number(value[1], y)))
++            {
++                return false;
++            }
++            step(zero, zero, x, 0, 0, value.size() > 1 ? y : x);
++            return true;
++        }
++        if(name == _rotate_)
++        {
++            float x = 0, y = 0, z = 1, angle = 0;
++            if(value.size() == 2 && is_one_of(value[0].ident(), "x", "y", "z"))
++            {
++                const std::string axis = value[0].ident();
++                x = axis == "x", y = axis == "y", z = axis == "z";
++            } else if(value.size() == 4)
++            {
++                if(!number(value[0], x) || !number(value[1], y) || !number(value[2], z))
++                {
++                    return false;
++                }
++            } else if(value.size() != 1)
++            {
++                return false;
++            }
++            if(!parse_angle(value.back(), angle))
++            {
++                return false;
++            }
++            turn(x, y, z, angle);
++            return true;
++        }
++
++        for(const auto& function : value)
++        {
++            if(function.type != CV_FUNCTION)
++            {
++                return false;
++            }
++            const auto       function_name = lowcase(function.name());
++            css_token_vector args; // without the commas
++            for(size_t i = 0; i < function.value.size(); i++)
++            {
++                if(i % 2 == 0)
++                {
++                    args.push_back(function.value[i]);
++                } else if(function.value[i].type != COMMA)
++                {
++                    return false;
++                }
++            }
++            std::vector<float> n(args.size(), 0.0f);
++            const auto         numbers = [&](size_t from, size_t to) {
++                for(size_t i = from; i < to; i++)
++                {
++                    if(i >= args.size() || !number(args[i], n[i]))
++                    {
++                        return false;
++                    }
++                }
++                return true;
++            };
++            const auto count = args.size();
++            css_length x(0), y(0);
++            float      angle = 0, angle2 = 0;
++            if(function_name == "translate" || function_name == "translate3d")
++            {
++                const bool all = function_name == "translate3d";
++                if((all ? count != 3 : count != 1 && count != 2) || !x.from_token(args[0], f_length_percentage) ||
++                   (count > 1 && !y.from_token(args[1], f_length_percentage)))
++                {
++                    return false;
++                }
++                step(x, y);
++            } else if(function_name == "translatex" || function_name == "translatey")
++            {
++                if(count != 1 ||
++                   !(function_name == "translatex" ? x : y).from_token(args[0], f_length_percentage))
++                {
++                    return false;
++                }
++                step(x, y);
++            } else if(function_name == "matrix")
++            {
++                if(count != 6 || !numbers(0, 6))
++                {
++                    return false;
++                }
++                step(css_length(n[4], css_units_px), css_length(n[5], css_units_px), n[0], n[1], n[2], n[3]);
++            } else if(function_name == "matrix3d")
++            {
++                if(count != 16 || !numbers(0, 16))
++                {
++                    return false;
++                }
++                step(css_length(n[12], css_units_px), css_length(n[13], css_units_px), n[0], n[1], n[4], n[5],
++                     n[10] < 0 ? -1.0f : 1.0f);
++            } else if(function_name == "scale")
++            {
++                if((count != 1 && count != 2) || !numbers(0, count))
++                {
++                    return false;
++                }
++                step(zero, zero, n[0], 0, 0, n[count - 1]);
++            } else if(function_name == "scale3d")
++            {
++                if(count != 3 || !numbers(0, 3))
++                {
++                    return false;
++                }
++                step(zero, zero, n[0], 0, 0, n[1]);
++            } else if(function_name == "scalex" || function_name == "scaley")
++            {
++                if(count != 1 || !numbers(0, 1))
++                {
++                    return false;
++                }
++                step(zero, zero, function_name == "scalex" ? n[0] : 1, 0, 0, function_name == "scaley" ? n[0] : 1);
++            } else if(is_one_of(function_name, "rotate", "rotatez", "rotatex", "rotatey"))
++            {
++                if(count != 1 || !parse_angle(args[0], angle))
++                {
++                    return false;
++                }
++                turn(function_name == "rotatex", function_name == "rotatey",
++                     is_one_of(function_name, "rotate", "rotatez"), angle);
++            } else if(function_name == "rotate3d")
++            {
++                if(count != 4 || !numbers(0, 3) || !parse_angle(args[3], angle))
++                {
++                    return false;
++                }
++                turn(n[0], n[1], n[2], angle);
++            } else if(is_one_of(function_name, "skew", "skewx", "skewy"))
++            {
++                if(count < 1 || count > (function_name == "skew" ? 2U : 1U) || !parse_angle(args[0], angle) ||
++                   (count > 1 && !parse_angle(args[1], angle2)))
++                {
++                    return false;
++                }
++                if(function_name == "skewy")
++                {
++                    std::swap(angle, angle2);
++                }
++                step(zero, zero, 1, std::tan(angle2 * degree), std::tan(angle * degree), 1);
++            } else if(is_one_of(function_name, "translatez", "scalez", "perspective"))
++            {
++                step(zero, zero); // (nothing comes nearer: there is no perspective)
++            } else
++            {
++                return false;
++            }
++        }
++        return true;
++    }
++
+     void style::add_property(string_id name, const css_token_vector& value, const std::string& baseurl, bool important,
+                              document_container* container)
+     {
+@@ -612,70 +821,52 @@
+             }
+ 
+         case _transform_:
++        case _translate_:
++        case _rotate_:
++        case _scale_:
++            {
++                length_vector steps;
++                if(!is_one_of(ident, "none", "initial", "unset") && !parse_transform(name, value, steps))
++                {
++                    return;
++                }
++                add_parsed_property(name, property_value(steps, important));
++                return;
++            }
++
++        case _transform_origin_:
+             {
+-                length_vector translations;
+-                if(!is_one_of(ident, "none", "initial", "unset"))
++                // <x> <y>? <z>?, or the keywords in any order
++                length_vector origin{css_length(50, css_units_percentage), css_length(50, css_units_percentage)};
++                if(value.empty() || value.size() > 3)
++                {
++                    return;
++                }
++                for(size_t i = 0; i < value.size() && i < 2; i++)
+                 {
+-                    for(const auto& function : value)
++                    const std::string word = value[i].ident();
++                    if(is_one_of(word, "left", "right"))
+                     {
+-                        if(function.type != CV_FUNCTION)
+-                        {
+-                            return;
+-                        }
+-                        const auto  function_name = lowcase(function.name());
+-                        const auto& args          = function.value;
+-                        css_length  x(0), y(0);
+-                        if(function_name == "translate")
+-                        {
+-                            if(args.size() != 1 && (args.size() != 3 || args[1].type != COMMA))
+-                            {
+-                                return;
+-                            }
+-                            if(!x.from_token(args[0], f_length_percentage) ||
+-                               (args.size() == 3 && !y.from_token(args[2], f_length_percentage)))
+-                            {
+-                                return;
+-                            }
+-                        } else if(function_name == "translatex" || function_name == "translatey")
+-                        {
+-                            if(args.size() != 1 ||
+-                               !(function_name == "translatex" ? x : y).from_token(args[0], f_length_percentage))
+-                            {
+-                                return;
+-                            }
+-                        } else if(function_name == "translate3d")
+-                        {
+-                            if(args.size() != 5 || !x.from_token(args[0], f_length_percentage) ||
+-                               !y.from_token(args[2], f_length_percentage))
+-                            {
+-                                return;
+-                            }
+-                        } else if(function_name == "matrix" || function_name == "matrix3d")
+-                        {
+-                            // Only its translation: the numbers before the last, and for 3D the last but one.
+-                            const size_t count = function_name == "matrix" ? 6 : 16;
+-                            const size_t at    = function_name == "matrix" ? 4 : 12;
+-                            if(args.size() != 2 * count - 1 || args[2 * at].type != NUMBER || args[2 * at + 2].type != NUMBER)
+-                            {
+-                                return;
+-                            }
+-                            x = css_length(static_cast<float>(args[2 * at].n.number), css_units_px);
+-                            y = css_length(static_cast<float>(args[2 * at + 2].n.number), css_units_px);
+-                        } else if(!is_one_of(function_name, "translatez", "scale", "scalex", "scaley", "scalez", "scale3d",
+-                                             "rotate", "rotatex", "rotatey", "rotatez", "rotate3d", "skew", "skewx",
+-                                             "skewy", "perspective"))
+-                        {
+-                            return;
+-                        }
+-                        // (Sizes and turns are not drawn; the box is still moved by what else there is, and is a
+-                        // stacking context and a containing block as with any transform.)
+-                        translations.push_back(x);
+-                        translations.push_back(y);
++                        origin[0] = css_length(word == "left" ? 0.0f : 100.0f, css_units_percentage);
++                    } else if(is_one_of(word, "top", "bottom"))
++                    {
++                        origin[1] = css_length(word == "top" ? 0.0f : 100.0f, css_units_percentage);
++                    } else if(!is_one_of(word, "center", "initial", "unset") &&
++                              !origin[i].from_token(value[i], f_length_percentage))
++                    {
++                        return;
+                     }
+                 }
+-                add_parsed_property(name, property_value(translations, important));
++                add_parsed_property(name, property_value(origin, important));
+                 return;
+             }
++
++        case _backface_visibility_:
++            if(is_one_of(ident, "visible", "hidden", "initial", "unset"))
++            {
++                add_parsed_property(name, property_value(std::string(ident == "hidden" ? "hidden" : ""), important));
++            }
++            return;
+             //  =============================  SINGLE KEYWORD  =============================
+ 
+         case _display_:

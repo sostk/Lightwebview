@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0}div{position:absolute}</style>
+<div id=a style="left:100px;top:100px;width:80px;height:40px;transform:rotate(90deg)"><div id=a1 style="left:0;top:0;width:20px;height:20px"></div></div>
+<div id=b style="left:300px;top:100px;width:80px;height:40px;transform:scale(2)"><div id=b1 style="left:60px;top:20px;width:20px;height:20px;transform:rotate(45deg)"></div></div>
+<div id=c style="left:500px;top:100px;width:80px;height:40px;transform:translate(50%,10px) scale(.5);transform-origin:left top"></div>
+<div id=d style="left:700px;top:100px;width:80px;height:40px;transform:scale(0)"></div>
+<div id=e style="left:900px;top:100px;width:80px;height:40px;transform:rotateY(180deg) skewX(20deg)"></div>
+<div id=f style="left:100px;top:300px;width:80px;height:40px;rotate:-90deg;scale:2 1;translate:10px"></div>
+<script>
+const R=(v)=>Math.round(v*10)/10;
+for(const e of document.querySelectorAll('div')){const r=e.getBoundingClientRect(),t=getComputedStyle(e).transform;console.log(e.id,R(r.x),R(r.y),R(r.width),R(r.height),e.offsetWidth,e.offsetHeight,e.id==='e'?'':t==='none'?t:t.replace(/-?[\d.e-]+/g,(n)=>R(+n)+0),getComputedStyle(e).transformOrigin)}
+for(const [x,y] of [[145,85],[105,120],[155,85],[262,85],[418,158],[418,174],[525,125],[575,140],[590,140],[740,120],[100,320],[150,250],[150,365]]){const h=document.elementFromPoint(x,y);console.log(x,y,h&&(h.id||h.localName))}
+</script>

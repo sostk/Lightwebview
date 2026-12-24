@@ -553,7 +553,7 @@
   // Layout: nothing is laid out; elements report a plausible box so visibility checks pass.
   const rect = (el) => {
     const r = el instanceof Node ? native.layoutRect(el) : null;
-    if (r) return new DOMRect(r[0], r[1], r[2], r[3]);
+    if (r) return new DOMRect(r[12], r[13], r[14], r[15]);
     const tag = el.localName;
     const big = tag === 'html' || tag === 'body' || tag === 'video' || tag === 'iframe';
     const w = big ? 1280 : 100, h = big ? 720 : 20;
@@ -582,7 +582,7 @@
   value(E, 'getBoundingClientRect', function () { return rect(this); });
   value(E, 'getClientRects', function () { const r = rect(this); return listOf(r.width || r.height ? [r] : []); });
   // What layoutRect gives: x, y, w, h (border box, in the viewport), the borders (left, top, right, bottom), the
-  // size of what is inside, positioned, fixed. Null when nothing is laid out: rect()'s made-up box then.
+  // size of what is inside, positioned, fixed, then the box as transforms turn and scale it. Null when nothing is laid out: rect()'s made-up box then.
   const rounded = (f, g) => function () { const b = native.layoutRect(this); return Math.round(b ? f.call(this, b) : g ? g(rect(this)) : 0); };
   const isRoot = (el) => el === el.ownerDocument.documentElement;
   define(E, 'offsetWidth', rounded((b) => b[2], (r) => r.width));

@@ -1243,7 +1243,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const auto r = b->layout_box(f, n);
             JSValue a = JS_NewArray(ctx);
             uint32_t i = 0;
-            for (double v : {r.x, r.y, r.w, r.h, r.left, r.top, r.right, r.bottom, r.scroll_w, r.scroll_h, r.positioned ? 1.0 : 0.0, r.fixed ? 1.0 : 0.0})
+            for (double v : {r.x, r.y, r.w, r.h, r.left, r.top, r.right, r.bottom, r.scroll_w, r.scroll_h, r.positioned ? 1.0 : 0.0, r.fixed ? 1.0 : 0.0, r.shaped[0], r.shaped[1], r.shaped[2], r.shaped[3]})
                 JS_SetPropertyUint32(ctx, a, i++, JS_NewFloat64(ctx, v));
             return a;
         }
