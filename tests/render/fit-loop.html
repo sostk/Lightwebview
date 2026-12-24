@@ -1,0 +1,14 @@
+<!DOCTYPE html><meta charset="utf-8"><title>A menu that hides items until the rest fits, on a big page</title>
+<style>body{margin:0}.bar{display:flex;width:600px}.left{display:flex;flex:none}.in{display:contents}.it{width:50px;height:20px}</style>
+<div class="bar"><div class="left" id="l"><div class="in" id="n"></div></div></div><div id="big"></div>
+<script>
+for(let i=0;i<40;i++){const e=document.createElement('div');e.className='it';e.textContent=i;n.append(e)}
+let h='';for(let i=0;i<2500;i++)h+='<p>some <b>words</b> of <i>text</i> '+i+'</p>';big.innerHTML=h;
+const w=()=>l.getBoundingClientRect().width,k=[...n.children];
+addEventListener('load',()=>{
+  // Others have used up what time there is for layouts within scripts.
+  for(let i=0;i<60;i++){big.firstChild.style.height=(20+i)+'px';big.children[i+5].getBoundingClientRect()}
+  let u=w(),m=0;while(u>600&&m<k.length){k[k.length-1-m].style.display='none';m++;u=w()}
+  console.log('hidden '+m+' width '+u);
+  k.forEach(e=>e.style.display='block');setTimeout(()=>console.log('all '+w()),50)});
+</script>

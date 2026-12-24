@@ -419,8 +419,14 @@ struct Page::Impl {
     FontInfo list_font_info[2];
     // Before a script reads a box: the layout brought up to date with what it changed. A page that changes and
     // measures in turns would spend all its time here: past a share of the time it gets the last layout.
-    void lay_out_for_script(Frame *f);
-    double script_layout_ms = 400;  // that may still be spent
+    // One that measures the same box (asked) again waits for it to change, as a menu that hides items until the
+    // rest fits: it gets a new layout, up to kAsked in a turn, or it would go on to the end for nothing.
+    void lay_out_for_script(Frame *f, lxb_dom_node_t *asked = nullptr);
+    static constexpr int kAsked = 40;
+    std::map<lxb_dom_node_t *, int> asked_boxes;  // in this turn, by the layouts they were given
+    // (Menus hide items one by one until the rest fits, which on a big page is some fifteen layouts.)
+    static constexpr double kScriptLayout = 1500;
+    double script_layout_ms = kScriptLayout;  // that may still be spent
     std::chrono::steady_clock::time_point script_layout_at{};
     bool made_for_script = false;   // a display list update() has not told of yet
     bool in_script = false;
@@ -4799,7 +4805,7 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
     Impl *p = impl_.get();
     p->page = this;
     p->b.layout_box = [p](Frame *f, lxb_dom_node_t *n) {
-        p->lay_out_for_script(f);
+        p->lay_out_for_script(f, n);
         Browser::Impl::LayoutBox out;
         double r[4];
         auto it = p->views.find(f);
@@ -5022,21 +5028,23 @@ Page::~Page() {
     impl_->b.visible_box = nullptr;
 }
 
-void Page::Impl::lay_out_for_script(Frame *f) {
+void Page::Impl::lay_out_for_script(Frame *f, lxb_dom_node_t *asked) {
     if (in_script || f == nullptr || f->doc == nullptr || b.main == nullptr || b.main->doc == nullptr) return;
     auto v = views.find(f);
     const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && seen_focus == b.focus_version && !relayout && v != views.end();
     if (current) return;
     const auto t0 = std::chrono::steady_clock::now();
-    script_layout_ms = std::min(400.0, script_layout_ms + std::chrono::duration<double, std::milli>(t0 - script_layout_at).count() / 4);
+    script_layout_ms = std::min(kScriptLayout, script_layout_ms + std::chrono::duration<double, std::milli>(t0 - script_layout_at).count() / 6);
     script_layout_at = t0;
-    if (script_layout_ms <= 0) return;
+    if (script_layout_ms <= 0 && (asked == nullptr || asked_boxes[asked] < 2)) return;
     in_script = true;
     if (page->update()) made_for_script = true;
     in_script = false;
-    script_layout_ms -= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // A build of the whole page, which there would be anyway, counts as a layout does.
+    script_layout_ms -= std::min(100.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
+    if (asked != nullptr && ++asked_boxes[asked] > kAsked) asked = nullptr;
 // What was of the document before goes.
 void Page::Impl::begin_document() {
     Impl &p = *this;
@@ -5093,6 +5101,7 @@ bool Page::update() {
         ++p.fonts_version;
         for (auto &[f, v] : p.views) v->fonts_changed();
         p.relayout = true;
+    if (!p.in_script) p.asked_boxes.clear();
     }
     if (p.seen_epoch != p.b.epoch) p.begin_document();
     // As browsers do: the page that was there stays on the screen until this one's styles have come.
