@@ -3019,10 +3019,33 @@
   };
   W('navigator', navigator);
   // EME's interfaces, which players' polyfills and checks expect to find; with no key system, none is made
-  class MediaKeySystemAccess { constructor() { illegal(); } }
-  class MediaKeys { constructor() { illegal(); } }
-  class MediaKeySession extends EventTarget { constructor() { super(); illegal(); } }
-  class MediaKeyStatusMap { constructor() { illegal(); } }
+  // (their methods are looked for as well: Vimeo's player takes a browser without them for one it cannot run in).
+  class MediaKeySystemAccess {
+    constructor() { illegal(); }
+    get keySystem() { return illegal(); }
+    getConfiguration() { return illegal(); }
+    createMediaKeys() { return illegal(); }
+  }
+  class MediaKeys {
+    constructor() { illegal(); }
+    createSession() { return illegal(); }
+    setServerCertificate() { return illegal(); }
+    getStatusForPolicy() { return illegal(); }
+  }
+  class MediaKeySession extends EventTarget {
+    constructor() { super(); illegal(); }
+    generateRequest() { return illegal(); }
+    load() { return illegal(); }
+    update() { return illegal(); }
+    close() { return illegal(); }
+    remove() { return illegal(); }
+  }
+  class MediaKeyStatusMap {
+    constructor() { illegal(); }
+    get size() { return illegal(); }
+    get() { return illegal(); }
+    has() { return illegal(); }
+  }
   class MediaKeyMessageEvent extends Event {
     constructor(type, init = {}) { super(type, init); Object.assign(of(this), { messageType: init.messageType || 'license-request', message: init.message || new ArrayBuffer(0) }); }
   }
