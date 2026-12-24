@@ -1,0 +1,39 @@
+An auto height between opposing insets is definite for the percentages in it; gradients of one color
+
+--- a/src/gradient.cpp
++++ b/src/gradient.cpp
+@@ -226,7 +226,7 @@
+     template <class T> // T == css_length or float
+     bool parse_color_stop_list(const std::vector<css_token_vector>& list, gradient& grad, document_container* container)
+     {
+-        if(list.size() < 2) // at least two color-stops must be present
++        if(list.empty())
+         {
+             return false;
+         }
+@@ -235,6 +235,11 @@
+         {
+             return false;
+         }
++        // CSS Images 4: a single color stop is a picture of that color
++        if(list.size() == 1 && grad.m_colors.size() == 1)
++        {
++            grad.m_colors.push_back(grad.m_colors[0]);
++        }
+ 
+         // [ <color-hint>? , <color-stop> ]#
+         for(size_t i = 1; i < list.size(); i++)
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -1572,7 +1572,10 @@
+         position pos     = el->m_pos;
+         auto     context = containing_block_size.new_width(el->m_pos.width + el->box_sizing_width(),
+                                                            containing_block_context::size_mode_exact_width);
+-        if(el->src_el()->centers_in_flow_content())
++        // An auto height between opposing insets is definite: percentage heights inside resolve against it.
++        const bool stretched_height = el_height.is_predefined() && !css_top.is_predefined() &&
++                                      !css_bottom.is_predefined() && !el->src_el()->is_replaced();
++        if(stretched_height || el->src_el()->centers_in_flow_content())
+         {
+             // Center content in the height resolved from opposing insets.
+             context.height     = {el->m_pos.height + el->box_sizing_height(),
