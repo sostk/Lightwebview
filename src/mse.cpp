@@ -134,7 +134,8 @@ bool MseParser::feed(const std::string &data, std::vector<std::shared_ptr<MseSeg
 
 void MseParser::parse_moov(const std::string &box) {
     std::vector<Mp4Track> found;
-    std::vector<std::pair<uint32_t, uint32_t>> trex;  // track id, default sample duration
+    struct Defaults { uint32_t id, duration, flags; };
+    std::vector<Defaults> trex;
     size_t header = 0;
     box_size(bytes(box), box.size(), &header);
     children(bytes(box) + header, box.size() - header, [&](const std::string &type, const unsigned char *b, size_t n) {
@@ -155,13 +156,15 @@ void MseParser::parse_moov(const std::string &box) {
             found.push_back(t);
         } else if (type == "mvex") {
             children(b, n, [&](const std::string &ty, const unsigned char *c, size_t m) {
-                if (ty == "trex" && m >= 24) trex.emplace_back(u32(c + 4), u32(c + 12));
+                if (ty == "trex" && m >= 24) trex.push_back({u32(c + 4), u32(c + 12), u32(c + 20)});
             });
         }
     });
     for (Mp4Track &t : found) {
-        for (const auto &[id, dur] : trex) {
-            if (id == t.id) t.default_duration = dur;
+        for (const Defaults &d : trex) {
+            if (d.id != t.id) continue;
+            t.default_duration = d.duration;
+            t.default_flags = d.flags;
         }
         // A new init segment of the same stream (another quality) continues its timeline.
         for (const Mp4Track &old : tracks_) {
@@ -238,14 +241,18 @@ std::string MseParser::shift_moof(const std::string &box) const {
     return out;
 }
 
-bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
-    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+bool MseParser::parse_moof(const std::string &box, MseSegment *seg) {
+    constexpr uint32_t kNotSync = 0x10000;
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo, dlo = lo, dhi = -lo;
+    bool key = true;
     size_t header = 0;
     box_size(bytes(box), box.size(), &header);
     children(bytes(box) + header, box.size() - header, [&](const std::string &type, const unsigned char *b, size_t n) {
         if (type != "traf") return;
         Mp4Track *track = tracks_.empty() ? nullptr : &tracks_[0];
         uint32_t default_duration = track != nullptr ? track->default_duration : 0;
+        uint32_t default_flags = track != nullptr ? track->default_flags : 0;
+        bool first_sample = true;
         bool have_base = false;
         uint64_t base = 0;
         int64_t t = 0, first = std::numeric_limits<int64_t>::max(), last = std::numeric_limits<int64_t>::min();
@@ -256,11 +263,17 @@ bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
                 for (Mp4Track &tr : tracks_) {
                     if (tr.id == id) track = &tr;
                 }
-                if (track != nullptr) default_duration = track->default_duration;
+                if (track != nullptr) {
+                    default_duration = track->default_duration;
+                    default_flags = track->default_flags;
+                }
                 size_t at = 8;
                 if (flags & 0x1) at += 8;
                 if (flags & 0x2) at += 4;
                 if ((flags & 0x8) && at + 4 <= m) default_duration = u32(c + at);
+                if (flags & 0x8) at += 4;
+                if (flags & 0x10) at += 4;
+                if ((flags & 0x20) && at + 4 <= m) default_flags = u32(c + at);
             } else if (ty == "tfdt" && m >= 8) {
                 base = c[0] == 1 && m >= 12 ? u64(c + 4) : u32(c + 4);
                 have_base = true;
@@ -275,7 +288,11 @@ bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
                 const uint32_t count = u32(c + 4);
                 size_t at = 8;
                 if (flags & 0x1) at += 4;
-                if (flags & 0x4) at += 4;
+                uint32_t first_flags = default_flags;
+                if (flags & 0x4) {
+                    if (at + 4 <= m) first_flags = u32(c + at);
+                    at += 4;
+                }
                 const size_t each = ((flags & 0x100) ? 4 : 0) + ((flags & 0x200) ? 4 : 0) + ((flags & 0x400) ? 4 : 0) +
                                     ((flags & 0x800) ? 4 : 0);
                 for (uint32_t i = 0; i < count && at + each <= m; i++) {
@@ -283,7 +300,15 @@ bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
                     int64_t cto = 0;
                     if (flags & 0x100) { dur = u32(c + at); at += 4; }
                     if (flags & 0x200) at += 4;
-                    if (flags & 0x400) at += 4;
+                    if (flags & 0x400) {
+                        if (i == 0 && !(flags & 0x4)) first_flags = u32(c + at);
+                        at += 4;
+                    }
+                    if (first_sample) {
+                        if (first_flags & kNotSync) key = false;
+                        if (track != nullptr) dlo = std::min(dlo, static_cast<double>(t) / track->timescale);
+                        first_sample = false;
+                    }
                     if (flags & 0x800) {
                         const uint32_t v = u32(c + at);
                         cto = version == 1 ? static_cast<int32_t>(v) : static_cast<int64_t>(v);
@@ -299,11 +324,15 @@ bool MseParser::parse_moof(const std::string &box, double *start, double *end) {
         const double ts = track->timescale;
         lo = std::min(lo, first / ts);
         hi = std::max(hi, last / ts);
+        dhi = std::max(dhi, t / ts);
         track->next = t / ts;
     });
     if (!(lo <= hi)) return false;
-    *start = lo;
-    *end = hi;
+    seg->start = lo;
+    seg->end = hi;
+    seg->decode = dlo;
+    seg->decode_end = dhi;
+    seg->key = key;
     return true;
 }
 
@@ -336,7 +365,7 @@ bool MseParser::feed_mp4(std::vector<std::shared_ptr<MseSegment>> *out, std::str
                 return false;
             }
             const std::string moof = shift_moof(box);
-            if (!parse_moof(moof, &moof_start_, &moof_end_)) {
+            if (!parse_moof(moof, &moof_)) {
                 *error = "moof without samples";
                 return false;
             }
@@ -345,10 +374,8 @@ bool MseParser::feed_mp4(std::vector<std::shared_ptr<MseSegment>> *out, std::str
         } else if (type == "mdat") {
             if (!have_moof_) continue;  // no fragment to go with
             media_ += box;
-            auto seg = std::make_shared<MseSegment>();
+            auto seg = std::make_shared<MseSegment>(moof_);
             seg->init_serial = init_serial_;
-            seg->start = moof_start_;
-            seg->end = moof_end_;
             seg->bytes = std::move(media_);
             media_.clear();
             have_moof_ = false;
@@ -477,6 +504,8 @@ bool MseParser::feed_webm(std::vector<std::shared_ptr<MseSegment>> *out, std::st
             }
             auto seg = std::make_shared<MseSegment>();
             if (!parse_cluster(content, &seg->start, &seg->end)) continue;  // no frames
+            seg->decode = seg->start;
+            seg->decode_end = seg->end;
             seg->init_serial = init_serial_;
             seg->bytes = element;
             out->push_back(std::move(seg));

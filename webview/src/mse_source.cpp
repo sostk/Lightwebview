@@ -53,13 +53,13 @@ std::string mime_param(const std::string &mime, const std::string &name) {
 // The bytes of one buffer for its demuxer: the initialisation segment, then media segments in time order.
 class MseSource::Reader final : public wnk::net::ByteReader {
  public:
-    Reader(MseSource *owner, int buffer, double at) : owner_(owner), buffer_(buffer), at_(at) {}
+    Reader(MseSource *owner, int buffer, double at, bool exact) : owner_(owner), buffer_(buffer), at_(at), exact_(exact) {}
 
     int64_t read(void *dst, size_t n) override {
         while (pos_ >= chunk_.size()) {
             if (finished_) return 0;
             std::string bytes;
-            const Next next = owner_->next_segment(buffer_, !started_, at_, &serial_, &cursor_, &bytes, &stop_);
+            const Next next = owner_->next_segment(buffer_, !started_, at_, exact_, &serial_, &cursor_, &bytes, &stop_);
             if (next == Next::Interrupted) {
                 error_ = wnk::net::NetError::Cancelled;
                 return -1;
@@ -99,6 +99,7 @@ class MseSource::Reader final : public wnk::net::ByteReader {
     MseSource *owner_;
     int buffer_;
     double at_;
+    bool exact_;  // at_ is where a segment starts in decoding order
     int serial_ = 0;
     double cursor_ = 0;
     bool started_ = false, finished_ = false, switched_ = false;
@@ -174,7 +175,15 @@ void MseSource::append(int buffer, std::shared_ptr<const MseSegment> seg) {
         if (buffer < 0 || static_cast<size_t>(buffer) >= stores_.size()) return;
         Store &s = stores_[static_cast<size_t>(buffer)];
         if (seg->init) {
-            s.inits[seg->init_serial] = std::move(seg);
+            // Some streams send the same one again before each segment: it changes nothing.
+            const int serial = seg->init_serial;
+            for (const auto &[n, had] : s.inits) {
+                if (had->bytes == seg->bytes) {
+                    seg = had;
+                    break;
+                }
+            }
+            s.inits[serial] = std::move(seg);
         } else {
             // As the engine does (MseBufferInfo::add): it replaces what it overlaps.
             s.media.erase(std::remove_if(s.media.begin(), s.media.end(),
@@ -183,8 +192,8 @@ void MseSource::append(int buffer, std::shared_ptr<const MseSegment> seg) {
                                              return mid >= seg->start && mid < seg->end;
                                          }),
                           s.media.end());
-            auto pos = std::lower_bound(s.media.begin(), s.media.end(), seg->start,
-                                        [](const std::shared_ptr<const MseSegment> &o, double v) { return o->start < v; });
+            auto pos = std::lower_bound(s.media.begin(), s.media.end(), seg->decode,
+                                        [](const std::shared_ptr<const MseSegment> &o, double v) { return o->decode < v; });
             s.media.insert(pos, std::move(seg));
         }
     }
@@ -215,47 +224,51 @@ void MseSource::set_ended(bool ended) {
     cv_.notify_all();
 }
 
-MseSource::Next MseSource::next_segment(int buffer, bool first, double at, int *serial, double *cursor, std::string *bytes,
+MseSource::Next MseSource::next_segment(int buffer, bool first, double at, bool exact, int *serial, double *cursor, std::string *bytes,
                                         const std::atomic<bool> *stop) {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
         if (interrupted_ || stop->load()) return Next::Interrupted;
         const Store &s = stores_[static_cast<size_t>(buffer)];
-        std::shared_ptr<const MseSegment> pick;
-        if (first) {
+        const auto &media = s.media;
+        size_t pick = media.size();
+        if (first && exact) {
+            // Carrying on in a new demuxer at the segment that needed it.
+            for (pick = 0; pick < media.size() && media[pick]->decode < at - 0.0005;) pick++;
+        } else if (first) {
             // The segment holding `at` (the latest that starts by it), else one starting just after.
-            for (const auto &m : s.media) {
-                if (m->start <= at + 0.25 && m->end > at) pick = m;
+            for (size_t i = 0; i < media.size(); i++) {
+                if (media[i]->start <= at + 0.001 && media[i]->end > at) pick = i;
             }
-            if (!pick) {
-                for (const auto &m : s.media) {
-                    if (m->start >= at && m->start < at + 1.0) {
-                        pick = m;
-                        break;
-                    }
-                }
+            for (size_t i = 0; i < media.size() && pick == media.size(); i++) {
+                if (media[i]->start >= at && media[i]->start < at + 1.0) pick = i;
             }
-            if (pick) {
-                auto init = s.inits.find(pick->init_serial);
-                if (init != s.inits.end()) {
-                    *serial = pick->init_serial;
-                    *bytes = init->second->bytes + pick->bytes;
-                    *cursor = pick->end;
-                    return Next::Segment;
-                }
-            }
-        } else {
-            // The next in time; one that starts well before the cursor replaced what was played.
-            for (const auto &m : s.media) {
-                if (m->end > *cursor + 0.001 && m->start >= *cursor - 0.25) {
-                    pick = m;
+            // Segments can be of a frame each: from the key frame its own needs, if it is still there.
+            for (size_t i = pick; i < media.size(); i--) {
+                if (media[i]->key) {
+                    pick = i;
                     break;
                 }
+                if (i == 0 || media[i - 1]->decode_end < media[i]->decode - 0.1) break;
             }
-            if (pick) {
-                if (pick->init_serial != *serial) return Next::Switch;
-                *bytes = pick->bytes;
-                *cursor = pick->end;
+        } else {
+            // The next to decode; one that starts well before the cursor replaced what was played.
+            for (pick = 0; pick < media.size(); pick++) {
+                if (media[pick]->decode_end > *cursor + 0.001 && media[pick]->decode >= *cursor - 0.25) break;
+            }
+        }
+        if (pick < media.size()) {
+            const MseSegment &m = *media[pick];
+            const auto init = s.inits.find(m.init_serial), last = s.inits.find(*serial);
+            const bool same = !first && init != s.inits.end() && last != s.inits.end() && init->second == last->second;
+            if (!first && !same) {
+                *cursor = m.decode;
+                return Next::Switch;
+            }
+            if (init != s.inits.end()) {
+                *serial = m.init_serial;
+                *bytes = first ? init->second->bytes + m.bytes : m.bytes;
+                *cursor = m.decode_end;
                 return Next::Segment;
             }
         }
@@ -264,13 +277,13 @@ MseSource::Next MseSource::next_segment(int buffer, bool first, double at, int *
     }
 }
 
-bool MseSource::open_lane(Lane &lane, double at, std::string *error) {
+bool MseSource::open_lane(Lane &lane, double at, std::string *error, bool exact) {
     lane.source.reset();
     lane.has_packet = false;
     lane.done = false;
     auto source = std::make_unique<FfmpegSource>();
     source->set_time_origin(0);  // the segments' own times
-    auto reader = std::make_unique<Reader>(this, lane.buffer, at);
+    auto reader = std::make_unique<Reader>(this, lane.buffer, at, exact);
     lane.reader = reader.get();
     bool webm = false;
     {
@@ -373,7 +386,7 @@ MediaSource::Read MseSource::read(Packet *out, std::string *error) {
                     if (lane.reader->switched()) {
                         const double at = lane.reader->cursor();
                         WNK_LOGI(kCat, "buffer %d: new initialisation segment at %.3f s", lane.buffer, at);
-                        if (!open_lane(lane, at, error)) return interrupted_ ? Read::Interrupted : Read::Error;
+                        if (!open_lane(lane, at, error, true)) return interrupted_ ? Read::Interrupted : Read::Error;
                     } else {
                         lane.done = true;
                     }

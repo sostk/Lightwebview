@@ -53,6 +53,10 @@ struct MseSegment {
     bool init = false;
     int init_serial = 0;       // media segments: the init segment (counted from 1 per buffer) they follow
     double start = 0, end = 0;  // media segments: seconds
+    // Its place in decoding order: a segment may hold one frame (live streams), and frames are not decoded
+    // in the order they are shown. key: it starts with a frame that needs no other.
+    double decode = 0, decode_end = 0;
+    bool key = true;
     std::string bytes;
 };
 

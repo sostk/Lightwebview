@@ -31,7 +31,7 @@ class MseParser {
     bool feed_mp4(std::vector<std::shared_ptr<MseSegment>> *out, std::string *error);
     bool feed_webm(std::vector<std::shared_ptr<MseSegment>> *out, std::string *error);
     void parse_moov(const std::string &box);
-    bool parse_moof(const std::string &box, double *start, double *end);
+    bool parse_moof(const std::string &box, MseSegment *seg);
     std::string shift_moof(const std::string &box) const;  // timestampOffset applied to its tfdt boxes
     bool parse_cluster(const std::string &body, double *start, double *end);
 
@@ -43,11 +43,11 @@ class MseParser {
     std::string init_;    // ftyp so far
     std::string media_;   // [styp] [emsg] moof so far
     bool have_moof_ = false;
-    double moof_start_ = 0, moof_end_ = 0;
+    MseSegment moof_;  // its times
     struct Mp4Track {
         uint32_t id = 0;
         uint32_t timescale = 1000;
-        uint32_t default_duration = 0;
+        uint32_t default_duration = 0, default_flags = 0;
         double next = 0;  // where the next fragment starts without a tfdt (seconds)
     };
     std::vector<Mp4Track> tracks_;

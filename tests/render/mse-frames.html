@@ -1,0 +1,21 @@
+<!DOCTYPE html><meta charset="utf-8"><title>MediaSource: a segment for every frame, as live streams send them</title>
+<style>body{margin:0;background:#888}video{display:block;width:640px;height:360px}</style>
+<video id=v muted></video><script>
+// frames.mp4: a second each of red, green, blue and yellow, with B frames. Its header is sent again before
+// each second, the same at 1 s, another one (a changed date) from 2 s on.
+const v=document.getElementById('v'),m=new MediaSource();v.src=URL.createObjectURL(m);
+m.onsourceopen=async()=>{
+  const b=m.addSourceBuffer('video/mp4; codecs="avc1.64000d"');
+  const d=new Uint8Array(await (await fetch('frames.mp4')).arrayBuffer()),w=new DataView(d.buffer);
+  const init=[],parts=[];let part=[];
+  for(let at=0;at<d.length;){const n=w.getUint32(at),t=String.fromCharCode(...d.subarray(at+4,at+8)),x=d.slice(at,at+n);at+=n;
+    if(t==='ftyp'||t==='moov')init.push(x);else if(t==='moof')part=[x];else if(t==='mdat')parts.push([...part,x])}
+  const other=init.map(x=>x.slice());other[1][8+8+4+7]^=1;
+  const all=[];parts.forEach((p,i)=>{if(i%30===0)all.push(...(i<60?init:other));all.push(...p)});
+  console.log('parts '+parts.length);
+  const next=()=>{const x=all.shift();if(x)b.appendBuffer(x);else{m.endOfStream();ready()}};b.onupdateend=next;next()};
+const ready=()=>{console.log('buffered '+v.buffered.length+' '+v.buffered.end(0).toFixed(1));v.play()};
+v.addEventListener('ended',()=>{console.log('ended '+v.currentTime.toFixed(1));v.currentTime=2.1;v.onseeked=()=>setTimeout(()=>{
+  console.log('at '+v.currentTime.toFixed(1)+' '+v.paused);
+  v.onplaying=()=>{const t=setInterval(()=>{if(v.currentTime>2.3){clearInterval(t);v.pause();console.log('held '+(v.currentTime<2.9))}},20)};v.play()},500)});
+</script>

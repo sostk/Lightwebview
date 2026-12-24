@@ -59,11 +59,12 @@ class MseSource : public wnk::media::MediaSource {
         std::string mime;
         bool webm = false;
         std::map<int, std::shared_ptr<const MseSegment>> inits;
-        std::vector<std::shared_ptr<const MseSegment>> media;  // by start
+        std::vector<std::shared_ptr<const MseSegment>> media;  // in decoding order
     };
     enum class Next { Segment, Switch, End, Interrupted };
-    // The reader's next bytes: from the segment holding `at` (first) or the one after `cursor`.
-    Next next_segment(int buffer, bool first, double at, int *serial, double *cursor, std::string *bytes,
+    // The reader's next bytes: from the segment holding `at` (first; exact: the one decoded from then) or
+    // the one after `cursor`.
+    Next next_segment(int buffer, bool first, double at, bool exact, int *serial, double *cursor, std::string *bytes,
                       const std::atomic<bool> *stop);
 
     struct Lane {
@@ -75,7 +76,7 @@ class MseSource : public wnk::media::MediaSource {
         bool has_packet = false, done = false;
         wnk::media::Packet packet;
     };
-    bool open_lane(Lane &lane, double at, std::string *error);
+    bool open_lane(Lane &lane, double at, std::string *error, bool exact = false);
 
     std::mutex mutex_;
     std::condition_variable cv_;

@@ -45,6 +45,10 @@ def make_media():
     if not os.path.exists(os.path.join(HERE, "muxed.mp4")):
         ff("-i", "clip.mp4", "-vf", "scale=640:360", "-g", "30", "-c:v", "libx264", "-profile:v", "baseline", "-c:a", "copy",
            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "muxed.mp4")
+    if not os.path.exists(os.path.join(HERE, "frames.mp4")):  # a fragment for each frame
+        ff(*[x for c in ("red", "green", "blue", "yellow") for x in ("-f", "lavfi", "-i", "color=%s:size=320x180:rate=30:duration=1" % c)],
+           "-filter_complex", "concat=n=4,format=yuv420p", "-c:v", "libx264", "-g", "30", "-keyint_min", "30", "-bf", "2", "-b_strategy", "0",
+           "-movflags", "frag_every_frame+empty_moov+default_base_moof", "frames.mp4")
     if not os.path.exists(os.path.join(HERE, "tone.mp3")):
         ff("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame", "tone.mp3")
 
@@ -421,7 +425,7 @@ CASES = [
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     # What these log in Chrome is in the .txt beside them.
-    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers")),
+    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers", "pointer-through", "media-reset")),
     ("masks.html", "wait@1000,wait@500,F13", []),
     ("late-sheets.html", "wait@1000,wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, "late-sheets.txt"), encoding="utf-8")]),
     ("borders.html", "wait@1000,wait@500,F13", []),
@@ -530,6 +534,7 @@ PIXELS = {"borders.html": [(232, 20, (170, 0, 170)), (294, 20, (255, 0, 0)), (32
           "turns.html": [(201, 20, (0, 102, 204)), (325, 37, (0, 102, 204)), (914, 37, (0, 102, 204)), (108, 54, (0, 102, 204)), (325, 54, (0, 102, 204)), (480, 54, (0, 102, 204)), (852, 54, (0, 102, 204)), (77, 71, (0, 102, 204)), (232, 71, (0, 102, 204)), (449, 71, (0, 102, 204)), (852, 71, (0, 102, 204)), (449, 88, (0, 102, 204)), (77, 122, (0, 102, 204)), (728, 139, (255, 170, 0)), (914, 139, (126, 177, 229)), (232, 156, (0, 102, 204)), (635, 156, (0, 102, 204)), (914, 156, (126, 177, 229)), (201, 173, (0, 102, 204)), (635, 173, (0, 102, 204)), (852, 173, (126, 177, 229)), (325, 190, (0, 102, 204)), (356, 207, (0, 102, 204))],
           "masks.html": [(155, 65, (5, 105, 205)), (120, 65, (179, 209, 240)), (60, 65, (255, 255, 255)), (215, 80, (230, 240, 250)), (300, 80, (0, 102, 204)), (498, 65, (0, 102, 204)), (430, 30, (255, 255, 255)), (650, 30, (200, 37, 93)), (650, 105, (248, 228, 235)), (822, 75, (255, 255, 255)), (842, 95, (0, 102, 204)), (1002, 20, (246, 0, 255)), (1088, 66, (255, 255, 255)), (106, 215, (191, 217, 242)), (302, 226, (255, 0, 0)), (302, 200, (255, 255, 255)), (415, 133, (238, 238, 238)), (425, 150, (204, 204, 204)), (612, 135, (51, 51, 51)), (620, 143, (255, 255, 255)), (802, 180, (78, 133, 78)), (1040, 170, (221, 221, 221)), (60, 260, (102, 163, 224)), (150, 320, (242, 247, 252)), (250, 300, (126, 177, 229)), (350, 300, (255, 255, 255)), (440, 290, (45, 150, 45)), (660, 285, (125, 0, 130)), (620, 250, (221, 221, 221))],
           "video-empty.html": [(300, 150, (0, 170, 68))],
+          "mse-frames.html": [(300, 150, (0, 0, 254))],  # a second whose first frame came long before
           "pictures.html": [(75, 50, (204, 0, 0)), (225, 50, (255, 255, 255)), (225, 150, (204, 0, 0)), (410, 20, (204, 0, 0)), (430, 5, (255, 255, 255))],
           "pictures.html?end": [(25, 545, (0, 170, 0)), (75, 530, (255, 255, 255)), (125, 545, (0, 170, 0))],
           "attr-change.html": [(x, 50, (0, 136, 0)) for x in (30, 130, 210, 290, 370, 450, 530, 610, 690, 770)],
