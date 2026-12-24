@@ -1,0 +1,14 @@
+createElement 1
+querySelector 1
+querySelectorAll 1
+getElementById 1
+getElementsByTagName 1
+getElementsByClassName 1
+importNode 0
+createTextNode 1
+addEventListener 1
+write 0
+open GET
+append B
+<i></i>
+1

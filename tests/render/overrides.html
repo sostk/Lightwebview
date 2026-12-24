@@ -1,0 +1,11 @@
+<!DOCTYPE html><meta charset=utf-8><div id=x class=c></div><script>
+// Pages put their own functions in the place of the document's, and call the old ones from them.
+for(const [k,a] of [['createElement','p'],['querySelector','#x'],['querySelectorAll','div'],['getElementById','x'],['getElementsByTagName','div'],['getElementsByClassName','c'],['importNode',null],['createTextNode','t'],['addEventListener','q'],['write',null]]){
+  const old=document[k];let n=0;document[k]=function(...b){n++;return old.apply(document,b)};
+  if(a!==null)document[k](a,()=>0);console.log(k,n);
+}
+const op=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(...a){console.log('open',a[0]);return op.apply(this,a)};new XMLHttpRequest().open('GET','/x');
+const ap=Node.prototype.appendChild;Node.prototype.appendChild=function(c){console.log('append',c.nodeName);return ap.call(this,c)};document.body.appendChild(document.createElement('b'));
+const ce=Document.prototype.createElement;Document.prototype.createElement=function(...a){return ce.apply(this,a)};delete document.createElement;console.log(document.createElement('i').outerHTML);
+const d=new DOMParser().parseFromString('<p id=x>1','text/html');console.log(Document.prototype.querySelector.call(d,'#x').textContent);
+</script>

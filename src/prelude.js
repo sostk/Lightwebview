@@ -6895,7 +6895,7 @@
 
     for (const k of ['querySelector', 'querySelectorAll', 'getElementById', 'getElementsByTagName', 'getElementsByClassName', 'getElementsByName', 'createElement', 'importNode']) {
       const native_ = D[k];
-      if (typeof native_ === 'function') value(D, k, { [k](...a) { return Object.prototype.hasOwnProperty.call(this, k) && this[k] !== D[k] ? this[k](...a) : native_.apply(this, a); } }[k]);
+      if (typeof native_ === 'function') value(D, k, { [k](...a) { return this !== document && Object.prototype.hasOwnProperty.call(this, k) && this[k] !== D[k] ? this[k](...a) : native_.apply(this, a); } }[k]);
     }
     value(D, 'getElementsByTagNameNS', function (ns, name) {
       const all = Array.from(this.getElementsByTagName(name === '*' ? '*' : String(name)));
