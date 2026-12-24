@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cstdio>
 
+#include "zone.hpp"
 #include "impl.hpp"
 
 namespace lwv {
@@ -257,7 +258,7 @@ enum Native {
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
-    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
@@ -398,6 +399,40 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
     auto arg = [&](int i) { return i < argc ? js_string(ctx, argv[i]) : std::string(); };
     if (f->ctx == nullptr) return JS_UNDEFINED;  // kept by another document, after its own is gone
     switch (magic) {
+        case N_ZONE_TIME: {  // (zone, Unix time): [seconds east of UTC, its short name, summer time], or null
+            int64_t at = 0;
+            if (argc > 1) JS_ToInt64(ctx, &at, argv[1]);
+            ZoneTime z;
+            if (!zone_time(arg(0), at, &z)) return JS_NULL;
+            JSValue a = JS_NewArray(ctx);
+            JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, z.offset));
+            JS_SetPropertyUint32(ctx, a, 1, JS_NewStringLen(ctx, z.name.data(), z.name.size()));
+            JS_SetPropertyUint32(ctx, a, 2, JS_NewBool(ctx, z.summer));
+            return a;
+        }
+        case N_IMAGE_CHOSEN: {  // (<img>, address, density): what it shows, when that is not simply its src
+            lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
+            if (n == nullptr) return JS_UNDEFINED;
+            Frame *of = frame_of_node(n);
+            if (of == nullptr) of = f;
+            double density = 1;
+            if (argc > 2) JS_ToFloat64(ctx, &density, argv[2]);
+            const std::string url = arg(1);
+            const auto old = of->chosen_images.find(n);
+            if (std::fabs(density - 1) < 1e-6 && (url.empty() || url == of->resolve(attr(n, "src")))) {
+                if (old == of->chosen_images.end()) return JS_UNDEFINED;
+                of->chosen_images.erase(old);
+            } else {
+                if (old != of->chosen_images.end() && old->second.first == url && old->second.second == density) return JS_UNDEFINED;
+                of->chosen_images[n] = {url, density};
+            }
+            if (is_connected(n)) b->attr_changed(of, n, "src");
+            return JS_UNDEFINED;
+        }
+        case N_LOCAL_ZONE: {
+            const std::string z = local_zone();
+            return JS_NewStringLen(ctx, z.data(), z.size());
+        }
         case N_STREAM_END: {  // (number): nothing more of it is wanted
             int32_t id = 0;
             if (argc > 0) JS_ToInt32(ctx, &id, argv[0]);
@@ -1317,6 +1352,9 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("utf8Encode", 1, native, N_UTF8_ENCODE),
     JS_CFUNC_MAGIC_DEF("utf8Decode", 1, native, N_UTF8_DECODE),
     JS_CFUNC_MAGIC_DEF("random", 1, native, N_RANDOM),
+    JS_CFUNC_MAGIC_DEF("zoneTime", 2, native, N_ZONE_TIME),
+    JS_CFUNC_MAGIC_DEF("imageChosen", 3, native, N_IMAGE_CHOSEN),
+    JS_CFUNC_MAGIC_DEF("localZone", 0, native, N_LOCAL_ZONE),
     JS_CFUNC_MAGIC_DEF("stream", 7, native, N_STREAM),
     JS_CFUNC_MAGIC_DEF("streamEnd", 1, native, N_STREAM_END),
     JS_CFUNC_MAGIC_DEF("socketOpen", 4, native, N_SOCKET_OPEN),
@@ -2014,6 +2052,7 @@ void Browser::Impl::teardown(Frame *f) {
     }
     f->media_ids.clear();
     f->canvases.clear();
+    f->chosen_images.clear();
     f->values.clear();
     f->carets.clear();
     f->focused = f->hovered = f->pressed = nullptr;
@@ -2944,8 +2983,8 @@ void Browser::Impl::connected(Frame *f, lxb_dom_node_t *root, bool scripts_allow
                    (tag_name(n->parent) == "video" || tag_name(n->parent) == "audio") && !has_attr(n->parent, "src")) {
             auto it = f->media_ids.find(n->parent);
             if (it == f->media_ids.end() || media[it->second].state.phase == MediaState::Phase::Idle) media_load(f, n->parent, false);
-        } else if (tag == "img") {
-            if (has_attr(n, "src") || has_attr(n, "srcset")) {
+        } else if (tag == "img" || (tag == "source" && n->parent != nullptr && tag_name(n->parent) == "picture" && has_attr(n, "srcset"))) {
+            if (tag == "source" || has_attr(n, "src") || has_attr(n, "srcset") || (n->parent != nullptr && tag_name(n->parent) == "picture")) {
                 JSValue el = wrap(f, n);
                 call_hook(f, "image", el);  // the prelude loads it (and fires load or error)
                 JS_FreeValue(f->ctx, el);

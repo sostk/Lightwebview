@@ -178,7 +178,7 @@ struct Page::Impl {
     Page::Stats stats;
     std::vector<std::shared_ptr<Svg>> svgs;  // inline <svg> markup parsed, by id - 1 (null: unreadable)
     std::unordered_map<std::string, litehtml::uint_ptr> svg_ids;
-    std::shared_ptr<const Image> decode(const std::string &bytes);
+    static std::shared_ptr<const Image> decode(ImageDecoder &decoder, const std::string &bytes);  // any thread
 
     uint64_t seen_dom = ~0ull, seen_epoch = ~0ull, seen_focus = 0;
     bool relayout = false;  // an image arrived
@@ -202,6 +202,7 @@ struct Page::Impl {
         std::shared_ptr<const std::string> bytes;
         float natural_width = 0, natural_height = 0;  // CSS pixels; 0: not here (yet)
         std::shared_ptr<const Image> image;
+        float density = 1;       // the file's pixels for one of CSS (srcset)
         float decoded = 0;       // image's part of the file's size: 1, 1/2, 1/4, ...
         bool decoding = false;
         uint64_t used = 0;       // the last recording that drew it
@@ -3071,6 +3072,10 @@ litehtml::element::ptr View::make_element(lxb_dom_node_t *c, bool in_pre) {
             attrs["src"] = key;
         } else if (tag == "embed" || tag == "object") {
             attrs.erase("src");
+        } else if (const auto chosen = tag == "img" ? frame_->chosen_images.find(c) : frame_->chosen_images.end(); chosen != frame_->chosen_images.end()) {
+            char density[48];
+            std::snprintf(density, sizeof density, "lwv-density:%.6f:", chosen->second.second);
+            attrs["src"] = density + chosen->second.first;
         } else if (tag == "img" && attrs.count("src") == 0 && attrs.count("srcset") != 0) {
             // The first candidate of srcset when there is no src.
             std::string first = attrs["srcset"];
@@ -3151,6 +3156,12 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
             if (fr.get() == p) e.frame = fr.get();
         }
         key = src;
+    } else if (src.rfind("lwv-density:", 0) == 0) {
+        const size_t colon = src.find(':', 12);
+        e.density = std::max(0.01f, static_cast<float>(std::atof(src.c_str() + 12)));
+        key = src;
+        e.url = src.substr(colon + 1);
+        if (e.url.empty()) return 0;
     } else {
         Frame tmp;
         tmp.base_url = base.empty() ? f->base_url : base;
@@ -3172,10 +3183,12 @@ size_t Page::Impl::image_id(Frame *f, const std::string &src, const std::string 
     // Fetched; the page is laid out again when its size is known.
     std::weak_ptr<bool> live = alive;
     images[index].loading = true;
+    key = images[index].url;
     if (key.rfind("data:", 0) == 0) {
-        b.work([this, key, live, index] {
+        // (The page may go while a worker is at it: that uses the browser alone, which waits for its workers.)
+        b.work([this, browser = &b, key, live, index] {
             auto body = std::make_shared<const std::string>(data_url_bytes(key));
-            b.enqueue([this, live, index, body] {
+            browser->enqueue([this, live, index, body] {
                 if (!live.expired()) picture_came(index, body);
             });
         });
@@ -3194,23 +3207,23 @@ void Page::Impl::picture_came(size_t index, std::shared_ptr<const std::string> b
     int w = 0, h = 0;
     if (!Svg::sniff(*bytes) && image_dimensions(*bytes, &w, &h)) {
         e.bytes = std::move(bytes);
-        e.natural_width = static_cast<float>(w);
-        e.natural_height = static_cast<float>(h);
+        e.natural_width = static_cast<float>(w) / e.density;
+        e.natural_height = static_cast<float>(h) / e.density;
         relayout = true;
         return;
     }
     // One whose size only decoding tells (an SVG document, drawn at its own size): kept.
     std::weak_ptr<bool> live = alive;
-    b.work([this, live, index, bytes] {
-        auto img = decode(*bytes);
-        b.enqueue([this, live, index, img] {
+    b.work([this, browser = &b, from = &decoder, live, index, bytes] {
+        auto img = decode(*from, *bytes);
+        browser->enqueue([this, live, index, img] {
             if (live.expired() || index >= images.size() || !img) return;
             ImageEntry &e = images[index];
             e.image = img;
             e.decoded = 1;
             e.shape_only = img->shape_only;
-            e.natural_width = static_cast<float>(img->width) / img->density;
-            e.natural_height = static_cast<float>(img->height) / img->density;
+            e.natural_width = static_cast<float>(img->width) / img->density / e.density;
+            e.natural_height = static_cast<float>(img->height) / img->density / e.density;
             relayout = true;
         });
     });
@@ -3223,9 +3236,9 @@ std::shared_ptr<const Image> Page::Impl::pixels(size_t index, float w, float h) 
     if (e.bytes && e.natural_width > 0 && e.natural_height > 0) {
         // The screen has more pixels than the page has CSS pixels.
         const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
-        const float need = std::max(w * scale / e.natural_width, h * scale / e.natural_height);
+        const float need = std::max(w * scale / (e.natural_width * e.density), h * scale / (e.natural_height * e.density));
         float part = 1;
-        while (part > 1.0f / 64 && need <= part / 2 && std::min(e.natural_width, e.natural_height) * part > 32) part /= 2;
+        while (part > 1.0f / 64 && need <= part / 2 && std::min(e.natural_width, e.natural_height) * e.density * part > 32) part /= 2;
         if (part > e.decoded && !e.decoding) decode_picture(index, part);
     }
     return e.image;
@@ -3235,11 +3248,11 @@ void Page::Impl::decode_picture(size_t index, float part) {
     ImageEntry &e = images[index];
     e.decoding = true;
     std::weak_ptr<bool> live = alive;
-    const int most_w = part < 1 ? static_cast<int>(std::ceil(e.natural_width * part)) : 0;
-    const int most_h = part < 1 ? static_cast<int>(std::ceil(e.natural_height * part)) : 0;
-    b.work([this, live, index, part, most_w, most_h, bytes = e.bytes] {
-        std::shared_ptr<const Image> img = live.expired() ? nullptr : decoder.decode(*bytes, most_w, most_h);
-        b.enqueue([this, live, index, part, img] {
+    const int most_w = part < 1 ? static_cast<int>(std::ceil(e.natural_width * e.density * part)) : 0;
+    const int most_h = part < 1 ? static_cast<int>(std::ceil(e.natural_height * e.density * part)) : 0;
+    b.work([this, browser = &b, from = &decoder, live, index, part, most_w, most_h, bytes = e.bytes] {
+        std::shared_ptr<const Image> img = live.expired() ? nullptr : from->decode(*bytes, most_w, most_h);
+        browser->enqueue([this, live, index, part, img] {
             if (live.expired() || index >= images.size()) return;
             ImageEntry &e = images[index];
             e.decoding = false;
@@ -3292,7 +3305,7 @@ void Page::Impl::let_go() {
 }
 
 // SVG documents with nanosvg, at twice their size; everything else with the app's decoder.
-std::shared_ptr<const Image> Page::Impl::decode(const std::string &bytes) {
+std::shared_ptr<const Image> Page::Impl::decode(ImageDecoder &decoder, const std::string &bytes) {
     if (Svg::sniff(bytes)) {
         auto svg = Svg::parse(bytes);
         if (!svg) return nullptr;
@@ -3445,9 +3458,9 @@ std::shared_ptr<const canvas::Bitmap> Page::Impl::canvas_image(const std::string
     if (const auto known = image_index.find(url); known != image_index.end()) if (images[known->second].decoded >= 1) img = images[known->second].image;
     if (!img) {
         if (url.rfind("data:", 0) == 0) {
-            img = decode(data_url_bytes(url));
+            img = decode(decoder, data_url_bytes(url));
         } else if (const auto it = b.image_loads.find(url); it != b.image_loads.end() && it->second.done && it->second.bytes) {
-            img = decode(*it->second.bytes);
+            img = decode(decoder, *it->second.bytes);
         }
     }
     if (!img || img->width <= 0 || img->height <= 0) return nullptr;
@@ -3513,12 +3526,12 @@ void Page::Impl::load_font(Frame *f, const FontPart &p) {
     const FontPart part = p;
     // On a worker: the file unpacked and the first face made.
     auto take = [this, still, key, part, f](std::string body) {
-        b.work([this, still, key, part, f, body = std::move(body)] {
+        b.work([this, browser = &b, still, key, part, f, body = std::move(body)] {
             std::string why;
             bool variable = false;
             const FontBytes file = unpack_font(body, &why);
             const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), part.slant, &variable, &why) : nullptr;
-            b.enqueue([this, still, key, part, f, file, face, variable, why] {
+            browser->enqueue([this, still, key, part, f, file, face, variable, why] {
                 if (still.expired()) return;
                 WebFont &w = web_fonts[key];
                 --fonts_pending;
@@ -3558,9 +3571,9 @@ void Page::Impl::make_face(const std::string &key, int weight, bool slant) {
     w.faces[{weight, slant}] = 0;
     ++fonts_pending;
     std::weak_ptr<bool> still = alive;
-    b.work([this, still, key, weight, slant, file = w.file] {
+    b.work([this, browser = &b, still, key, weight, slant, file = w.file] {
         const FontBytes face = file ? build_font(*file, static_cast<float>(weight), slant, nullptr, nullptr) : nullptr;
-        b.enqueue([this, still, key, weight, slant, face] {
+        browser->enqueue([this, still, key, weight, slant, face] {
             if (still.expired()) return;
             --fonts_pending;
             const int id = face ? fonts.add(face) : 0;

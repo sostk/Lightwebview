@@ -108,6 +108,7 @@ std::string data_url_bytes(const std::string &url) {
     return out;
 }
 
+// Of the kinds that can be shown: a page that tries whether AVIF works is told no, and picks another.
 bool image_dimensions(const std::string &bytes, int *width, int *height) {
     const auto *p = reinterpret_cast<const unsigned char *>(bytes.data());
     const size_t n = bytes.size();
@@ -143,15 +144,6 @@ bool image_dimensions(const std::string &bytes, int *width, int *height) {
         w = le32(p + 18);
         const int32_t sh = static_cast<int32_t>(le32(p + 22));
         h = static_cast<uint32_t>(sh < 0 ? -sh : sh);
-    } else if (n >= 12 && std::memcmp(p + 4, "ftyp", 4) == 0) {
-        // AVIF/HEIF: the first image spatial extents box (ispe: version/flags, width, height).
-        const size_t limit = std::min<size_t>(n, 65536);
-        for (size_t i = 8; i + 16 <= limit; i++) {
-            if (std::memcmp(p + i, "ispe", 4) == 0) {
-                w = be32(p + i + 8), h = be32(p + i + 12);
-                break;
-            }
-        }
     } else {
         return svg_dimensions(bytes, width, height);
     }
@@ -206,7 +198,7 @@ void Browser::Impl::image_bytes(Frame *f, const std::string &url, ImageDone done
     e.waiters.push_back(std::move(done));
     HttpRequest req;
     req.url = url;
-    req.headers.emplace_back("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+    req.headers.emplace_back("Accept", "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
     if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
     fetch_async(f, RequestKind::Image, req, [this, url](HttpResponse &r) {
         auto it = image_loads.find(url);

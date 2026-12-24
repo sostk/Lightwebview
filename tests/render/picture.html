@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<title>which picture</title>
+<!-- Every line as Chrome writes it -->
+<style>body { margin: 0; } img { display: block; }</style>
+<img id="a" src="w100.png" srcset="w200.png 200w, w400.png 400w, w800.png 800w" sizes="300px">
+<img id="b" src="w100.png" srcset="w200.png 200w, w400.png 400w, w800.png 800w" sizes="(max-width: 500px) 100vw, (min-width: 1000px) calc(50vw - 440px), 90vw">
+<img id="c" src="w100.png" srcset="w200.png 2x, w400.png 4x">
+<img id="d" srcset="w200.png 2x">
+<img id="e" src="w100.png" srcset="w800.png, w200.png 1.5x">
+<picture><source type="image/avif" srcset="nothing.avif"><source media="(max-width: 600px)" srcset="w100.png"><source media="(min-width: 601px)" srcset="w400.png 400w, w800.png 800w" sizes="100px"><img id="f" src="w200.png"></picture>
+<picture><source media="print" srcset="w100.png"><img id="g" src="w200.png" width="50"></picture>
+<picture><source type="image/png" srcset="w400.png"><img id="h" alt="no src"></picture>
+<img id="i" src="w100.png" srcset="w400.png 400w" sizes="min(20vw, 160px)" style="width: 80px; height: auto">
+<img id="j" src="w100.png" srcset=" , w200.png 200w , w400.png 400w,, " sizes="garbage, 25vw">
+<div id="later"></div>
+<script>
+const log = (id, el = document.getElementById(id)) => { const r = el.getBoundingClientRect(); console.log(id + ': ' + [el.currentSrc.split('/').pop(), el.naturalWidth + 'x' + el.naturalHeight, r.width.toFixed(1) + 'x' + r.height.toFixed(1), el.complete].join(' ')); };
+const loaded = (el) => new Promise((r) => { el.addEventListener('load', () => setTimeout(r, 60), { once: true }); el.addEventListener('error', () => setTimeout(r, 60), { once: true }); });
+onload = async () => {
+  await new Promise((r) => setTimeout(r, 200));
+  for (const id of 'abcdefghij') log(id);
+  const a = document.getElementById('a'), f = document.getElementById('f');
+  let wait = loaded(a); a.srcset = 'w200.png 2x'; await wait; log('a');
+  wait = loaded(a); a.srcset = ''; await wait; log('a');
+  wait = loaded(f); f.parentNode.children[2].setAttribute('media', 'print'); await wait; log('f');
+  const p = document.createElement('picture'), s = document.createElement('source'), i = new Image(); s.srcset = 'w400.png 2x'; p.append(s, i); wait = loaded(i); i.src = 'w100.png'; document.getElementById('later').append(p); await wait; log('made', i);
+  const avif = new Image(); wait = loaded(avif); avif.src = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUI='; await wait; console.log('broken: ' + avif.naturalWidth);
+  console.log('shown');
+};
+</script>

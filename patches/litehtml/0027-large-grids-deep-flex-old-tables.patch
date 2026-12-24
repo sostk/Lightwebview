@@ -1,0 +1,105 @@
+Placing items in a grid looks at the cells taken in their rows, not at every item placed. A box keeps four layouts, not
+two: flex containers in one another lay out theirs several ways, each. In quirks mode tables do not inherit alignment;
+<center> has tables and boxes in its middle.
+
+--- a/include/litehtml/master_css.h
++++ b/include/litehtml/master_css.h
+@@ -68,6 +68,13 @@
+ 	display:block;
+ }
+ 
++/* -webkit-center: boxes narrower than it are in its middle, not text alone */
++center > table, center > div, div[align=center] > table, div[align=center] > div, td[align=center] > table, th[align=center] > table, p[align=center] > table
++{
++	margin-left: auto;
++	margin-right: auto;
++}
++
+ a:link
+ {
+ 	text-decoration: underline;
+@@ -659,6 +666,11 @@
+ 	font-style: normal;
+ 	font-variant: normal;
+ }
++table {
++	text-align: initial;
++	white-space: normal;
++	line-height: normal;
++}
+ )##";
+ } // namespace litehtml
+ #endif // LITEHTML_MASTER_CSS_H
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -109,7 +109,7 @@
+             litehtml::margins        border_box;
+             pixel_t                  result = 0_px;
+         };
+-        static constexpr int layout_entries_count = 2;
++        static constexpr int layout_entries_count = 4;
+         struct layout_cache
+         {
+             layout_entry entries[layout_entries_count];
+--- a/src/grid_placement.cpp
++++ b/src/grid_placement.cpp
+@@ -1,4 +1,5 @@
+ #include "css_grid.h"
++#include <unordered_map>
+ #include <algorithm>
+ #include <map>
+ #include <numeric>
+@@ -22,12 +23,6 @@
+             int minor_start;
+             int minor_end;
+         };
+-
+-        bool overlaps(const rectangle& first, const rectangle& second)
+-        {
+-            return first.major_start < second.major_end && second.major_start < first.major_end &&
+-                   first.minor_start < second.minor_end && second.minor_start < first.minor_end;
+-        }
+     } // namespace
+ 
+     bool place_grid_items(const std::vector<grid_item_placement>& items, int explicit_columns, int explicit_rows,
+@@ -47,7 +42,8 @@
+         const bool               bounded_major  = column_flow ? bounded_columns : bounded_rows;
+         const bool               bounded_minor  = column_flow ? bounded_rows : bounded_columns;
+         std::vector<placed_item> resolved(items.size());
+-        std::vector<rectangle>   occupied;
++        // What is taken, by the line of the major axis: a grid of thousands of cells is looked through a row at a time.
++        std::unordered_map<int, std::vector<std::pair<int, int>>> occupied;
+         std::vector<grid_area>   result(items.size());
+         std::vector<size_t>      order(items.size());
+         std::iota(order.begin(), order.end(), 0);
+@@ -120,14 +116,27 @@
+             {
+                 return false;
+             }
+-            occupied.push_back(occupied_box);
++            for(int line = occupied_box.major_start; line < occupied_box.major_end; ++line)
++            {
++                occupied[line].emplace_back(occupied_box.minor_start, occupied_box.minor_end);
++            }
+             result[index] = column_flow ? grid_area{box.major_start, box.major_end, box.minor_start, box.minor_end}
+                                         : grid_area{box.minor_start, box.minor_end, box.major_start, box.major_end};
+             return true;
+         };
+         auto vacant = [&](const rectangle& box) {
+-            return std::none_of(occupied.begin(), occupied.end(),
+-                                [&](const rectangle& other) { return overlaps(box, other); });
++            for(int line = box.major_start; line < box.major_end; ++line)
++            {
++                const auto taken = occupied.find(line);
++                if(taken != occupied.end() &&
++                   std::any_of(taken->second.begin(), taken->second.end(), [&](const std::pair<int, int>& other) {
++                       return box.minor_start < other.second && other.first < box.minor_end;
++                   }))
++                {
++                    return false;
++                }
++            }
++            return true;
+         };
+         for(size_t index : order)
+         {

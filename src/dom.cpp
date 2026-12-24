@@ -984,6 +984,7 @@ void wrapper_destroyed(Frame *frame, lxb_dom_node_t *node) {
     if (frame->pressed == node) frame->pressed = nullptr;
     if (!frame->layers.empty()) std::erase_if(frame->layers, [node](const Frame::Layer &l) { return l.node == node; });
     if (!frame->canvases.empty()) frame->canvases.erase(node);
+    if (!frame->chosen_images.empty()) frame->chosen_images.erase(node);
     if (frame->browser->node_gone && node->type == LXB_DOM_NODE_TYPE_ELEMENT) frame->browser->node_gone(frame, node);
     if (!frame->children.empty()) frame->browser->unload(frame, node);
     if (auto s = frame->shadow_roots.find(node); s != frame->shadow_roots.end()) {

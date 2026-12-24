@@ -2926,7 +2926,6 @@
     clipboard: { writeText: () => Promise.resolve(), readText: () => Promise.resolve('') },
     permissions: { query: () => Promise.resolve({ state: 'prompt', onchange: null }) },
     mediaDevices: { enumerateDevices: () => Promise.resolve([]), getUserMedia: () => Promise.reject(new Error('NotAllowedError')) },
-    serviceWorker: undefined,
     storage: { estimate: () => Promise.resolve({ quota: 1e9, usage: 0 }), persist: () => Promise.resolve(false) },
     getBattery: () => Promise.resolve({ charging: true, level: 1, chargingTime: 0, dischargingTime: Infinity, addEventListener() {} }),
     registerProtocolHandler() {},
@@ -3944,51 +3943,105 @@
     }
     const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
     const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    // The clock of a zone at a time: [seconds east of UTC, "AEDT", summer]; the device's own without a name.
+    const zoneAt = (zone, t) => {
+      if (/^(utc|etc\/utc|gmt|etc\/gmt|utc0?)$/i.test(zone)) return [0, 'UTC', false];
+      const m = /^([+-])(\d\d):?(\d\d)?$/.exec(zone);
+      if (m) return [(m[1] === '-' ? -1 : 1) * (m[2] * 3600 + (m[3] || 0) * 60), '', false];
+      const known = zone ? native.zoneTime(zone, Math.floor(t / 1000)) : null;
+      return known || [-new Date(t).getTimezoneOffset() * 60, '', false];
+    };
+    const ZONE_NAMES = { EST: 'Eastern Standard Time', EDT: 'Eastern Daylight Time', CST: 'Central Standard Time', CDT: 'Central Daylight Time', MST: 'Mountain Standard Time', MDT: 'Mountain Daylight Time',
+      PST: 'Pacific Standard Time', PDT: 'Pacific Daylight Time', AEST: 'Australian Eastern Standard Time', AEDT: 'Australian Eastern Daylight Time', ACST: 'Australian Central Standard Time',
+      ACDT: 'Australian Central Daylight Time', AWST: 'Australian Western Standard Time', GMT: 'Greenwich Mean Time', BST: 'British Summer Time', CET: 'Central European Standard Time',
+      CEST: 'Central European Summer Time', IST: 'India Standard Time', JST: 'Japan Standard Time', NZST: 'New Zealand Standard Time', NZDT: 'New Zealand Daylight Time', UTC: 'Coordinated Universal Time' };
+    const DATE_KEYS = ['weekday', 'year', 'month', 'day'], TIME_KEYS = ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'];
     class DateTimeFormat {
-      constructor(locales, o = {}) {
+      constructor(locales, o = {}, only = '') {
         o = Object.assign({}, o);
-        const any = ['weekday', 'year', 'month', 'day', 'hour', 'minute', 'second', 'dateStyle', 'timeStyle'].some((k) => o[k] !== undefined);
-        if (!any) Object.assign(o, { year: 'numeric', month: 'numeric', day: 'numeric' });
-        if (o.dateStyle) Object.assign(o, { full: { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }, long: { year: 'numeric', month: 'long', day: 'numeric' },
-          medium: { year: 'numeric', month: 'short', day: 'numeric' }, short: { year: '2-digit', month: 'numeric', day: 'numeric' } }[o.dateStyle] || {});
-        if (o.timeStyle) Object.assign(o, { hour: 'numeric', minute: '2-digit' }, o.timeStyle === 'short' ? {} : { second: '2-digit' });
-        this._o = o;
-      }
-      formatToParts(d) {
-        d = d === undefined ? new Date() : new Date(d);
-        if (isNaN(d)) throw new RangeError('Invalid time value');
-        const o = this._o, utc = /^(utc|etc\/utc|gmt)$/i.test(o.timeZone || '');
-        const get = (k) => (utc ? d['getUTC' + k]() : d['get' + k]());
-        const two = (n) => String(n).padStart(2, '0');
-        const parts = [], lit = (v) => parts.push({ type: 'literal', value: v });
-        if (o.weekday) { parts.push({ type: 'weekday', value: o.weekday === 'long' ? DAYS[get('Day')] : DAYS[get('Day')].slice(0, 3) }); if (o.month || o.day || o.year) lit(', '); }
-        const named = o.month === 'long' || o.month === 'short' || o.month === 'narrow';
-        if (named) {
-          const m = MONTHS[get('Month')];
-          parts.push({ type: 'month', value: o.month === 'long' ? m : o.month === 'short' ? m.slice(0, 3) : m[0] });
-          if (o.day) { lit(' '); parts.push({ type: 'day', value: o.day === '2-digit' ? two(get('Date')) : String(get('Date')) }); }
-          if (o.year) { lit(o.day ? ', ' : ' '); parts.push({ type: 'year', value: o.year === '2-digit' ? two(get('FullYear') % 100) : String(get('FullYear')) }); }
-        } else {
-          const bits = [];
-          if (o.month) bits.push({ type: 'month', value: o.month === '2-digit' ? two(get('Month') + 1) : String(get('Month') + 1) });
-          if (o.day) bits.push({ type: 'day', value: o.day === '2-digit' ? two(get('Date')) : String(get('Date')) });
-          if (o.year) bits.push({ type: 'year', value: o.year === '2-digit' ? two(get('FullYear') % 100) : String(get('FullYear')) });
-          bits.forEach((b, i) => { if (i) lit('/'); parts.push(b); });
+        const asked = canon(locales).find((l) => /^en(-|$)/i.test(l)) || LOCALE;
+        const region = (/-([A-Za-z]{2})(-|$)/.exec(asked) || [])[1];
+        this._locale = region ? 'en-' + region.toUpperCase() : /^en$/i.test(asked) ? 'en' : LOCALE;
+        this._region = region ? region.toUpperCase() : 'US';
+        if (o.timeZone !== undefined) {
+          o.timeZone = String(o.timeZone);
+          if (!/^(utc|etc\/utc|gmt|[+-]\d\d(:?\d\d)?)$/i.test(o.timeZone) && native.zoneTime('Europe/London', 0) && !native.zoneTime(o.timeZone, 0)) throw new RangeError(`Invalid time zone specified: ${o.timeZone}`);
         }
-        if (o.hour || o.minute || o.second) {
-          if (parts.length) lit(', ');
-          const h24 = o.hour12 === false || o.hourCycle === 'h23';
-          const h = get('Hours');
-          if (o.hour) parts.push({ type: 'hour', value: h24 ? two(h) : String(h % 12 || 12) });
-          if (o.minute) { if (o.hour) lit(':'); parts.push({ type: 'minute', value: two(get('Minutes')) }); }
-          if (o.second) { lit(':'); parts.push({ type: 'second', value: two(get('Seconds')) }); }
-          if (o.hour && !h24) { lit(' '); parts.push({ type: 'dayPeriod', value: h < 12 ? 'AM' : 'PM' }); }
+        const us = this._region === 'US' || this._region === 'PH';
+        const need = only === 'date' ? DATE_KEYS : only === 'time' ? TIME_KEYS : DATE_KEYS.concat(TIME_KEYS);
+        if ((o.dateStyle || o.timeStyle) && DATE_KEYS.concat(TIME_KEYS).some((k) => o[k] !== undefined)) throw new TypeError("Can't set option " + DATE_KEYS.concat(TIME_KEYS).find((k) => o[k] !== undefined) + ' when ' + (o.dateStyle ? 'dateStyle' : 'timeStyle') + ' is used');
+        const f = this._f = Object.assign({}, o);
+        this._style = o.dateStyle || '';
+        if (o.dateStyle || o.timeStyle) {
+          const n = us || this._region === 'AU' ? 'numeric' : '2-digit';
+          if (o.dateStyle) Object.assign(f, { full: { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }, long: { year: 'numeric', month: 'long', day: 'numeric' },
+            medium: { year: 'numeric', month: 'short', day: 'numeric' }, short: { year: us || this._region === 'AU' ? '2-digit' : 'numeric', month: n, day: us || this._region === 'AU' ? 'numeric' : n } }[o.dateStyle]);
+          if (o.timeStyle) Object.assign(f, { hour: this._clock24(o) ? '2-digit' : 'numeric', minute: '2-digit' }, o.timeStyle === 'short' ? {} : { second: '2-digit' }, { full: { timeZoneName: 'long' }, long: { timeZoneName: 'short' } }[o.timeStyle]);
+        } else if (!need.some((k) => o[k] !== undefined)) {
+          if (only !== 'time') Object.assign(f, { year: 'numeric', month: us ? 'numeric' : '2-digit', day: us ? 'numeric' : '2-digit' });
+          if (only) if (only !== 'date') Object.assign(f, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+        }
+        this._o = o;
+        const own = (d) => this.formatToParts(d).map((p) => p.value).join('');
+        Object.defineProperty(this, 'format', { value: own, configurable: true });
+      }
+      _clock24(o) { return o.hour12 !== undefined ? !o.hour12 : o.hourCycle ? /^h2/.test(o.hourCycle) : ['GB', 'IE', 'ZA'].includes(this._region); }
+      formatToParts(d) {
+        const t = d === undefined ? Date.now() : d instanceof Date ? d.getTime() : Number(d);
+        if (isNaN(t) || Math.abs(t) > 8.64e15) throw new RangeError('Invalid time value');
+        const o = this._f, us = this._region === 'US' || this._region === 'PH', AU = this._region === 'AU';
+        const [offset, short] = zoneAt(o.timeZone || '', t);
+        const at = new Date(t + offset * 1000), get = (k) => at['getUTC' + k]();
+        const two = (n) => String(n).padStart(2, '0');
+        const parts = [], put = (type, v) => parts.push({ type, value: v }), lit = (v) => put('literal', v);
+        const month = get('Month'), day = o.day && (o.day === '2-digit' ? two(get('Date')) : String(get('Date')));
+        const year = o.year && (o.year === '2-digit' ? two(get('FullYear') % 100) : String(get('FullYear')));
+        const words = /^(long|short|narrow)$/.test(o.month);
+        const name = words && (o.month === 'long' ? MONTHS[month] : o.month === 'narrow' ? MONTHS[month][0] : !us && month === 8 ? 'Sept' : AU && day && (month === 5 || month === 6) ? MONTHS[month] : MONTHS[month].slice(0, 3));
+        if (o.weekday) put('weekday', o.weekday === 'long' ? DAYS[get('Day')] : o.weekday === 'narrow' ? DAYS[get('Day')][0] : DAYS[get('Day')].slice(0, 3));
+        const date = [];
+        if (words) {
+          if (us) { date.push(['month', name]); if (day) date.push(' ', ['day', day]); if (year) date.push(day ? ', ' : ' ', ['year', year]); }
+          else { if (day) date.push(['day', day], ' '); date.push(['month', name]); if (year) date.push(' ', ['year', year]); }
+        } else {
+          const pairs = !us && o.month && day && (!AU || (year && this._style !== 'short'));
+          const m = o.month && ['month', o.month === '2-digit' || pairs ? two(month + 1) : String(month + 1)];
+          const dd = day && ['day', pairs ? two(get('Date')) : day];
+          for (const x of us ? [m, dd, year && ['year', year]] : [dd, m, year && ['year', year]]) if (x) { if (date.length) date.push('/'); date.push(x); }
+        }
+        if (o.weekday && date.length) lit(!words || us ? ', ' : AU ? (year && o.weekday === 'long' && !this._style ? ' ' : ', ') : year ? ', ' : ' ');
+        for (const x of date) if (typeof x === 'string') lit(x); else put(x[0], x[1]);
+        if (o.hour || o.minute || o.second || o.fractionalSecondDigits) {
+          if (parts.length) lit(words && ((this._style === 'full' || this._style === 'long')) ? ' at ' : ', ');
+          const h24 = this._clock24(o), h = get('Hours'), pm = h < 12 ? 'AM' : 'PM';
+          const shown = h24 ? h : h % 12 || 12;
+          if (o.hour) put('hour', o.hour === '2-digit' || h24 ? two(shown) : String(shown));
+          if (o.minute) { if (o.hour) lit(':'); put('minute', o.hour || o.second ? two(get('Minutes')) : String(get('Minutes'))); }
+          if (o.second) { if (o.hour || o.minute) lit(':'); put('second', o.hour || o.minute ? two(get('Seconds')) : String(get('Seconds'))); }
+          if (o.fractionalSecondDigits) { if (o.second) lit('.'); put('fractionalSecond', String(get('Milliseconds')).padStart(3, '0').slice(0, o.fractionalSecondDigits)); }
+          if (o.hour && !h24) { lit(' '); put('dayPeriod', us ? pm : pm.toLowerCase()); }
+        }
+        if (o.timeZoneName) {
+          if (parts.length) lit(o.hour || o.minute || o.second ? ' ' : ', ');
+          const m = Math.abs(offset) / 60, sign = offset < 0 ? '-' : '+', hours = Math.floor(m / 60), rest = Math.floor(m % 60);
+          const gmt = offset ? `GMT${sign}${hours}${rest ? ':' + two(rest) : ''}` : 'GMT';
+          const own = us ? /^([ECMP][SD]T|AK[SD]T|HST|UTC)$/ : AU ? /^(A[ECW][SD]T|UTC)$/ : /^(GMT|BST|CET|CEST|EET|EEST|WET|WEST|UTC)$/;
+          const here = /^America|^US\/|^Pacific\/Honolulu|^UTC$|^Etc\//.test(o.timeZone || '') || !us;
+          put('timeZoneName', o.timeZoneName === 'longOffset' ? (offset ? `GMT${sign}${two(hours)}:${two(rest)}` : 'GMT') : o.timeZoneName === 'shortOffset' ? gmt
+            : o.timeZoneName.startsWith('long') ? (ZONE_NAMES[short] && !(short === 'IST' && offset !== 19800) && !(short === 'CST' && offset > 0) ? ZONE_NAMES[short] : gmt)
+              : own.test(short) && here ? short : gmt);
         }
         return parts;
       }
-      format(d) { return this.formatToParts(d).map((p) => p.value).join(''); }
-      formatRange(a, b) { return `${this.format(a)} \u2013 ${this.format(b)}`; }
-      resolvedOptions() { return Object.assign({ locale: LOCALE, calendar: 'gregory', numberingSystem: 'latn', timeZone: this._o.timeZone || 'UTC' }, this._o); }
+      formatRange(a, b) { return this.format(a) === this.format(b) ? this.format(a) : `${this.format(a)} \u2013 ${this.format(b)}`; }
+      formatRangeToParts(a, b) { return [...this.formatToParts(a).map((p) => ({ ...p, source: 'startRange' })), { type: 'literal', value: ' \u2013 ', source: 'shared' }, ...this.formatToParts(b).map((p) => ({ ...p, source: 'endRange' }))]; }
+      resolvedOptions() {
+        const o = this._f, out = { locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: this._o.timeZone || native.localZone() || 'UTC' };
+        if (o.hour) Object.assign(out, { hourCycle: this._clock24(o) ? 'h23' : 'h12', hour12: !this._clock24(o) });
+        for (const k of [...DATE_KEYS, ...TIME_KEYS, 'timeZoneName']) if (o[k] !== undefined && !this._o.dateStyle && !this._o.timeStyle) out[k] = o[k];
+        for (const k of ['dateStyle', 'timeStyle']) if (this._o[k]) out[k] = this._o[k];
+        return out;
+      }
       static supportedLocalesOf(l) { return canon(l); }
     }
     class Collator {
@@ -4119,17 +4172,26 @@
       resolvedOptions() { return Object.assign({}, this._o); }
       static supportedLocalesOf(l) { return canon(l); }
     }
+    // These three may be called without new.
+    const callable = (C) => {
+      const F = function (...a) { return Reflect.construct(C, a, new.target || F); };
+      Object.defineProperty(F, 'name', { value: C.name });
+      F.prototype = C.prototype;
+      value(C.prototype, 'constructor', F);
+      F.supportedLocalesOf = C.supportedLocalesOf;
+      return F;
+    };
     W('Intl', {
-      NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Locale, DisplayNames, Segmenter,
+      NumberFormat: callable(NumberFormat), DateTimeFormat: callable(DateTimeFormat), Collator: callable(Collator), PluralRules, RelativeTimeFormat, ListFormat, Locale, DisplayNames, Segmenter,
       getCanonicalLocales: canon,
-      supportedValuesOf: (k) => ({ currency: Object.keys(CURRENCY), timeZone: ['UTC'], unit: ['byte', 'second'] }[k] || []),
+      supportedValuesOf: (k) => ({ currency: Object.keys(CURRENCY), timeZone: ['Africa/Cairo', 'America/Chicago', 'America/Los_Angeles', 'America/New_York', 'America/Sao_Paulo', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney', 'Europe/Berlin', 'Europe/London', 'Europe/Paris', 'Pacific/Auckland', 'UTC'], unit: ['byte', 'second'] }[k] || []),
     });
     // what browsers build on Intl
     const nf = new NumberFormat();
     value(Number.prototype, 'toLocaleString', function (l, o) { return new NumberFormat(l, o).format(this.valueOf()); });
-    value(Date.prototype, 'toLocaleDateString', function (l, o) { return new DateTimeFormat(l, o || { year: 'numeric', month: 'numeric', day: 'numeric' }).format(this); });
-    value(Date.prototype, 'toLocaleTimeString', function (l, o) { return new DateTimeFormat(l, o || { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(this); });
-    value(Date.prototype, 'toLocaleString', function (l, o) { return new DateTimeFormat(l, o || { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(this); });
+    value(Date.prototype, 'toLocaleDateString', function (l, o) { return isNaN(this) ? 'Invalid Date' : new DateTimeFormat(l, o || {}, 'date').format(this); });
+    value(Date.prototype, 'toLocaleTimeString', function (l, o) { return isNaN(this) ? 'Invalid Date' : new DateTimeFormat(l, o || {}, 'time').format(this); });
+    value(Date.prototype, 'toLocaleString', function (l, o) { return isNaN(this) ? 'Invalid Date' : new DateTimeFormat(l, o || {}, 'any').format(this); });
     void nf;
   }
 
@@ -6388,19 +6450,95 @@
     if (!st.started && imageSource(el)) updateImage(el);
     return st;
   }
-  // The URL drawn: src, else the first srcset candidate (as the layout does).
-  const imageSource = (el) => {
-    const src = el.getAttribute('src');
-    if (src !== null && src.trim() !== '') return src.trim();
-    const set = el.getAttribute('srcset');
-    if (set === null || set.trim() === '') return '';
-    return set.trim().split(/\s+/)[0].replace(/,$/, '');
+  // The candidates of a srcset: [address, 'w' or 'x', number].
+  const candidatesOf = (set) => {
+    const out = [];
+    for (let i = 0; i < set.length;) {
+      while (i < set.length && /[\s,]/.test(set[i])) i++;
+      const from = i;
+      while (i < set.length && !/\s/.test(set[i])) i++;
+      let url = set.slice(from, i), what = '';
+      if (!url) break;
+      if (url.endsWith(',')) url = url.replace(/,+$/, '');
+      else {
+        for (let depth = 0; i < set.length && (depth || set[i] !== ','); i++) { depth += set[i] === '(' ? 1 : set[i] === ')' ? -1 : 0; what += set[i]; }
+      }
+      const m = /^\s*(?:([\d.]+(?:e[+-]?\d+)?)([wx])(?:\s+\d+h)?)?\s*$/i.exec(what);
+      if (m && url) out.push([url, m[2] ? m[2].toLowerCase() : 'x', m[1] ? Number(m[1]) : 1]);
+    }
+    return out;
   };
+  // A length as sizes has them, in pixels: units and calc().
+  const cssPixels = (text) => {
+    const unit = { px: 1, vw: G.innerWidth / 100, vh: G.innerHeight / 100, svw: G.innerWidth / 100, dvw: G.innerWidth / 100, em: 16, rem: 16, pt: 4 / 3, cm: 96 / 2.54, mm: 96 / 25.4, in: 96,
+      vmin: Math.min(G.innerWidth, G.innerHeight) / 100, vmax: Math.max(G.innerWidth, G.innerHeight) / 100 };
+    const toks = text.toLowerCase().match(/[\d.]+(?:e[+-]?\d+)?[a-z%]*|[a-z-]+\(|[-+*/(),]/g) || [];
+    let i = 0;
+    const list = (end) => { const v = [sum()]; while (toks[i] === ',') { i++; v.push(sum()); } if (toks[i] === end) i++; return v; };
+    const one = () => {
+      const t = toks[i++];
+      if (t === undefined) return NaN;
+      if (t === '-') return -one();
+      if (t === '+') return one();
+      if (t === '(') return list(')')[0];
+      if (t.endsWith('(')) {
+        const v = list(')');
+        return t === 'calc(' ? v[0] : t === 'min(' ? Math.min(...v) : t === 'max(' ? Math.max(...v) : t === 'clamp(' ? Math.max(v[0], Math.min(v[1], v[2])) : NaN;
+      }
+      const m = /^([\d.]+(?:e[+-]?\d+)?)([a-z%]*)$/.exec(t);
+      return m ? Number(m[1]) * (m[2] ? unit[m[2]] ?? NaN : 1) : NaN;
+    };
+    const product = () => { let v = one(); while (toks[i] === '*' || toks[i] === '/') v = toks[i++] === '*' ? v * one() : v / one(); return v; };
+    const sum = () => { let v = product(); while (toks[i] === '+' || toks[i] === '-') v = toks[i++] === '+' ? v + product() : v - product(); return v; };
+    const v = sum();
+    return i === toks.length && v >= 0 ? v : NaN;
+  };
+  const widthFrom = (sizes) => {
+    let depth = 0, part = '';
+    for (const c of (sizes || '') + ',') {
+      if (c !== ',' || depth) { depth += c === '(' ? 1 : c === ')' ? -1 : 0; part += c; continue; }
+      const m = /^\s*(.*?)\s*((?:[a-z-]+\((?:[^()]|\([^()]*\))*\)|[\d.]+[a-z]+|0))\s*$/is.exec(part);
+      part = '';
+      if (!m) continue;
+      const v = cssPixels(m[2]);
+      if (!isNaN(v) && (!m[1] || G.matchMedia(m[1]).matches)) return v;
+    }
+    return G.innerWidth;
+  };
+  // The address to load and how many pixels of it make one of CSS: by <picture>'s <source>s, srcset and sizes, else src.
+  const shownTypes = /^image\/(png|apng|jpe?g|pjpeg|gif|webp|bmp|svg\+xml)$/i;
+  const chooseImage = (el) => {
+    const pick = (set, sizes, src) => {
+      let all = candidatesOf(set || '');
+      const wide = all.some(([, unit]) => unit === 'w') ? widthFrom(sizes) : 0;
+      if (src && !wide && !all.some(([, , n]) => n === 1)) all.push([src, 'x', 1]);
+      all = all.map(([url, unit, n]) => ({ url, density: unit === 'w' ? n / (wide || 1) : n })).filter((c) => c.density > 0).sort((a, b) => a.density - b.density);
+      if (!all.length) return null;
+      const want = G.devicePixelRatio || 1;
+      return all.find((c) => c.density >= want * 0.98) || all[all.length - 1];
+    };
+    const up = el.parentNode;
+    if (up && up.localName === 'picture') {
+      for (const s of up.children) {
+        if (s === el) break;
+        if (s.localName !== 'source' || !s.getAttribute('srcset')) continue;
+        const type = s.getAttribute('type'), media = s.getAttribute('media');
+        if ((type && !shownTypes.test(type.trim().split(';')[0])) || (media && !G.matchMedia(media).matches)) continue;
+        const c = pick(s.getAttribute('srcset'), s.getAttribute('sizes'), '');
+        if (c) return c;
+      }
+    }
+    const src = toStr(el.getAttribute('src')).trim();
+    return pick(el.getAttribute('srcset'), el.getAttribute('sizes'), src) || (src ? { url: src, density: 1 } : null);
+  };
+  const imageSource = (el) => (chooseImage(el) || { url: '' }).url;
   const updateImage = (el) => {
     const st = imageInfo(el);
     st.started = true;
-    const raw = imageSource(el);
-    const url = raw ? native.resolve(raw) || '' : '';
+    const chosen = chooseImage(el);
+    const url = chosen ? native.resolve(chosen.url) || '' : '';
+    const density = chosen ? chosen.density : 1;
+    native.imageChosen(el, url, density);  // the layout shows the same
     if (url === st.url && (url !== '' || st.complete)) return;
     st.url = url; st.w = 0; st.h = 0;
     const settle = (ok) => {
@@ -6419,7 +6557,7 @@
     if (url.startsWith('blob:') && blobs.has(url)) native.keepImage(url, blobs.get(url)._bytes);
     native.loadImage(url, (ok, w, h) => {
       if (st.url !== url) return;  // the source changed meanwhile
-      st.w = w; st.h = h;
+      st.w = Math.trunc(w / density + 1e-3); st.h = Math.trunc(h / density + 1e-3);
       st.clean = ok && native.imageClean(url, el.hasAttribute('crossorigin'));
       settle(ok);
     });
@@ -6469,7 +6607,8 @@
     const EP = Element.prototype;
     const set = EP.setAttribute, remove = EP.removeAttribute;
     const watch = (el, name) => {
-      if (el instanceof HTMLImageElement && /^(src|srcset)$/i.test(String(name))) updateImage(el);
+      if (el instanceof HTMLImageElement && /^(src|srcset|sizes)$/i.test(String(name))) updateImage(el);
+      if (el.localName === 'source' && el.parentNode && el.parentNode.localName === 'picture' && /^(srcset|sizes|media|type)$/i.test(String(name))) { const img = el.parentNode.querySelector('img'); if (img) updateImage(img); }
       if (el instanceof HTMLCanvasElement && /^(width|height)$/i.test(String(name))) canvasSized(el);
     };
     value(EP, 'setAttribute', function (name, v) {
@@ -6507,6 +6646,21 @@
       Object.defineProperty(o, name, { ...d, value: strict });
     }
   };
+  // window.history and the like belong to classes, whose prototypes have their methods: scripts take them from there.
+  for (const [name, o] of [['History', G.history], ['Navigator', navigator], ['Screen', G.screen], ['Crypto', G.crypto], ['Performance', G.performance], ['DOMImplementation', implementation]]) {
+    if (!o || Object.getPrototypeOf(o) !== Object.prototype) continue;
+    const C = typeof G[name] === 'function' ? G[name] : { [name]: function () { illegal(); } }[name];
+    for (const k of Reflect.ownKeys(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, k);
+      if (typeof k !== 'string' || (!d.get && typeof d.value !== 'function')) continue;
+      Object.defineProperty(C.prototype, k, d);
+      delete o[k];
+    }
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    Object.setPrototypeOf(o, C.prototype);
+    W(name, C);
+  }
+
   // --- more of the DOM: tables, attributes as nodes, XPath and smaller things ------------------------
   {
     const proto = (name) => G[name] && G[name].prototype;
@@ -6630,21 +6784,31 @@
     };
     W('Attr', Attr);
     class NamedNodeMap { constructor() { illegal(); } }
-    Object.defineProperty(NamedNodeMap, Symbol.hasInstance, { value: (o) => !!(o && o[MAP]) });
-    const MAP = Symbol('lwv.attributes');
     W('NamedNodeMap', NamedNodeMap);
+    const mapped = (k) => { const f = { [k](...a) { return maps.get(this)[k](...a); } }[k]; value(NamedNodeMap.prototype, k, f); };
+    const maps = new WeakMap();  // a map -> what it does
+    for (const k of ['item', 'getNamedItem', 'getNamedItemNS', 'setNamedItem', 'setNamedItemNS', 'removeNamedItem', 'removeNamedItemNS']) mapped(k);
+    define(NamedNodeMap.prototype, 'length', function () { return maps.get(this).all().length; });
+    value(NamedNodeMap.prototype, Symbol.iterator, function* () { for (let i = 0; i < this.length; i++) yield this[i]; });
+    const taken = (el, n) => {
+      if (!el.hasAttribute(n)) throw new DOMException(`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '${n}' was found.`, 'NotFoundError');
+      return forget(el, String(n).toLowerCase());
+    };
+    const givenOut = new WeakMap();  // element -> its map
     define(E, 'attributes', function () {
-      const el = this, list = listOf(el.getAttributeNames().map((n) => attrOf(el, n)));
-      for (const a of list) if (!(a.name in list)) value(list, a.name, a);
-      value(list, MAP, true);
-      value(list, 'getNamedItem', (n) => el.getAttributeNode(n));
-      value(list, 'getNamedItemNS', (ns, n) => el.getAttributeNode(n));
-      value(list, 'setNamedItem', (a) => el.setAttributeNode(a));
-      value(list, 'removeNamedItem', (n) => {
-        if (!el.hasAttribute(n)) throw new DOMException(`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '${n}' was found.`, 'NotFoundError');
-        return forget(el, String(n).toLowerCase());
+      const el = this;
+      let map = givenOut.get(el);
+      if (map) return map;
+      const all = () => el.getAttributeNames(), one = (n) => el.getAttributeNode(n), set = (a) => el.setAttributeNode(a), at = (i) => { const n = all()[i]; return n === undefined ? undefined : attrOf(el, n); };
+      map = new Proxy(Object.create(NamedNodeMap.prototype), {
+        get: (o, k) => (typeof k !== 'string' || k in o ? Reflect.get(o, k, map) : /^\d+$/.test(k) ? at(k) : el.hasAttribute(k) ? one(k) : undefined),
+        has: (o, k) => k in o || (typeof k === 'string' && (/^\d+$/.test(k) ? k < all().length : el.hasAttribute(k))),
+        ownKeys: () => { const n = all(); return [...n.keys()].map(String).concat(n); },
+        getOwnPropertyDescriptor: (o, k) => { const v = typeof k !== 'string' ? undefined : /^\d+$/.test(k) ? at(k) : el.hasAttribute(k) ? one(k) : undefined; return v && { value: v, enumerable: /^\d+$/.test(k), configurable: true, writable: false }; },
       });
-      return list;
+      maps.set(map, { all, item: (i) => at(i >>> 0) ?? null, getNamedItem: one, getNamedItemNS: (ns, n) => one(n), setNamedItem: set, setNamedItemNS: set, removeNamedItem: (n) => taken(el, n), removeNamedItemNS: (ns, n) => taken(el, n) });
+      givenOut.set(el, map);
+      return map;
     });
     value(E, 'getAttributeNode', function (n) { return this.hasAttribute(n) ? attrOf(this, String(n).toLowerCase()) : null; });
     value(E, 'getAttributeNodeNS', function (ns, n) { return this.getAttributeNode(n); });
@@ -6671,6 +6835,10 @@
     });
     value(D, 'createAttributeNS', function (ns, n) { return attr(String(n), null); });
 
+    for (const k of ['querySelector', 'querySelectorAll', 'getElementById', 'getElementsByTagName', 'getElementsByClassName', 'getElementsByName', 'createElement', 'importNode']) {
+      const native_ = D[k];
+      if (typeof native_ === 'function') value(D, k, { [k](...a) { return Object.prototype.hasOwnProperty.call(this, k) && this[k] !== D[k] ? this[k](...a) : native_.apply(this, a); } }[k]);
+    }
     value(D, 'getElementsByTagNameNS', function (ns, name) {
       const all = Array.from(this.getElementsByTagName(name === '*' ? '*' : String(name)));
       return listOf(ns === '*' ? all : all.filter((e) => e.namespaceURI === (ns || null)));
@@ -7081,7 +7249,7 @@
     },
     proto: protoFor,
     media: (el, s) => mediaReport(el, s),
-    image: (el) => updateImage(el),  // an <img> with a source was inserted (parsed, innerHTML)
+    image: (el) => { if (el.localName === 'source') el = el.parentNode.querySelector('img'); if (el) updateImage(el); },  // an <img> with a source was inserted (parsed, innerHTML)
     pointer,
     // The focused element activated by the remote's OK, as a click at its centre (Page::activate).
     click(el, x, y) {

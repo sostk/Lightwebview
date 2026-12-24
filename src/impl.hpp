@@ -121,6 +121,8 @@ struct Frame {
     std::shared_ptr<WasmPage> wasm;     // what its scripts made with WebAssembly
     std::map<lxb_dom_node_t *, std::shared_ptr<canvas::Canvas>> canvases;  // <canvas> with a 2D context -> what it shows
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
+    // What <img>s show whose picture is chosen from several: its address, and its pixels for one of CSS.
+    std::unordered_map<lxb_dom_node_t *, std::pair<std::string, double>> chosen_images;
     // Requests whose answers its scripts get as they come (fetch(), XMLHttpRequest, EventSource), likewise.
     struct Stream {
         std::mutex mutex;

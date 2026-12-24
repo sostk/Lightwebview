@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<title>dates</title>
+<!-- Every line as Chrome writes it -->
+<script>
+const times = [1798070400000, 1782000000000, 1762059600000, 1775322000000, 0, -2e12, 4102444800000 - 123], zones = ['Australia/Sydney', 'America/New_York', 'Europe/London', 'Asia/Kolkata', 'UTC', 'America/Los_Angeles', 'Pacific/Auckland', 'America/Sao_Paulo', 'Asia/Tokyo', '+05:30'];
+const f = (l, o, t) => { try { return new Intl.DateTimeFormat(l, o).format(t); } catch (e) { return e.name; } };
+for (const z of zones) console.log(z + ': ' + times.map((t) => f('en-US', { timeZone: z, dateStyle: 'short', timeStyle: 'medium' }, t)).join(' | '));
+const forms = [{}, { dateStyle: 'full' }, { dateStyle: 'long' }, { dateStyle: 'medium' }, { dateStyle: 'short' }, { timeStyle: 'short' }, { timeStyle: 'medium' }, { timeStyle: 'long' }, { dateStyle: 'full', timeStyle: 'short' }, { dateStyle: 'medium', timeStyle: 'short' }, { dateStyle: 'short', timeStyle: 'short' },
+  { month: 'long', day: 'numeric' }, { month: 'short', day: 'numeric', year: 'numeric' }, { weekday: 'short', day: 'numeric', month: 'short' }, { weekday: 'long' }, { month: 'long', year: 'numeric' }, { year: 'numeric', month: '2-digit', day: '2-digit' }, { day: '2-digit', month: '2-digit' }, { month: 'numeric', day: 'numeric' }, { year: 'numeric' }, { month: 'short' },
+  { hour: 'numeric' }, { hour: 'numeric', minute: '2-digit' }, { hour: '2-digit', minute: '2-digit' }, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }, { hour: 'numeric', minute: 'numeric', hour12: true }, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }, { minute: '2-digit', second: '2-digit' },
+  { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }, { second: 'numeric', fractionalSecondDigits: 3 }, { timeZoneName: 'longOffset', hour: 'numeric' }, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }];
+for (const l of ['en-US', 'en-GB', 'en-AU']) for (const o of forms) console.log(l + ' ' + JSON.stringify(o).replace(/"/g, '') + ': ' + [1798070400000, 1782011045006, 1788660000000].map((t) => f(l, { timeZone: 'Australia/Sydney', ...o }, t)).join(' | '));
+const d = new Date(1798070400000), z = { timeZone: 'America/New_York' };
+console.log('to strings: ' + [d.toLocaleString('en-US', z), d.toLocaleDateString('en-US', z), d.toLocaleTimeString('en-US', z), d.toLocaleDateString('en-GB', z), d.toLocaleString('en-AU', z), d.toLocaleTimeString('en-US', { ...z, hour: 'numeric' }), d.toLocaleDateString('en-US', { ...z, hour: 'numeric' })].join(' | '));
+console.log('parts: ' + JSON.stringify(new Intl.DateTimeFormat('en-US', { ...z, dateStyle: 'medium', timeStyle: 'short' }).formatToParts(d)));
+console.log('called: ' + [Intl.NumberFormat('en-US').format(1234.5), Intl.Collator().compare('a', 'b'), Intl.DateTimeFormat('en-US', z).format(d), Intl.DateTimeFormat() instanceof Intl.DateTimeFormat].join(' '));
+console.log('errors: ' + [f('en-US', { timeZone: 'Mars/Base' }, 0), f('en-US', {}, NaN), new Date(NaN).toLocaleDateString()].join(' '));
+</script>

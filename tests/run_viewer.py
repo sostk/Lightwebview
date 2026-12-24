@@ -134,6 +134,26 @@ def lines_of(name, word="typing: "):
         return [re.escape(word + l) + r"\n" for l in f.read().splitlines()]
 
 
+# What picture.html logs: as Chrome on a screen of 1.5 pixels to one of CSS, but that AVIF is not shown here (f).
+PICTURE = [
+    'a: w800.png 300x150 300.0x150.0 true',
+    'b: w400.png 200x100 200.0x100.0 true',
+    'c: w200.png 100x50 100.0x50.0 true',
+    'd: w200.png 100x50 100.0x50.0 true',
+    'e: w200.png 133x66 133.3x66.7 true',
+    'f: w400.png 100x50 100.0x50.0 true',
+    'g: w200.png 200x100 50.0x25.0 true',
+    'h: w400.png 400x200 400.0x200.0 true',
+    'i: w400.png 160x80 80.0x40.0 true',
+    'j: w400.png 320x160 320.0x160.0 true',
+    'a: w200.png 100x50 100.0x50.0 true',
+    'a: w100.png 100x50 100.0x50.0 true',
+    'f: w200.png 200x100 200.0x100.0 true',
+    'made: w400.png 200x100 200.0x100.0 true',
+    'broken: 0',
+    'shown',
+]
+
 # What streams.html logs in Chrome.
 STREAMS = [
     'fetch in pieces: true true 0;1;2;3; true',
@@ -395,6 +415,8 @@ CASES = [
     ("pictures.html", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"sizes 200 1615 320 200\n", r"still 200 200\n", r"scrolled\n"]),
     ("pictures.html?end", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"scrolled\n"]),
     ("streams.html", ",".join(["wait@1000"] * 11), [re.escape("log: " + l + "\n") for l in STREAMS]),
+    ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
+    ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),
