@@ -126,6 +126,9 @@ void KitMediaHost::start(int id, bool video, bool autoplay, std::unique_ptr<Medi
         PlaybackSnapshot now = it->second.controller->snapshot();
         now.state = to;
         now.error = snap.error;
+        if (to == PlayState::Ended) it->second.want_play = false;
+        // The controller plays on for a moment after a seek from the end: the page has a paused video.
+        if (to == PlayState::Playing && !it->second.want_play) now.state = PlayState::Paused;
         const bool shown = to != PlayState::Idle && to != PlayState::Opening && to != PlayState::Error && to != PlayState::Stopped;
         if (shown != it->second.shown) {
             it->second.shown = shown;
@@ -200,7 +203,10 @@ void KitMediaHost::seek(int id, double seconds) {
     post([this, id, seconds] {
         auto it = players_.find(id);
         if (it == players_.end() || !it->second.controller || !std::isfinite(seconds)) return;
+        // At the end a video is paused, and stays so when it is sent elsewhere.
+        const bool at_end = it->second.controller->snapshot().state == PlayState::Ended;
         it->second.controller->seek(static_cast<int64_t>(seconds * 1e6));
+        if (at_end && !it->second.want_play) it->second.controller->pause();
     });
 }
 

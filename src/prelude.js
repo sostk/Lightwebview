@@ -1603,7 +1603,7 @@
       }
       if (s.phase === 'paused' && prev === 'playing' && !st.paused) { st.paused = true; fire('pause'); }
       if (s.phase === 'ended' && !st.ended) {
-        if (el.loop) { native.mediaCommand(el, 'seek', 0); native.mediaCommand(el, 'play'); }
+        if (el.loop) native.mediaCommand(el, 'play');  // from the start, when at the end
         else {
           st.ended = true;
           const d = el.duration;  // the end is the duration, as in a browser (a MediaSource's is the page's)
