@@ -1,0 +1,134 @@
+pointer-events: what has none lets the pointer through to what is behind it
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -47,6 +47,7 @@
+         white_space      m_white_space = white_space_normal;
+         style_display    m_display     = display_inline;
+         visibility       m_visibility  = visibility_visible;
++        int              m_pointer_events = pointer_events_auto;
+         appearance       m_appearance  = appearance_none;
+         box_sizing       m_box_sizing  = box_sizing_content_box;
+         css_length       m_z_index     = 0;
+@@ -201,6 +202,8 @@
+         void          set_display(style_display mDisplay);
+ 
+         visibility get_visibility() const;
++        // pointer-events: none: a pointer goes through it, to what is behind.
++        bool takes_pointer() const { return m_pointer_events != pointer_events_none; }
+         void       set_visibility(visibility mVisibility);
+ 
+         appearance get_appearance() const;
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -530,6 +530,18 @@
+     };
+ 
+     // ==========================================================
++    // CSS Property: pointer-events (what is not none is as auto: the others are of the shapes of an SVG)
++    // ==========================================================
++    inline constexpr auto pointer_events_strings = split_css_values<10>(
++        "auto;none;all;visiblepainted;visiblefill;visiblestroke;visible;painted;fill;stroke");
++
++    enum pointer_events
++    {
++        pointer_events_auto,
++        pointer_events_none,
++    };
++
++    // ==========================================================
+     // CSS Property: border-collapse
+     // ==========================================================
+     inline constexpr auto border_collapse_strings = split_css_values<2>("collapse;separate");
+--- a/include/litehtml/render_inline.h
++++ b/include/litehtml/render_inline.h
+@@ -83,6 +83,10 @@
+         }
+         bool is_point_inside(pixel_t x, pixel_t y) const override
+         {
++            if(!src_el()->css().takes_pointer() || src_el()->css().get_visibility() != visibility_visible)
++            {
++                return false;
++            }
+             for(auto& box : m_boxes)
+             {
+                 if(box.is_point_inside(x, y))
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -151,7 +151,7 @@
+         _column_count_, _column_width_, _columns_, _column_fill_, _column_span_, _column_rule_, _column_rule_color_,
+         _column_rule_style_, _column_rule_width_,
+ 
+-        _box_decoration_break_, _transform_, _transform_origin_, _translate_, _rotate_, _scale_, _backface_visibility_, _direction_, _overflow_x_, _overflow_y_,
++        _box_decoration_break_, _transform_, _transform_origin_, _translate_, _rotate_, _scale_, _backface_visibility_, _pointer_events_, _direction_, _overflow_x_, _overflow_y_,
+ 
+         // SVG properties are appended here for the same reason.
+         _fill_, _stroke_, _stop_color_, _stroke_width_, _stroke_dasharray_, _stroke_dashoffset_, _stroke_opacity_,
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -23,6 +23,8 @@
+     m_display = static_cast<style_display>(el->get_property<int>(_display_, false, display_inline, offset(m_display)));
+     m_visibility =
+         static_cast<visibility>(el->get_property<int>(_visibility_, true, visibility_visible, offset(m_visibility)));
++    m_pointer_events =
++        el->get_property<int>(_pointer_events_, true, pointer_events_auto, offset(m_pointer_events));
+     m_float = static_cast<element_float>(el->get_property<int>(_float_, false, float_none, offset(m_float)));
+     m_clear = static_cast<element_clear>(el->get_property<int>(_clear_, false, clear_none, offset(m_clear)));
+     m_appearance =
+@@ -1033,6 +1035,7 @@
+     ret.emplace_back("overflow-y", css_values(overflow_strings).value_by_index(m_overflow_y));
+     ret.emplace_back("white_space", css_values(white_space_strings).value_by_index(m_white_space));
+     ret.emplace_back("visibility", css_values(visibility_strings).value_by_index(m_visibility));
++    ret.emplace_back("pointer-events", css_values(pointer_events_strings).value_by_index(m_pointer_events));
+     ret.emplace_back("appearance", css_values(appearance_strings).value_by_index(m_appearance));
+     ret.emplace_back("box_sizing", css_values(box_sizing_strings).value_by_index(m_box_sizing));
+     ret.emplace_back("box_decoration_break",
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -2220,7 +2220,7 @@
+         if(el->is_visible() && el->src_el()->css().get_display() == display_inline_text)
+         {
+             auto text_parent = el->src_el()->parent();
+-            if(flag == draw_inlines && !check && text_parent && el->pos().is_point_inside(el_pos.x, el_pos.y))
++            if(flag == draw_inlines && !check && text_parent && text_parent->css().takes_pointer() && el->pos().is_point_inside(el_pos.x, el_pos.y))
+             {
+                 ret = text_parent;
+             }
+@@ -2591,7 +2591,7 @@
+     {
+         return false;
+     }
+-    if(src_el()->css().get_visibility() != visibility_visible)
++    if(src_el()->css().get_visibility() != visibility_visible || !src_el()->css().takes_pointer())
+     {
+         return false; // (what is visible within it may be there)
+     }
+--- a/src/render_table.cpp
++++ b/src/render_table.cpp
+@@ -1304,7 +1304,7 @@
+     position box;
+     if(background_origin_box(box))
+     {
+-        return box.is_point_inside(x, y);
++        return src_el()->css().takes_pointer() && box.is_point_inside(x, y);
+     }
+     return render_item::is_point_inside(x, y);
+ }
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -187,6 +187,7 @@
+     std::map<string_id, css_values> style::m_valid_values = {
+         {_display_,                style_display_strings               },
+         {_visibility_,             visibility_strings                  },
++        {_pointer_events_,         pointer_events_strings              },
+         {_position_,               element_position_strings            },
+         {_float_,                  element_float_strings               },
+         {_clear_,                  element_clear_strings               },
+@@ -871,6 +872,7 @@
+ 
+         case _display_:
+         case _visibility_:
++        case _pointer_events_:
+         case _position_:
+         case _float_:
+         case _clear_:

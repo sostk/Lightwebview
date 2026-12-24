@@ -1,0 +1,11 @@
+layer b1
+words b2 b2
+child c3 b3
+plain l4
+player i5 p5
+row body
+span z7
+computed auto none none auto
+set b4 none
+cleared l4
+bad l4

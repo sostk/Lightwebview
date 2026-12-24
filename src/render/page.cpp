@@ -979,6 +979,7 @@ class View : public litehtml::document_container {
         const bool item = up_display == litehtml::display_flex || up_display == litehtml::display_inline_flex || up_display == litehtml::display_grid || up_display == litehtml::display_inline_grid;
         const char *least = item ? "auto" : "0px";
         set("visibility", word(litehtml::visibility_strings, c.get_visibility()));
+        set("pointer-events", c.takes_pointer() ? "auto" : "none");
         set("position", word(litehtml::element_position_strings, c.get_position()));
         set("float", word(litehtml::element_float_strings, c.get_float()));
         set("clear", word(litehtml::element_clear_strings, c.get_clear()));

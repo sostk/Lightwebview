@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset="utf-8"><title>pointer-events</title>
+<style>
+body{margin:0;font:16px sans-serif} .box{position:relative;width:300px;height:60px;margin-bottom:10px;background:#dde}
+.box button,.box .under{position:absolute;left:0;top:0;width:100%;height:100%;margin:0}
+.lay{position:absolute;left:0;top:0;width:100%;height:100%} .none{pointer-events:none} .auto{pointer-events:auto} .all{pointer-events:all}
+.flex{display:flex;flex-direction:column;justify-content:center;height:100%;width:100%;position:relative}
+.mid{text-align:center} .ib{display:inline-block} .ic{display:inline-block;padding:5px} .icon{display:flex;width:40px;height:40px;background:#a44;justify-content:center;align-items:center}
+</style>
+<div class="box"><button id="b1">under a layer</button><div class="lay none" id="l1"></div></div>
+<div class="box"><button id="b2">under text</button><div class="lay none" id="l2">some words of a layer <b id="w2">and bold ones</b></div></div>
+<div class="box"><button id="b3">under</button><div class="lay none" id="l3"><i id="c3" class="auto" style="display:block;width:100px;height:60px"></i></div></div>
+<div class="box"><button id="b4">under</button><div class="lay" id="l4"></div></div>
+<div class="box" id="x5"><div class="lay" id="p5"></div><div class="lay none" id="k5"><div class="flex" id="f5"><div class="mid" id="m5"><div class="ib" id="n5"><div class="ic" id="o5"><div class="icon all" id="i5"><svg id="s5" class="none" width="20" height="20"><path d="M0 0h20v20H0z"/></svg></div></div></div></div></div></div></div>
+<table class="none"><tr id="r6"><td id="d6" style="width:200px;height:30px">cell</td></tr></table>
+<div class="box" id="z7"><span id="t7" class="none">a span of text</span></div>
+<script>
+const at=(x,y)=>{const e=document.elementFromPoint(x,y);return e?e.id||e.localName:'null'};
+const mid=(id,dx=0)=>{const r=document.getElementById(id).getBoundingClientRect();return at(r.x+r.width/2+dx,r.y+r.height/2)};
+addEventListener('load',()=>{
+ console.log('layer',mid('l1'));console.log('words',at(10,75),mid('w2'));
+ console.log('child',at(50,170),at(200,170));console.log('plain',mid('l4'));
+ console.log('player',mid('i5'),mid('i5',100));
+ console.log('row',mid('d6'));console.log('span',mid('t7'));
+ const v=(id)=>getComputedStyle(document.getElementById(id)).pointerEvents;console.log('computed',v('b1'),v('l1'),v('w2'),v('c3'));
+ l4.style.pointerEvents='none';console.log('set',mid('l4'),l4.style.pointerEvents);l4.style.pointerEvents='';console.log('cleared',mid('l4'));
+ l4.style.pointerEvents='nonsense';console.log('bad',mid('l4'));
+});
+</script>
