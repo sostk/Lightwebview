@@ -1723,7 +1723,57 @@ void dynamic_import(JSContext *ctx, const char *base, const char *name, JSValue 
     b->post(f, [b, f] { b->finish_imports(f); });
 }
 
-int interrupt(JSContext *, void *opaque) { return static_cast<Browser::Impl *>(opaque)->out_of_time() ? 1 : 0; }
+// LWV_JSPROF=1: which functions of the pages the time goes to (debugging). The interpreter asks every few
+// thousand calls and loops whether to stop; where it is then stands for the time since the last such place.
+struct ScriptProfile {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last = Clock::now();
+    double total = 0;
+    std::map<std::string, double> self, within;
+
+    void sample(Browser::Impl *b, JSContext *ctx) {
+        const auto now = Clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+        if (ms < 5) return;
+        last = now;
+        JS_ThrowInternalError(ctx, "sample");
+        JSValue e = JS_GetException(ctx), s = JS_GetPropertyStr(ctx, e, "stack");
+        std::istringstream lines(js_string(ctx, s));
+        JS_FreeValue(ctx, s);
+        JS_FreeValue(ctx, e);
+        const double counted = std::min(ms, 50.0);  // (more: nothing ran in between)
+        std::set<std::string> seen;
+        bool first = true;
+        for (std::string line; std::getline(lines, line);) {
+            line.erase(0, line.find_first_not_of(' '));
+            if (line.empty()) continue;
+            if (first) self[line] += counted;
+            first = false;
+            if (seen.insert(line).second) within[line] += counted;
+        }
+        if ((total += counted) < 2000) return;
+        for (auto *m : {&self, &within}) {
+            std::vector<std::pair<double, std::string>> top;
+            for (auto &[k, v] : *m) top.emplace_back(v, k);
+            std::sort(top.rbegin(), top.rend());
+            std::string all = m == &self ? "script time, in itself:" : "script time, with what it calls:";
+            for (size_t i = 0; i < top.size() && i < 15; ++i) all += "\n  " + std::to_string(static_cast<int>(top[i].first)) + " ms " + top[i].second;
+            if (b->opt.on_console) b->opt.on_console("info", all);
+            m->clear();
+        }
+        total = 0;
+    }
+};
+
+int interrupt(JSContext *ctx, void *opaque) {
+    auto *b = static_cast<Browser::Impl *>(opaque);
+    static const bool profiled = std::getenv("LWV_JSPROF") != nullptr;
+    if (profiled) {
+        static ScriptProfile profile;
+        profile.sample(b, ctx);
+    }
+    return b->out_of_time() ? 1 : 0;
+}
 
 }  // namespace
 
