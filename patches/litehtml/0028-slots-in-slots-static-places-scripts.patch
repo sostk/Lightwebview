@@ -1,0 +1,142 @@
+::slotted() reaches what is in a slot that is in a slot. A box out of flow that was inline stands in the middle or at the
+right where its line would begin there. <script> and <style> are display: none: they were items of flex containers.
+
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -65,6 +65,8 @@
+         void        remove_attr(const char* name) override;
+         const char* get_attr(const char* name, const char* def = nullptr) const override;
+         void        apply_stylesheet(const litehtml::css& stylesheet) override;
++        // Whether it is in a slot of that node tree through slots that are in slots.
++        bool        in_slot_of(int tree) const;
+         // Counts this element among the ancestors (by 1), or no longer (by -1).
+         void        count_as_ancestor(ancestor_filter& filter, int by) const;
+         void rule_added(size_t at) override
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -22,7 +22,7 @@
+         _embed_, _fieldset_, _figcaption_, _figure_, _footer_, _form_, _frame_, _frameset_, _h1_, _h2_, _h3_, _h4_,
+         _h5_, _h6_, _head_, _header_, _hr_, _html_, _i_, _iframe_, _img_, _input_, _ins_, _kbd_, _label_, _legend_,
+         _li_, _link_, _main_, _map_, _mark_, _meta_, _meter_, _nav_, _noframes_, _noscript_, _object_, _ol_, _optgroup_,
+-        _option_, _output_, _p_, _param_, _picture_, _pre_, _progress_, _q_, _rp_, _rt_, _ruby_, _s_, _samp_, _script_,
++        _option_, _output_, _p_, _param_, _picture_, _pre_, _progress_, _q_, _rp_, _rt_, _ruby_, _s_, _samp_, _script_, _slot_,
+         _section_, _select_, _small_, _source_, _span_, _strike_, _strong_, _style_, _sub_, _summary_, _sup_, _svg_,
+         _table_, _tbody_, _td_, _template_, _textarea_, _tfoot_, _th_, _thead_, _time_, _title_, _tr_, _track_, _tt_,
+         _u_, _ul_, _var_, _video_, _wbr_,
+--- a/src/el_script.cpp
++++ b/src/el_script.cpp
+@@ -4,6 +4,8 @@
+ litehtml::el_script::el_script(const litehtml::shared_ptr<document>& doc) :
+     element(doc)
+ {
++    // It is nothing that is shown: in a flex or grid container it would be an item, with gaps around it.
++    css().set_display(display_none);
+ }
+ 
+ void litehtml::el_script::parse_attributes()
+--- a/src/el_style.cpp
++++ b/src/el_style.cpp
+@@ -4,6 +4,7 @@
+ litehtml::el_style::el_style(const litehtml::shared_ptr<document>& doc) :
+     element(doc)
+ {
++    css().set_display(display_none);
+ }
+ 
+ void litehtml::el_style::parse_attributes()
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -551,6 +551,17 @@
+             case combinator_child:
+                 {
+                     int res = el_parent->select(*selector.m_left, apply_pseudo);
++                    // ::slotted() reaches what is in a slot that is in a slot in turn: any of them may be the parent.
++                    for(auto slot = el_parent; res == select_no_match && slot->tag() == _slot_ &&
++                                               selector.m_right.m_tree_kind == css_element_selector::tree_slotted;)
++                    {
++                        slot = slot->parent();
++                        if(!slot)
++                        {
++                            break;
++                        }
++                        res = slot->select(*selector.m_left, apply_pseudo);
++                    }
+                     if(res == select_no_match)
+                     {
+                         return select_no_match;
+@@ -598,6 +609,19 @@
+         return right_res;
+     }
+ 
++    bool litehtml::html_tag::in_slot_of(int tree) const
++    {
++        for(auto up = parent(); up && up->tag() == _slot_; up = up->parent())
++        {
++            const auto* slot = dynamic_cast<const html_tag*>(up.get());
++            if(slot && slot->m_slot_tree == tree)
++            {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     int litehtml::html_tag::select(const css_element_selector& selector, bool apply_pseudo)
+     {
+         if(selector.m_tag != star_id && selector.m_tag != m_tag)
+@@ -611,7 +635,8 @@
+                              : selector.m_tree_kind == css_element_selector::tree_host    ? m_host_tree
+                              : selector.m_tree_kind == css_element_selector::tree_slotted ? m_slot_tree
+                                                                                           : selector.m_tree;
+-            if(mine != selector.m_tree)
++            if(mine != selector.m_tree &&
++               !(selector.m_tree_kind == css_element_selector::tree_slotted && in_slot_of(selector.m_tree)))
+             {
+                 return select_no_match;
+             }
+--- a/src/render_block_context.cpp
++++ b/src/render_block_context.cpp
+@@ -46,7 +46,21 @@
+             if(el->src_el()->css().get_position() == element_position_absolute ||
+                el->src_el()->css().get_position() == element_position_fixed)
+             {
+-                el->render(0_px, child_top, self_size, fmt_ctx);
++                // One that was inline stands where a line of its own would begin.
++                pixel_t left = 0_px;
++                if(el->src_el()->css().is_static_inline())
++                {
++                    const auto align = css().get_text_align();
++                    const bool rtl   = css().get_direction() == css_direction_rtl;
++                    if(align == text_align_center)
++                    {
++                        left = self_size.render_width.value / 2;
++                    } else if(align == text_align_right || (rtl && align != text_align_left))
++                    {
++                        left = self_size.render_width.value;
++                    }
++                }
++                el->render(left, child_top, self_size, fmt_ctx);
+             } else
+             {
+                 child_top           = fmt_ctx->get_cleared_top(el, child_top);
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -266,6 +266,18 @@
+         {
+             x = m_line_boxes.front().items().front().left();
+             y = m_line_boxes.front().top();
++        } else
++        {
++            // Alone: where the line would begin, had it one.
++            const auto align = css().get_text_align();
++            const bool rtl   = css().get_direction() == css_direction_rtl;
++            if(align == text_align_center)
++            {
++                x = m_pos.width / 2;
++            } else if(align == text_align_right || (rtl && align != text_align_left))
++            {
++                x = m_pos.width;
++            }
+         }
+         if(!second_pass)
+         {

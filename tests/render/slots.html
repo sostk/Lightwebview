@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<title>slots</title>
+<!-- Every line as Chrome writes it -->
+<div id="early"><b>b</b><i slot="n">i</i></div><div id="host"></div>
+<script>
+const names = (l) => l.map((n) => (n.nodeType === 3 ? JSON.stringify(n.data.trim()) : n.localName + (n.id ? '#' + n.id : ''))).join(' ');
+const watch = (root, label) => root.addEventListener('slotchange', (e) => console.log(label + ' ' + (e.target.name || '-') + ': ' + names(e.target.assignedNodes()) + ' bubbles ' + e.bubbles + ' composed ' + e.composed));
+const wait = () => new Promise((r) => setTimeout(r, 20)), host = document.getElementById('host');
+(async () => {
+  const early = document.getElementById('early').attachShadow({ mode: 'open' }); watch(early, 'early');
+  early.innerHTML = '<slot></slot><slot name="n"></slot><slot name="empty">fallback</slot>'; console.log('later'); await wait();
+  const root = host.attachShadow({ mode: 'open' }); watch(root, 'host');
+  root.innerHTML = '<p><slot></slot></p><slot name="a"></slot><slot name="a"></slot>'; await wait();
+  console.log('nothing yet');
+  const x = document.createElement('u'), y = document.createElement('s'); host.append(x); host.append(y); await wait();
+  y.slot = 'a'; await wait();
+  y.append('text inside'); await wait();
+  console.log('not told of text inside');
+  host.append('words'); await wait();
+  x.remove(); await wait();
+  root.querySelector('slot[name=a]').name = 'c'; await wait();
+  console.log(names(root.querySelectorAll('slot')[2].assignedNodes()) + ' in the other');
+  y.remove(); await wait();
+  host.innerHTML = '<em id="q"></em>'; await wait();
+  host.innerHTML = ''; await wait();
+  customElements.define('in-side', class extends HTMLElement { constructor() { super(); const r = this.attachShadow({ mode: 'open' }); r.innerHTML = '<div><slot></slot></div>'; watch(r, 'inside'); } });
+  root.innerHTML = '<in-side><slot></slot></in-side>'; await wait();
+  console.log('now one through two'); host.append(document.createElement('b')); await wait();
+  console.log(names(root.querySelector('in-side').shadowRoot.querySelector('slot').assignedNodes({ flatten: true })) + ' | ' + names(root.querySelector('in-side').shadowRoot.querySelector('slot').assignedNodes()));
+  const t = new Text('w'); host.append(t); console.log(t.assignedSlot === root.querySelector('slot'), host.firstChild.assignedSlot.localName);
+})();
+</script>

@@ -417,6 +417,8 @@ CASES = [
     ("streams.html", ",".join(["wait@1000"] * 11), [re.escape("log: " + l + "\n") for l in STREAMS]),
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
+    # What these log in Chrome is in the .txt beside them.
+    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events")),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.
     ("long.html", "wait@1000,F13", [r"frame 400,200,400\n", r"height 30240 frame at 20164 400\n"]),

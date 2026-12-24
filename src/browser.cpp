@@ -258,7 +258,7 @@ enum Native {
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
-    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN, N_SLOT_HOSTS
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
@@ -408,6 +408,12 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, z.offset));
             JS_SetPropertyUint32(ctx, a, 1, JS_NewStringLen(ctx, z.name.data(), z.name.size()));
             JS_SetPropertyUint32(ctx, a, 2, JS_NewBool(ctx, z.summer));
+            return a;
+        }
+        case N_SLOT_HOSTS: {  // the hosts whose slots are to be looked at
+            JSValue a = JS_NewArray(ctx);
+            uint32_t i = 0;
+            for (lxb_dom_node_t *n : std::exchange(f->slot_hosts, {})) JS_SetPropertyUint32(ctx, a, i++, b->wrap(f, n));
             return a;
         }
         case N_IMAGE_CHOSEN: {  // (<img>, address, density): what it shows, when that is not simply its src
@@ -1354,6 +1360,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("random", 1, native, N_RANDOM),
     JS_CFUNC_MAGIC_DEF("zoneTime", 2, native, N_ZONE_TIME),
     JS_CFUNC_MAGIC_DEF("imageChosen", 3, native, N_IMAGE_CHOSEN),
+    JS_CFUNC_MAGIC_DEF("slotHosts", 0, native, N_SLOT_HOSTS),
     JS_CFUNC_MAGIC_DEF("localZone", 0, native, N_LOCAL_ZONE),
     JS_CFUNC_MAGIC_DEF("stream", 7, native, N_STREAM),
     JS_CFUNC_MAGIC_DEF("streamEnd", 1, native, N_STREAM_END),
@@ -2053,6 +2060,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->media_ids.clear();
     f->canvases.clear();
     f->chosen_images.clear();
+    f->slot_hosts.clear();
     f->values.clear();
     f->carets.clear();
     f->focused = f->hovered = f->pressed = nullptr;
@@ -3361,6 +3369,20 @@ void Browser::Impl::node_changed(Frame *frame, lxb_dom_node_t *node) {
     ++frame->dom_version;
     ++dom_version;
     if (!frame->changes_all) frame->changes[node].subtree = true;
+    slots_changed(frame, node);
+}
+
+// What is in the slots of the shadow trees around node may be other nodes now: the prelude looks, once the script
+// that is running has ended, and sends slotchange.
+void Browser::Impl::slots_changed(Frame *f, lxb_dom_node_t *node) {
+    if (f->shadow_roots.empty() || f->ctx == nullptr) return;
+    const bool first = f->slot_hosts.empty();
+    if (f->shadow_roots.count(node)) f->slot_hosts.insert(node);
+    if (node->parent != nullptr && f->shadow_roots.count(node->parent)) f->slot_hosts.insert(node->parent);
+    lxb_dom_node_t *top = node;
+    while (top->parent != nullptr) top = top->parent;
+    if (lxb_dom_node_t *host = shadow_host(top); host != nullptr) f->slot_hosts.insert(host);
+    if (first && !f->slot_hosts.empty()) call_hook(f, "slots", JS_UNDEFINED);
 }
 
 void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
@@ -3369,6 +3391,7 @@ void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
     ++frame->dom_version;
     ++dom_version;
     if (!frame->changes_all) frame->changes[node].children = true;
+    slots_changed(frame, node);
 }
 
 void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name) {
@@ -3376,6 +3399,7 @@ void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
     ++frame->dom_version;
     ++dom_version;
+    if (name == "slot" || (name == "name" && tag_name(node) == "slot")) slots_changed(frame, node);
     if (frame->changes_all) return;
     auto &attrs = frame->changes[node].attrs;
     if (std::find(attrs.begin(), attrs.end(), name) == attrs.end()) attrs.push_back(name);

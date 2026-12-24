@@ -1,0 +1,9 @@
+<!DOCTYPE html><style>body{margin:0}
+.b{--t:24;--g:.5rem;--gt:calc((var(--t) - 1) * var(--g));--w:calc(100% - var(--gt));--cw:calc(var(--w) / var(--t));--am:24;display:flex;flex-wrap:nowrap;gap:var(--cg,2rem)}
+.b>.i{width:calc(var(--cw) * var(--am) + (var(--am) - 1) * var(--g));flex-shrink:0;min-width:0;height:20px;background:#ccc}
+.n{width:400px;height:100px;position:relative;text-align:center;background:#eee}.n i{position:absolute;width:40px;height:20px;background:red}
+</style><div class=b style="width:1200px"><div class=i id=a></div><div class=i id=a2 style="--am:6"></div></div>
+<div class=n><i id=c></i></div><div class=n style="text-align:right"><i id=d></i></div><div class=n>text<i id=e></i></div><div class=n><i id=f style="display:block"></i></div><div class=n><i id=g></i>text</div><div class=n style="text-align:right">ab<i id=h></i></div>
+<div id=host><script>1</script><b id=s1>x</b><script>2</script></div>
+<script>host.attachShadow({mode:'open'}).innerHTML='<style>.f{display:flex;gap:40px;flex-direction:column} ::slotted(*){color:red} .g ::slotted(*){min-width:0}</style><div class="f g"><slot></slot></div>';
+onload=()=>setTimeout(()=>{for(const i of ['a','a2','c','d','e','f','g','h','s1','host']){const r=document.getElementById(i).getBoundingClientRect();console.log(i+' '+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(0)).join())}console.log(getComputedStyle(document.querySelector('#host script')).display)},200)</script>

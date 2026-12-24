@@ -1,0 +1,10 @@
+light: window> light 1 | document> light 1 | out> light 1 | a> light 1 | root(a)> light 1 | wrap> light 1 | s> light 1 | light> light 2 | light< light 2 | s< light 3 | wrap< light 3 | root(a)< light 3 | a< light 3 | out< light 3 | document< light 3 | window< light 3 || light,s,wrap,root(a),a,out,body,html,document,window || after light 0
+light, not composed: window> light 1 | document> light 1 | out> light 1 | a> light 1 | root(a)> light 1 | wrap> light 1 | s> light 1 | light> light 2 | light< light 2 | s< light 3 | wrap< light 3 | root(a)< light 3 | a< light 3 | out< light 3 | document< light 3 | window< light 3 ||  || after light 0
+light, not bubbling: window> light 1 | document> light 1 | out> light 1 | a> light 1 | root(a)> light 1 | wrap> light 1 | s> light 1 | light> light 2 | light< light 2 ||  || after light 0
+inside: window> a 1 | document> a 1 | out> a 1 | a> a 2 | root(a)> in 1 | wrap> in 1 | in> in 2 | in< in 2 | wrap< in 3 | root(a)< in 3 | a< a 2 | out< a 3 | document< a 3 | window< a 3 || in,wrap,root(a),a,out,body,html,document,window || after a 0
+inside, not composed: root(a)> in 1 | wrap> in 1 | in> in 2 | in< in 2 | wrap< in 3 | root(a)< in 3 ||  || after null 0
+inside, composed, not bubbling: window> a 1 | document> a 1 | out> a 1 | a> a 2 | root(a)> in 1 | wrap> in 1 | in> in 2 | in< in 2 | a< a 2 ||  || after a 0
+closed: window> c 1 | document> c 1 | out> c 1 | c> c 2 | root(c)> hid 1 | hid> hid 2 | hid< hid 2 | root(c)< hid 3 | inside hid,root(c),c,out,body,html,document,window | c< c 2 | out< c 3 | document< c 3 | window< c 3 || c,out,body,html,document,window || after c 0
+host: window> a 1 | document> a 1 | out> a 1 | a> a 2 | a< a 2 | out< a 3 | document< a 3 | window< a 3 ||  || after a 0
+stopped: window> light 1 | document> light 1 | out> light 1 | a> light 1 | root(a)> light 1 | wrap> light 1 | s> light 1 | light> light 2 | light< light 2 | s< light 3 | wrap< light 3 ||  || after light 0
+window.event inside: undefined

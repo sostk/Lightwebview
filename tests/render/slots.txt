@@ -1,0 +1,24 @@
+later
+early -: b bubbles true composed false
+early n: i bubbles true composed false
+nothing yet
+host -: u s bubbles true composed false
+host -: u bubbles true composed false
+host a: s bubbles true composed false
+not told of text inside
+host -: u "words" bubbles true composed false
+host -: "words" bubbles true composed false
+host c:  bubbles true composed false
+host a: s bubbles true composed false
+s in the other
+host a:  bubbles true composed false
+host -: em#q bubbles true composed false
+host -:  bubbles true composed false
+inside -: slot bubbles true composed false
+now one through two
+inside -: b bubbles true composed false
+host -: b bubbles true composed false
+b | slot
+true slot
+inside -: b "w" bubbles true composed false
+host -: b "w" bubbles true composed false

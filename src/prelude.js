@@ -47,13 +47,21 @@
       if (!arguments.length) throw new TypeError(`Failed to construct '${new.target.name}': 1 argument required, but only 0 present.`);
       init = init || {};
       eventStates.set(this, { type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
-        defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: native.now(), stop: false, stopNow: false, path: [], shadowEnd: -1 });
+        defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: native.now(), stop: false, stopNow: false, path: [] });
       Object.defineProperty(this, 'isTrusted', isTrusted);
     }
     preventDefault() { const s = of(this); if (s.cancelable && !s.passive) s.defaultPrevented = true; }
     stopPropagation() { of(this).stop = true; }
     stopImmediatePropagation() { const s = of(this); s.stop = s.stopNow = true; }
-    composedPath() { return of(this).currentTarget ? of(this).path.slice() : []; }
+    composedPath() {
+      const { path, currentTarget: at } = of(this);
+      if (!at) return [];
+      if (!shadows || !path.some((n) => n instanceof Node && shadowInfo.get(n)?.mode === 'closed')) return path.slice();
+      return path.filter((n) => {  // what is in a closed shadow tree is told only there
+        for (let r = n instanceof Node && treeRoot(n), info; r && (info = shadowInfo.get(r)); r = treeRoot(info.host)) if (info.mode === 'closed' && !(at instanceof Node && holds(r, at))) return false;
+        return true;
+      });
+    }
     initEvent(type, bubbles, cancelable) {
       const s = of(this);
       if (s.eventPhase) return;
@@ -173,7 +181,7 @@
     const list = listeners.get(target)?.get(event.type), state = of(event);
     state.currentTarget = target;
     const outer = currentEvent;
-    currentEvent = state.shadowEnd >= 0 && state.path.indexOf(target) <= state.shadowEnd ? undefined : event;  // not told inside a shadow tree
+    currentEvent = shadows && target instanceof Node && shadowInfo.has(treeRoot(target)) ? undefined : event;  // not told inside a shadow tree
     if (list) {
       for (const l of list.slice()) {
         if (state.stopNow) break;
@@ -235,27 +243,52 @@
     return null;
   }
 
+  // Shadow trees, once there are any: the top of a node's tree, whether that tree holds at (or what holds it does),
+  // and the slot a node is in.
+  let shadows = false;
+  const treeRoot = (n) => { while (n.parentNode) n = n.parentNode; return n; };
+  const holds = (root, at) => { for (;;) { const r = treeRoot(at); if (r === root) return true; const info = shadowInfo.get(r); if (!info) return false; at = info.host; } };
+  const retarget = (n, at) => { for (;;) { const r = treeRoot(n), info = shadowInfo.get(r); if (!info || (at instanceof Node && holds(r, at))) return n; n = info.host; } };
+  const slotOf = (n) => {
+    const root = n.parentNode && shadowOf.get(n.parentNode);
+    if (!root || (n.nodeType !== 1 && n.nodeType !== 3)) return null;
+    const name = n.nodeType === 1 ? n.getAttribute('slot') || '' : '';
+    for (const s of root.querySelectorAll('slot')) if ((s.getAttribute('name') || '') === name) return s;
+    return null;
+  };
+
   function dispatch(target, event, trusted = true) {
     if (!(event instanceof Event)) throw new TypeError('dispatchEvent: not an Event');
     if (trusted) trustedEvents.add(event); else trustedEvents.delete(event);
     const state = of(event);
     state.target = target;
-    const path = [];
-    if (target instanceof Node) {
-      // Out of a shadow tree only for composed events, on to the host.
-      for (let n = target.parentNode; n;) {
+    const path = [], node = target instanceof Node;
+    if (node) {
+      const own = shadows ? treeRoot(target) : null;  // out of its shadow tree only for composed events, on to the host
+      for (let n = target;;) {
+        const info = shadows ? shadowInfo.get(n) : undefined;
+        n = info ? (event.composed || n !== own ? info.host : null) : (shadows && slotOf(n)) || n.parentNode;
+        if (!n) break;
         path.push(n);
-        const info = shadowInfo.get(n);
-        n = info ? (event.composed ? info.host : null) : n.parentNode;
       }
       const top = path.length ? path[path.length - 1] : target;
       if (top.nodeType === 9 && event.type !== 'load') path.push(G);
     }
     state.path = [target, ...path];
-    state.shadowEnd = state.path.findLastIndex((n) => shadowInfo.has(n));
-    for (let i = path.length - 1; i >= 0 && !state.stop; i--) { state.eventPhase = 1; invoke(path[i], event, true); }
+    // What each of them is told is the target: outside a shadow tree, its host.
+    const seen = node && shadows ? path.map((at) => retarget(target, at)) : null;
+    const tell = (k, capture) => {
+      const at = seen ? seen[k] === path[k] : false;
+      if (!capture && !at && !event.bubbles) return;
+      state.eventPhase = at ? 2 : capture ? 1 : 3;
+      if (seen) state.target = seen[k];
+      invoke(path[k], event, capture);
+    };
+    for (let k = path.length - 1; k >= 0 && !state.stop; k--) tell(k, true);
+    state.target = target;
     if (!state.stop) { state.eventPhase = 2; invoke(target, event, null); }
-    if (event.bubbles) for (let i = 0; i < path.length && !state.stop; i++) { state.eventPhase = 3; invoke(path[i], event, false); }
+    for (let k = 0; k < path.length && !state.stop; k++) tell(k, false);
+    if (node && shadows) { const last = path.length ? seen[seen.length - 1] : target; state.target = shadowInfo.has(treeRoot(last)) ? null : last; }  // what is in a shadow tree is not told on
     state.eventPhase = 0;
     state.currentTarget = null;
     return !event.defaultPrevented;
@@ -1080,7 +1113,7 @@
     // form.action is still the action)
     Object.setPrototypeOf(p, new Proxy(Object.getPrototypeOf(p), {
       get(t, k, receiver) {
-        if (typeof k === 'string' && !(k in t) && receiver instanceof Node) {
+        if (typeof k === 'string' && !(k in t) && receiver !== p && receiver instanceof Node) {
           const el = receiver.elements.namedItem(k);
           if (el) return el;
         }
@@ -5906,6 +5939,7 @@
     const root = this._attachShadow();
     Object.setPrototypeOf(root, ShadowRoot.prototype);
     shadowOf.set(this, root);
+    shadows = true;
     shadowInfo.set(root, { host: this, mode, delegatesFocus: !!init.delegatesFocus, sheets: [] });
     return root;
   });
@@ -5926,13 +5960,14 @@
     }
   });
   // Slots: the host's children with a matching slot attribute (or none, for the unnamed slot).
+  const slotted = new WeakMap();  // a slot -> what was in it when slotchange was last thought of
   const slotHost = (slot) => { const r = slot.getRootNode(); const i = shadowInfo.get(r); return i ? i.host : null; };
   const assigned = (slot) => {
     const host = slotHost(slot);
     if (!host) return [];
     const name = slot.getAttribute('name') || '';
-    return Array.prototype.filter.call(host.childNodes, (n) =>
-      n.nodeType === 1 ? (n.getAttribute('slot') || '') === name : n.nodeType === 3 && name === '' && n.data.trim() !== '');
+    for (const s of slot.getRootNode().querySelectorAll('slot')) if ((s.getAttribute('name') || '') === name) { if (s === slot) break; return []; }  // the first of a name has them
+    return Array.prototype.filter.call(host.childNodes, (n) => (n.nodeType === 1 ? (n.getAttribute('slot') || '') === name : n.nodeType === 3 && name === ''));
   };
   html('HTMLSlotElement', ['slot'], (p) => {
     reflect(p, 'name');
@@ -5944,12 +5979,9 @@
     value(p, 'assignedElements', function (o) { return this.assignedNodes(o).filter((n) => n.nodeType === 1); });
     value(p, 'assign', function () {});
   });
-  define(E, 'assignedSlot', function () {
-    const host = this.parentNode, root = host && shadowOf.get(host);
-    if (!root) return null;
-    const name = this.getAttribute('slot') || '';
-    for (const s of root.querySelectorAll('slot')) if ((s.getAttribute('name') || '') === name) return s;
-    return null;
+  for (const P of [E, Text.prototype]) define(P, 'assignedSlot', function () {
+    const slot = slotOf(this);
+    return slot && shadowInfo.get(treeRoot(slot)).mode === 'open' ? slot : null;
   });
 
   // Constructable style sheets and adoptedStyleSheets.
@@ -6720,6 +6752,32 @@
     }
     for (const k of ['headers', 'scope', 'abbr']) reflect(cell, k);
 
+    // Attributes that are properties too, where nothing more is behind them.
+    for (const [names, strings, urls, numbers, flags] of [
+      ['HTMLAnchorElement HTMLAreaElement', 'hreflang type ping referrerPolicy charset coords name rev shape alt', '', '', ''],
+      ['HTMLLinkElement', 'hreflang media as integrity imageSrcset imageSizes referrerPolicy crossOrigin charset rev target type rel fetchPriority', '', '', 'disabled'],
+      ['HTMLStyleElement', 'media type', '', '', ''],
+      ['HTMLScriptElement', 'integrity referrerPolicy fetchPriority charset event', '', '', 'noModule'],
+      ['HTMLMetaElement', 'media scheme name content', '', '', ''],
+      ['HTMLImageElement', 'fetchPriority useMap name align border', 'longDesc lowsrc', 'hspace vspace', 'isMap'],
+      ['HTMLInputElement', 'alt dirName useMap align', 'src', 'height width', 'formNoValidate'],
+      ['HTMLTextAreaElement', 'wrap dirName', '', '', ''],
+      ['HTMLButtonElement', 'formTarget', '', '', 'formNoValidate'],
+      ['HTMLFormElement', 'acceptCharset autocomplete rel', '', '', ''],
+      ['HTMLIFrameElement', 'align marginHeight marginWidth scrolling frameBorder allow referrerPolicy loading', 'longDesc', '', 'allowFullscreen'],
+      ['HTMLOListElement', 'type', '', '', 'reversed compact'], ['HTMLUListElement', 'type', '', '', 'compact'], ['HTMLLIElement', 'type', '', 'value', ''],
+      ['HTMLDivElement HTMLParagraphElement HTMLHeadingElement', 'align', '', '', ''], ['HTMLBRElement', 'clear', '', '', ''], ['HTMLHRElement', 'align color size width', '', '', 'noShade'], ['HTMLPreElement', '', '', 'width', ''],
+      ['HTMLTableElement', 'align bgColor border cellPadding cellSpacing frame rules summary width', '', '', ''], ['HTMLTableRowElement', 'align bgColor vAlign ch chOff', '', '', ''],
+      ['HTMLTableCellElement', 'align axis bgColor ch chOff height vAlign width', '', '', 'noWrap'], ['HTMLTableSectionElement', 'align vAlign ch chOff', '', '', ''], ['HTMLBodyElement', 'background bgColor text link vLink aLink', '', '', ''],
+      ['HTMLSourceElement', 'sizes', '', 'width height', ''], ['HTMLEmbedElement', 'type width height align name', 'src', '', ''], ['HTMLObjectElement', 'type name useMap width height align archive border code codeType standby', 'data codeBase', 'hspace vspace', 'declare'],
+      ['HTMLVideoElement', '', '', '', 'disablePictureInPicture'], ['HTMLMediaElement', '', '', '', 'disableRemotePlayback'], ['HTMLBaseElement', 'target', '', '', ''],
+    ]) for (const n of names.split(' ')) {
+      const p = proto(n), at = { acceptCharset: 'accept-charset' };
+      if (p) for (const [list, kind] of [[strings, 'string'], [urls, 'url'], [numbers, 'int'], [flags, 'bool']]) for (const k of list.split(' ')) if (k && !(k in p)) reflect(p, k, at[k] || k.toLowerCase(), kind);
+    }
+    define(proto('HTMLOListElement'), 'start', function () { const v = parseInt(this.getAttribute('start'), 10); return isNaN(v) ? 1 : v; }, function (v) { this.setAttribute('start', toStr(v)); });
+    if (!('text' in proto('HTMLAnchorElement'))) define(proto('HTMLAnchorElement'), 'text', function () { return this.textContent; }, function (v) { this.textContent = toStr(v); });
+
     define(proto('HTMLLabelElement'), 'control', function () {
       const labelable = 'button,input:not([type=hidden]),meter,output,progress,select,textarea';
       if (!this.hasAttribute('for')) return this.querySelector(labelable);
@@ -7249,6 +7307,22 @@
     },
     proto: protoFor,
     media: (el, s) => mediaReport(el, s),
+    slots() {
+      Promise.resolve().then(() => {
+        const changed = [];
+        for (const host of native.slotHosts()) {
+          const root = shadowOf.get(host);
+          if (!root) continue;
+          for (const slot of root.querySelectorAll('slot')) {
+            const now = assigned(slot), was = slotted.get(slot) || [];
+            if (now.length === was.length && now.every((n, i) => n === was[i])) continue;
+            slotted.set(slot, now);
+            changed.push(slot);
+          }
+        }
+        for (const slot of changed) dispatch(slot, new Event('slotchange', { bubbles: true }));
+      });
+    },
     image: (el) => { if (el.localName === 'source') el = el.parentNode.querySelector('img'); if (el) updateImage(el); },  // an <img> with a source was inserted (parsed, innerHTML)
     pointer,
     // The focused element activated by the remote's OK, as a click at its centre (Page::activate).

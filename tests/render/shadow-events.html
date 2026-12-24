@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<title>events in shadow trees</title>
+<!-- Every line as Chrome writes it -->
+<div id="out"><x-a id="a"><b id="light">l</b></x-a><x-c id="c"></x-c></div>
+<script>
+const name = (n) => (n === window ? 'window' : n === document ? 'document' : n instanceof ShadowRoot ? 'root(' + n.host.id + ')' : n ? n.id || n.localName : n);
+let log = [];
+const on = (n, type) => { for (const c of [true, false]) n.addEventListener(type, (e) => log.push(name(n) + (c ? '>' : '<') + ' ' + name(e.target) + ' ' + e.eventPhase), c); };
+const tree = (el, mode, html) => { const r = el.attachShadow({ mode }); r.innerHTML = html; return r; };
+const a = document.getElementById('a'), light = document.getElementById('light'), c = document.getElementById('c');
+const ra = tree(a, 'open', '<p id="wrap"><slot id="s"></slot><i id="in">i</i></p>'), rc = tree(c, 'closed', '<u id="hid">u</u>');
+for (const n of [window, document, document.getElementById('out'), a, light, c, ra, ra.getElementById('wrap'), ra.getElementById('s'), ra.getElementById('in'), rc, rc.getElementById('hid')]) for (const t of ['click', 'quiet']) on(n, t);
+let path; document.getElementById('out').addEventListener('click', (e) => { path = e.composedPath().map(name).join(); });
+rc.addEventListener('click', (e) => { log.push('inside ' + e.composedPath().map(name).join()); });
+const say = (what, target, e) => { log = []; path = ''; target.dispatchEvent(e); console.log(what + ': ' + log.join(' | ') + ' || ' + path + ' || after ' + name(e.target) + ' ' + e.composedPath().length); };
+say('light', light, new MouseEvent('click', { bubbles: true, composed: true }));
+say('light, not composed', light, new Event('quiet', { bubbles: true }));
+say('light, not bubbling', light, new Event('quiet'));
+say('inside', ra.getElementById('in'), new MouseEvent('click', { bubbles: true, composed: true }));
+say('inside, not composed', ra.getElementById('in'), new Event('quiet', { bubbles: true }));
+say('inside, composed, not bubbling', ra.getElementById('in'), new Event('quiet', { composed: true }));
+say('closed', rc.getElementById('hid'), new MouseEvent('click', { bubbles: true, composed: true }));
+say('host', a, new Event('quiet', { bubbles: true }));
+ra.getElementById('wrap').addEventListener('click', (e) => e.stopPropagation());
+say('stopped', light, new MouseEvent('click', { bubbles: true, composed: true }));
+let seen; ra.getElementById('in').onclick = () => { seen = window.event; }; ra.getElementById('in').click(); console.log('window.event inside: ' + seen);
+</script>

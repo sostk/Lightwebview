@@ -123,6 +123,7 @@ struct Frame {
     std::map<int, std::shared_ptr<WebSocket>> sockets;  // its WebSockets, by the number the prelude knows
     // What <img>s show whose picture is chosen from several: its address, and its pixels for one of CSS.
     std::unordered_map<lxb_dom_node_t *, std::pair<std::string, double>> chosen_images;
+    std::set<lxb_dom_node_t *> slot_hosts;  // see slots_changed()
     // Requests whose answers its scripts get as they come (fetch(), XMLHttpRequest, EventSource), likewise.
     struct Stream {
         std::mutex mutex;
@@ -335,6 +336,7 @@ struct Browser::Impl {
     void log_status(LoadResult *log, size_t index, const std::string &url, long status);
     void dom_changed(Frame *frame);  // anything may have changed
     void node_changed(Frame *frame, lxb_dom_node_t *node);  // its subtree (text, markup)
+    void slots_changed(Frame *frame, lxb_dom_node_t *node);
     void children_changed(Frame *frame, lxb_dom_node_t *node);  // a child came or went
     void attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name);
     // Set by the layout (lwv::render::Page) when the page is drawn; without one, scripts see fixed boxes.

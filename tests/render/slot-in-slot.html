@@ -1,0 +1,4 @@
+<!DOCTYPE html><div id=host><b id=x class=k>x</b><i id=y>y</i></div><script>
+customElements.define('in-ner',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<style>.w ::slotted(b){color:rgb(1,2,3)} ::slotted(.k){font-size:30px} .w>slot::slotted(i){color:rgb(9,9,9)} .no ::slotted(b){color:red} .d{display:flex}</style><div class="w d"><slot></slot></div>'}});
+document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<style>::slotted(b){margin-left:7px}</style><in-ner><slot></slot><u>fallback</u></in-ner>';
+onload=()=>setTimeout(()=>{for(const i of ['x','y']){const c=getComputedStyle(document.getElementById(i));console.log(i+' '+c.color+' '+c.fontSize+' '+c.marginLeft)}},200)</script>
