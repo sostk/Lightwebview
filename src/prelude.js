@@ -1543,7 +1543,13 @@
       if (this._mse && this._mse._media === this && blobs.get(s) === this._mse) return;  // already its source
       detachSource(this);
       if (s && attachSource(this, s)) return;
-      if (host) { const st = state(this); st.paused = true; st.ended = false; st.ready = 0; native.mediaCommand(this, 'load'); }
+      if (host) {
+        // All of the source before is forgotten: an element without one is as new.
+        const st = state(this);
+        if (st.phase !== 'idle') { later(this, 'abort'); later(this, 'emptied'); }
+        Object.assign(st, { paused: true, ended: false, seeking: false, waiting: false, error: null, ready: 0, time: 0, duration: NaN, w: 0, h: 0, phase: 'idle' });
+        native.mediaCommand(this, 'load');
+      }
       else if (s) native.media(s, 'media');
     });
     value(p, 'play', function () {

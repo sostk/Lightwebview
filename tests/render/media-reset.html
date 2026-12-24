@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>load() without a source</title><video id="v" muted></video>
+<script>
+const s=(t)=>console.log(t,v.readyState,v.duration,v.currentTime,v.paused,v.videoWidth);
+s('new');v.onemptied=()=>console.log('emptied');
+v.onloadeddata=()=>{v.onloadeddata=null;console.log('data',v.readyState>1,v.duration>0,v.videoWidth>0);
+ v.removeAttribute('src');v.load();s('cleared');
+ setTimeout(()=>{s('later');v.src='muxed.mp4';v.onloadedmetadata=()=>console.log('again',v.duration>0,v.videoWidth>0)},400)};
+v.src='muxed.mp4';
+for(const [c,k] of [[MediaKeySystemAccess,'getConfiguration'],[MediaKeys,'createSession'],[MediaKeySession,'update'],[MediaKeyStatusMap,'has']])console.log(c.name,k,typeof c.prototype[k]);
+</script>

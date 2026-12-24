@@ -432,6 +432,7 @@ CASES = [
     ("turns.html", "wait@1000,wait@500,F13", []),
     # Until there is a picture, what is behind the element shows; then sound and picture from one SourceBuffer.
     ("mse-one.html", ",".join(["wait@1000"] * 9), [r"buffered 8\n", r"log: plays\n", r"later true\n"]),
+    ("mse-frames.html", ",".join(["wait@1000"] * 9) + ",F13", [r"parts 120\n", r"buffered 1 4\.\d\n", r"ended 4\.\d\n", r"at 2\.1 true\n", r"held true\n"]),
     ("video-empty.html", "wait@1000,F13", []),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
     # Only what is near the screen is recorded: far down, what is there, and what is fixed, sticks or came from afar.

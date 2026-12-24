@@ -1,0 +1,10 @@
+new 0 NaN 0 true 0
+MediaKeySystemAccess getConfiguration function
+MediaKeys createSession function
+MediaKeySession update function
+MediaKeyStatusMap has function
+data true true true
+cleared 0 NaN 0 true 0
+emptied
+later 0 NaN 0 true 0
+again true true
