@@ -258,13 +258,18 @@ enum Native {
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
-    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN, N_SLOT_HOSTS
+    N_SOCKET_OPEN, N_SOCKET_SEND, N_SOCKET_CLOSE, N_SOCKET_BUFFERED, N_STREAM, N_STREAM_END, N_ZONE_TIME, N_LOCAL_ZONE, N_IMAGE_CHOSEN, N_SLOT_HOSTS, N_MEMORY
 };
 
 // structuredClone and messages: a value written out in one context and read back in another (or the same),
 // so typed arrays, ArrayBuffers, Maps, Dates and shared references survive, as in browsers. Functions and
 // other uncloneable values throw. A message is written when posted and read when delivered.
 using Clone = std::shared_ptr<std::vector<uint8_t>>;
+// All the memory of the device, in bytes.
+int64_t device_memory() {
+    static const int64_t all = std::max<int64_t>(int64_t{sysconf(_SC_PHYS_PAGES)} * sysconf(_SC_PAGESIZE), 256 << 20);
+    return all;
+}
 Clone write_clone(JSContext *ctx, JSValueConst v) {
     size_t n = 0;
     uint8_t *buf = JS_WriteObject(ctx, &n, v, JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_SAB);
@@ -323,7 +328,13 @@ RequestKind kind_from(const std::string &s) {
 
 JSValue response_object(JSContext *ctx, const HttpResponse &r) {
     JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "status", JS_NewInt32(ctx, static_cast<int32_t>(r.status)));
+    JSValue body = JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size());
+    const bool held = !JS_IsException(body);  // no memory for it: the request failed
+    if (!held) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        body = JS_NULL;
+    }
+    JS_SetPropertyStr(ctx, o, "status", JS_NewInt32(ctx, held ? static_cast<int32_t>(r.status) : 0));
     JS_SetPropertyStr(ctx, o, "url", JS_NewStringLen(ctx, r.url.data(), r.url.size()));
     JSValue headers = JS_NewArray(ctx);
     uint32_t i = 0;
@@ -334,9 +345,8 @@ JSValue response_object(JSContext *ctx, const HttpResponse &r) {
         JS_SetPropertyUint32(ctx, headers, i++, pair);
     }
     JS_SetPropertyStr(ctx, o, "headers", headers);
-    JS_SetPropertyStr(ctx, o, "body",
-                      JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()));
-    JS_SetPropertyStr(ctx, o, "error", r.error.empty() ? JS_NULL : JS_NewStringLen(ctx, r.error.data(), r.error.size()));
+    JS_SetPropertyStr(ctx, o, "body", body);
+    JS_SetPropertyStr(ctx, o, "error", !held ? JS_NewString(ctx, "out of memory") : r.error.empty() ? JS_NULL : JS_NewStringLen(ctx, r.error.data(), r.error.size()));
     return o;
 }
 
@@ -435,6 +445,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (is_connected(n)) b->attr_changed(of, n, "src");
             return JS_UNDEFINED;
         }
+        case N_MEMORY: return JS_NewInt64(ctx, argc > 0 && JS_ToBool(ctx, argv[0]) > 0 ? static_cast<int64_t>(b->opt.memory_limit) : device_memory());  // (of scripts): bytes
         case N_LOCAL_ZONE: {
             const std::string z = local_zone();
             return JS_NewStringLen(ctx, z.data(), z.size());
@@ -1364,6 +1375,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("localZone", 0, native, N_LOCAL_ZONE),
     JS_CFUNC_MAGIC_DEF("stream", 7, native, N_STREAM),
     JS_CFUNC_MAGIC_DEF("streamEnd", 1, native, N_STREAM_END),
+    JS_CFUNC_MAGIC_DEF("memory", 1, native, N_MEMORY),
     JS_CFUNC_MAGIC_DEF("socketOpen", 4, native, N_SOCKET_OPEN),
     JS_CFUNC_MAGIC_DEF("socketSend", 2, native, N_SOCKET_SEND),
     JS_CFUNC_MAGIC_DEF("socketClose", 3, native, N_SOCKET_CLOSE),
@@ -1725,6 +1737,7 @@ std::string Frame::resolve(const std::string &relative) const { return resolve_u
 
 Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     rt = JS_NewRuntime();
+    if (opt.memory_limit == 0) opt.memory_limit = static_cast<size_t>(std::clamp<int64_t>(device_memory() / 6, 256 << 20, 1 << 30));
     JS_SetMemoryLimit(rt, opt.memory_limit);
     JS_SetMaxStackSize(rt, 1024 * 1024);
     jar.set_accept(opt.accept_cookies);
@@ -3254,11 +3267,19 @@ void Browser::Impl::give_stream(Frame *f, int id) {
         error = s->error;
         ended = s->ended;
     }
-    if (ended) f->streams.erase(it);
     active = f;
     JSContext *ctx = f->ctx;
+    JSValue bytes = data.empty() ? JS_NULL : JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t *>(data.data()), data.size());
+    if (JS_IsException(bytes)) {  // no memory for it: the transfer ends as a failed one
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        bytes = JS_NULL;
+        if (!ended) s->cancel = true;
+        ended = true;
+        error = "out of memory";
+    }
+    if (ended) f->streams.erase(it);
     if (head) std::string().swap(head->body);
-    JSValue args[4] = {head ? response_object(ctx, *head) : JS_NULL, data.empty() ? JS_NULL : JS_NewArrayBufferCopy(ctx, reinterpret_cast<const uint8_t *>(data.data()), data.size()),
+    JSValue args[4] = {head ? response_object(ctx, *head) : JS_NULL, bytes,
                        JS_NewBool(ctx, ended), error.empty() ? JS_NULL : JS_NewStringLen(ctx, error.data(), error.size())};
     JSValue ret = JS_Call(ctx, callback->v, JS_UNDEFINED, 4, args);
     if (JS_IsException(ret)) report_exception(f);

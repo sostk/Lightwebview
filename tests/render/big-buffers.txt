@@ -1,0 +1,4 @@
+failed RangeError: Array buffer allocation failed
+objects 100000 some kept true
+cycles 600
+true

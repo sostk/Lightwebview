@@ -2946,7 +2946,7 @@
     userAgent: ua, appVersion: ua.replace(/^Mozilla\//, ''), appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko',
     productSub: '20030107', vendor: 'Google Inc.', vendorSub: '', platform: 'Linux armv8l', language: 'en-US',
     languages: ['en-US', 'en'], onLine: true, cookieEnabled: true, doNotTrack: null, webdriver: false, hardwareConcurrency: 4,
-    deviceMemory: 4, maxTouchPoints: 0, pdfViewerEnabled: false, plugins: listOf([]), mimeTypes: listOf([]),
+    deviceMemory: Math.min(8, Math.max(0.25, 2 ** Math.round(Math.log2(native.memory(false) / 2 ** 30)))), maxTouchPoints: 0, pdfViewerEnabled: false, plugins: listOf([]), mimeTypes: listOf([]),
     userAgentData: {
       brands: [{ brand: 'Chromium', version: chromeVersion }, { brand: 'Google Chrome', version: chromeVersion }, { brand: 'Not)A;Brand', version: '99' }],
       mobile: /Mobile/.test(ua), platform: /Android/.test(ua) ? 'Android' : 'Linux',
@@ -5221,7 +5221,7 @@
     },
     clearMarks: clearOf('mark'), clearMeasures: clearOf('measure'), clearResourceTimings() {}, setResourceTimingBufferSize() {},
     getEntries: entries, getEntriesByType: (t) => entries().filter((m) => m.entryType === t), getEntriesByName: (n, t) => entries().filter((m) => m.name === n && (t === undefined || m.entryType === t)),
-    memory: { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 20000000, usedJSHeapSize: 15000000 },
+    memory: { jsHeapSizeLimit: native.memory(true), totalJSHeapSize: 20000000, usedJSHeapSize: 15000000 },
     toJSON() { return { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation }; },
   });
 

@@ -1,0 +1,37 @@
+Memory is collected before it runs out; a large buffer fails before all does
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1714,6 +1714,14 @@
+         JS_RunGC(rt);
+         rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
+             (rt->malloc_state.malloc_size >> 1);
++        /* Collected again well before the memory limit is reached: what could
++           have been freed must not make an allocation fail. */
++        if (rt->malloc_state.malloc_limit > rt->malloc_state.malloc_size) {
++            size_t half = rt->malloc_state.malloc_size +
++                (rt->malloc_state.malloc_limit - rt->malloc_state.malloc_size) / 2;
++            if (rt->malloc_gc_threshold > half)
++                rt->malloc_gc_threshold = half;
++        }
+     }
+ }
+ 
+@@ -59448,6 +59456,17 @@
+                                      "resizable ArrayBuffers require a "
+                                      "realloc function");
+     }
++    /* A large buffer is refused while an eighth of the memory is left, so that
++       the script it fails in, and all others, can go on. */
++    if (alloc_flag && len >= 262144 && len <= INT32_MAX) {
++        size_t limit = rt->malloc_state.malloc_limit;
++        js_trigger_gc(rt, len);
++        if (limit != 0 && rt->malloc_state.malloc_size + len > limit - limit / 8) {
++            JS_RunGC(rt);
++            if (rt->malloc_state.malloc_size + len > limit - limit / 8)
++                return JS_ThrowRangeError(ctx, "Array buffer allocation failed");
++        }
++    }
+     obj = js_create_from_ctor(ctx, new_target, class_id);
+     if (JS_IsException(obj))
+         return obj;

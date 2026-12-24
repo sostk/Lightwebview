@@ -99,7 +99,7 @@ struct Options {
     int timeout_ms = 20000;         // load(): whole load, scripts and timers included; open(): the first document
     int script_timeout_ms = 10000;  // open(): longest a single script, task or timer may run
     int max_frames = 8;             // iframes loaded, nested included
-    size_t memory_limit = 256u << 20;
+    size_t memory_limit = 0;        // of scripts, in bytes; 0: a sixth of the device's, from 256 MB to 1 GB
     std::string block_regex;        // requests whose URL matches are not made (ads, analytics)
     // Called for every request, before it is made; return false to block it.
     std::function<bool(const RequestInfo &)> on_request;

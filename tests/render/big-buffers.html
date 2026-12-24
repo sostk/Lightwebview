@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset=utf-8><script>
+// More than there is memory for: the buffer fails, the scripts go on.
+const kept=[];let failed='';
+try{for(let i=0;i<600;i++)kept.push(new ArrayBuffer(4<<20))}catch(e){failed=e.name+': '+e.message}
+console.log('failed',failed);
+const o=[];for(let i=0;i<100000;i++)o.push({i});
+console.log('objects',o.length,'some kept',kept.length>30);
+kept.length=0;
+// What only a cycle holds is freed before a buffer is refused.
+let n=0;for(let i=0;i<600;i++){const a={b:new ArrayBuffer(4<<20)};a.self=a;n++}
+console.log('cycles',n);
+console.log(navigator.deviceMemory>=0.25&&navigator.deviceMemory<=8);
+</script>
