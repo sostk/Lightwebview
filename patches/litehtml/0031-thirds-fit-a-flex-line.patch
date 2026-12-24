@@ -1,0 +1,16 @@
+Items whose sizes are parts of a line fit in it, as browsers round sizes down
+
+--- a/src/render_flex.cpp
++++ b/src/render_flex.cpp
+@@ -481,8 +481,10 @@
+     // Add flex items to lines
+     for(auto& item : items)
+     {
++        // Browsers round sizes down to 1/64 of a pixel: thirds of a line fit in it.
++        const pixel_t rounding = pixel_t(static_cast<float>(line.items.size() + 1) / 64);
+         if(!line.items.empty() && !single_line &&
+-           line.main_size + line.gap_size() + main_gap + item->main_size > container_main_size)
++           line.main_size + line.gap_size() + main_gap + item->main_size > container_main_size + rounding)
+         {
+             lines.emplace_back(line);
+             line = flex_line(reverse_main, reverse_cross, logical_main_reverse, logical_cross_reverse,
