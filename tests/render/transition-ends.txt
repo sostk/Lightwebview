@@ -1,0 +1,7 @@
+a background-color 0.10
+a height 0.20
+a margin-top 0.15
+b color 0.10
+b left 0.10
+d max-height 0.20
+none 80px

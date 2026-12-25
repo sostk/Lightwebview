@@ -1,0 +1,89 @@
+Properties with a transition that change at once are noted, for whoever tells of its end
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -336,11 +336,13 @@
+             litehtml::weak_ptr<element>  el;
+             std::optional<float>         opacity;
+             std::optional<length_vector> transform;
++            std::vector<const char*>     others; // properties that are others already
+         };
+         std::vector<litehtml::weak_ptr<element>> m_animated;
+         std::vector<changed_look>                m_transitions;
+         void note_animated(const html_tag* el);
+-        void note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform);
++        void note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform,
++                             std::vector<const char*> others = {});
+ 
+       private:
+         std::unordered_map<const css_selector*, size_t>        m_rule_ranks;
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -104,6 +104,28 @@
+ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& doc)
+ {
+     const bool  was_shown     = m_display != display_none;
++    // What else has a transition changes at once; whoever waits for its end is told in time.
++    const auto others = [this]() {
++        const auto text = [](const css_length& l) {
++            return l.is_predefined() ? "p" + std::to_string(l.predef()) : std::to_string(l.val()) + std::to_string(l.units());
++        };
++        const auto colour = [](const web_color& c) {
++            return std::to_string(c.red) + ' ' + std::to_string(c.green) + ' ' + std::to_string(c.blue) + ' ' + std::to_string(c.alpha);
++        };
++        return std::vector<std::pair<const char*, std::string>>{
++            {"width", text(m_css_width)},           {"height", text(m_css_height)},
++            {"max-width", text(m_css_max_width)},   {"max-height", text(m_css_max_height)},
++            {"left", text(m_css_offsets.left)},     {"right", text(m_css_offsets.right)},
++            {"top", text(m_css_offsets.top)},       {"bottom", text(m_css_offsets.bottom)},
++            {"margin-left", text(m_css_margins.left)}, {"margin-right", text(m_css_margins.right)},
++            {"margin-top", text(m_css_margins.top)}, {"margin-bottom", text(m_css_margins.bottom)},
++            {"padding-left", text(m_css_padding.left)}, {"padding-right", text(m_css_padding.right)},
++            {"padding-top", text(m_css_padding.top)}, {"padding-bottom", text(m_css_padding.bottom)},
++            {"visibility", std::to_string(m_visibility)}, {"color", colour(m_color)},
++            {"background-color", colour(m_bg.m_color)}};
++    };
++    const bool had_transition = m_computed && m_transition && was_shown;
++    const auto had            = had_transition ? others() : std::vector<std::pair<const char*, std::string>>{};
+     const float shown_opacity = m_opacity;
+     m_direction =
+         static_cast<css_direction>(el->get_property<int>(_direction_, true, css_direction_ltr, offset(m_direction)));
+@@ -569,6 +591,23 @@
+     compute_box_shadow(el, doc);
+     compute_flex(el, doc);
+     compute_grid(el, doc);
++
++    if(had_transition && m_transition)
++    {
++        const auto               now = others();
++        std::vector<const char*> changed;
++        for(size_t i = 0; i < had.size(); i++)
++        {
++            if(had[i].second != now[i].second)
++            {
++                changed.push_back(had[i].first);
++            }
++        }
++        if(!changed.empty())
++        {
++            doc->note_transition(el, {}, {}, std::move(changed));
++        }
++    }
+ }
+ 
+ void litehtml::css_properties::compute_box_shadow(const html_tag* el, const document::ptr& doc)
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1665,9 +1665,10 @@
+         m_animated.push_back(const_cast<html_tag*>(el)->shared_from_this());
+     }
+ 
+-    void document::note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform)
++    void document::note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform,
++                                   std::vector<const char*> others)
+     {
+-        m_transitions.push_back({const_cast<html_tag*>(el)->shared_from_this(), opacity, std::move(transform)});
++        m_transitions.push_back({const_cast<html_tag*>(el)->shared_from_this(), opacity, std::move(transform), std::move(others)});
+     }
+ 
+     bool document::resolve_generated_quotes()

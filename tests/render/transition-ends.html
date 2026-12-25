@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset="utf-8"><title>transitionend of what changes at once</title>
+<style>div{width:50px;height:50px;background:#07c;transition:height .2s,background-color .1s ease .05s,margin .15s}#b{transition:all .1s}#c{transition:none}#b.x{left:5px;color:red}#d{max-height:100px;transition:max-height .2s}</style><div id=a></div><div id=b style="position:relative;left:0"></div><div id=c></div><div id=d></div>
+<script>
+const seen=[];document.addEventListener('transitionend',e=>seen.push(e.target.id+' '+e.propertyName+' '+e.elapsedTime.toFixed(2)));
+requestAnimationFrame(()=>requestAnimationFrame(()=>{a.style.height='80px';a.style.backgroundColor='red';a.style.marginTop='9px';a.style.width='70px';b.style.left='';b.className='x';c.style.height='9px';d.style.maxHeight='0';
+ d.addEventListener('transitionend',()=>{d.style.display='none'},{once:true});
+ setTimeout(()=>{for(const s of seen.sort())console.log(s);console.log(getComputedStyle(d).display,getComputedStyle(a).height)},900)}));
+</script>

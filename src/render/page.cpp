@@ -575,7 +575,7 @@ class View : public litehtml::document_container {
     struct Moved {
         litehtml::element::ptr el;
         std::vector<Moving> moving;
-        std::map<std::string, Changing> changing;  // "opacity", "transform"
+        std::map<std::string, Changing> changing;  // by property; only opacity and transform go there by and by
         std::string others;                        // the other properties the animations give it now
         bool set = false;                          // its style has something of these
     };
@@ -766,15 +766,19 @@ class View : public litehtml::document_container {
                 const MovedKey k = moved_key(el);
                 if (k.first == nullptr || element_of(k) != el) continue;
                 const auto &lists = *el->css().transition();
-                for (const char *prop : {"opacity", "transform"}) {
-                    const bool see = prop[0] == 'o';
-                    if (see ? !c.opacity : !c.transform) continue;
+                std::vector<const char *> props = c.others;
+                if (c.opacity) props.push_back("opacity");
+                if (c.transform) props.push_back("transform");
+                for (const char *prop : props) {
+                    const bool see = std::strcmp(prop, "opacity") == 0, moves = std::strcmp(prop, "transform") == 0;
                     std::optional<Timing> t;
                     const size_t n = static_cast<size_t>(std::count(lists[0].begin(), lists[0].end(), ',')) + 1;
                     for (size_t i = 0; i < n; ++i) {
                         std::string of = nth(lists[0], i);
                         if (of.rfind("-webkit-", 0) == 0) of.erase(0, 8);
-                        if (of != prop && of != "all" && !of.empty()) continue;
+                        const size_t side = std::strcspn(prop, "-");  // margin: of all its sides
+                        if (of != prop && of != "all" && !of.empty() && !((of == "margin" || of == "padding") && of.size() == side && of.compare(0, side, prop, side) == 0) &&
+                            !(of == "background" && std::strcmp(prop, "background-color") == 0)) continue;
                         t.emplace();
                         t->duration = std::max(0.0, milliseconds(nth(lists[1], i)));
                         t->delay = milliseconds(nth(lists[2], i));
@@ -789,7 +793,7 @@ class View : public litehtml::document_container {
                     s.began = now;
                     s.timing = *t;
                     if (see) s.opacity = *c.opacity;
-                    else s.transform = *c.transform;
+                    else if (moves) s.transform = *c.transform;
                     tell_motion(k, "transitionrun", prop, 0);
                 }
             }
@@ -827,7 +831,7 @@ class View : public litehtml::document_container {
                 active = true;
                 const double part = at.applies ? eased(s.timing.easing, at.part) : 0;
                 if (c->first == "opacity") opacity = static_cast<float>(s.opacity + (css.own_opacity() - s.opacity) * part);
-                else transform = mixed_steps(s.transform, css.own_transform(), part);
+                else if (c->first == "transform") transform = mixed_steps(s.transform, css.own_transform(), part);
                 ++c;
             }
             for (Moving &a : m.moving) {

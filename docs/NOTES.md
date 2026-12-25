@@ -253,7 +253,7 @@ Animations (`src/render/motion.cpp`, `View::move_all`): the styles only name the
 their time and gives elements the opacity and transform of the moment without a layout, and only the
 moving elements' part of the display list is made again (`draw_again`). Other properties of
 `@keyframes` are styled and laid out at every step. Transitions run for opacity and transform; other
-properties change at once and send no `transitionend`.
+properties change at once and send `transitionend` when their time is over.
 
 `LWV_JSPROF=1` logs which functions of the pages take the time, after every two seconds of script.
 `LWV_JSMEM=10` writes what the scripts' memory is made of, every ten seconds.
