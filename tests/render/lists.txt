@@ -1,0 +1,30 @@
+q 3 false false true false [object NodeList] function undefined function undefined
+c 3 false false false true [object HTMLCollection] undefined undefined function function
+n 4 false false true false [object NodeList] function undefined function undefined
+t 3 false false false true [object HTMLCollection] undefined undefined function function
+k 2 false false false true [object HTMLCollection] undefined undefined function function
+index true undefined undefined true null true false true false true
+keys 0,1,2 ["0","1","2"]
+for in 0,1,2,entries,keys,values,forEach,length,item
+spread 3 3 4 1 1,2,3 2
+each 01,12,23 0,1,2
+01true12true23true
+live 3 4 5 4 3
+class 2
+3 true
+3
+emptied 3 1 2 1 0
+out of the page 2
+3 [object HTMLElement]
+0
+forms 1 true true true true undefined 0
+elements 3 v item function [object HTMLFormControlsCollection] q v true true
+names 1 [object NodeList]
+table 1 [object HTMLCollection] 2
+2
+options 2 false 2 2
+kept object
+5 4
+TypeError
+proto TypeError
+scripts 1 [object HTMLCollection] 0 0 false

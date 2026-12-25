@@ -352,6 +352,109 @@ JSValue response_object(JSContext *ctx, const HttpResponse &r) {
 
 // What a page reaches through its window without having defined it: window[0] (its iframes, in order),
 // the iframe of a name, the element of an id. Last in the window's prototype chain, so anything else wins.
+// NodeList and HTMLCollection (the prelude's listOf and liveOf): nodes in an array out of scripts' sight, for a
+// live one what make() gave when the tree was at `version`.
+struct List {
+    Browser::Impl *browser = nullptr;
+    JSValue items = JS_UNDEFINED, make = JS_UNDEFINED;
+    uint64_t version = ~0ull;
+    uint32_t count = 0;
+    bool named = false;  // nodes also by their id and name
+};
+
+bool list_fresh(JSContext *ctx, List *l) {
+    if (JS_IsUndefined(l->make) || l->version == l->browser->tree_version) return true;
+    l->version = l->browser->tree_version;
+    JSValue items = JS_Call(ctx, l->make, JS_UNDEFINED, 0, nullptr);
+    if (JS_IsException(items)) return false;
+    JS_FreeValue(ctx, l->items);
+    l->items = items;
+    int64_t n = 0;
+    if (JS_GetLength(ctx, items, &n) < 0) return false;
+    l->count = static_cast<uint32_t>(n);
+    return true;
+}
+
+JSClassID list_class = 0;
+
+int list_property(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst obj, JSAtom prop) {
+    auto *l = static_cast<List *>(JS_GetOpaque(obj, list_class));
+    if (l == nullptr) return 0;
+    constexpr JSAtom kIndex = 1u << 31;  // JS_ATOM_TAG_INT
+    JSValue found = JS_UNDEFINED;
+    if ((prop & kIndex) != 0) {
+        if (!list_fresh(ctx, l)) return -1;
+        const uint32_t i = prop & ~kIndex;
+        if (i >= l->count) return 0;
+        if (desc != nullptr) found = JS_GetPropertyUint32(ctx, l->items, i);
+    } else {
+        if (!l->named) return 0;
+        JSValue key = JS_AtomToValue(ctx, prop);
+        const std::string name = JS_IsString(key) ? js_string(ctx, key) : std::string();
+        JS_FreeValue(ctx, key);
+        if (name.empty()) return 0;
+        JSValue proto = JS_GetPrototype(ctx, obj);
+        const int has = JS_HasProperty(ctx, proto, prop);
+        JS_FreeValue(ctx, proto);
+        if (has != 0) return has < 0 ? -1 : 0;
+        if (!list_fresh(ctx, l)) return -1;
+        bool is = false;
+        for (uint32_t i = 0; i < l->count && !is; ++i) {
+            JSValue v = JS_GetPropertyUint32(ctx, l->items, i);
+            lxb_dom_node_t *n = node_of(l->browser, v);
+            is = n != nullptr && n->type == LXB_DOM_NODE_TYPE_ELEMENT && (attr(n, "id") == name || attr(n, "name") == name);
+            if (is) found = v;
+            else JS_FreeValue(ctx, v);
+        }
+        if (!is) return 0;
+    }
+    if (desc != nullptr) {
+        desc->flags = JS_PROP_CONFIGURABLE | ((prop & kIndex) != 0 ? JS_PROP_ENUMERABLE : 0);
+        desc->getter = desc->setter = JS_UNDEFINED;
+        desc->value = found;
+    } else {
+        JS_FreeValue(ctx, found);
+    }
+    return 1;
+}
+
+int list_names(JSContext *ctx, JSPropertyEnum **out, uint32_t *n, JSValueConst obj) {
+    auto *l = static_cast<List *>(JS_GetOpaque(obj, list_class));
+    *out = nullptr;
+    *n = 0;
+    if (l == nullptr) return 0;
+    if (!list_fresh(ctx, l)) return -1;
+    if (l->count == 0) return 0;
+    *out = static_cast<JSPropertyEnum *>(js_malloc(ctx, sizeof(JSPropertyEnum) * l->count));
+    if (*out == nullptr) return -1;
+    for (uint32_t i = 0; i < l->count; ++i) (*out)[i] = {true, JS_NewAtomUInt32(ctx, i)};
+    *n = l->count;
+    return 0;
+}
+
+// list(prototype, named, nodes) or list(prototype, named, undefined, make)
+JSValue new_list(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "list: what of?");
+    JSValue obj = JS_NewObjectProtoClass(ctx, argv[0], list_class);
+    if (JS_IsException(obj)) return obj;
+    auto *l = new List;
+    l->browser = static_cast<Frame *>(JS_GetContextOpaque(ctx))->browser;
+    l->named = JS_ToBool(ctx, argv[1]) != 0;
+    l->items = JS_DupValue(ctx, argv[2]);
+    if (argc > 3) l->make = JS_DupValue(ctx, argv[3]);
+    JS_SetOpaque(obj, l);
+    int64_t n = 0;
+    if (argc <= 3 && JS_GetLength(ctx, argv[2], &n) == 0) l->count = static_cast<uint32_t>(n);
+    return obj;
+}
+
+JSValue list_length(JSContext *ctx, JSValueConst obj, int, JSValueConst *) {
+    auto *l = static_cast<List *>(JS_GetOpaque(obj, list_class));
+    if (l == nullptr) return JS_ThrowTypeError(ctx, "Illegal invocation");
+    if (!list_fresh(ctx, l)) return JS_EXCEPTION;
+    return JS_NewUint32(ctx, l->count);
+}
+
 int window_property(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst obj, JSAtom prop) {
     JSClassID id = 0;
     Frame *f = static_cast<Frame *>(JS_GetAnyOpaque(obj, &id));
@@ -1465,6 +1568,8 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("visibleBox", 2, native, N_VISIBLE_BOX),
     JS_CFUNC_MAGIC_DEF("wheelListened", 0, native, N_WHEEL_LISTENED),
     JS_CFUNC_MAGIC_DEF("setLayer", 2, native, N_SET_LAYER),
+    JS_CFUNC_DEF("list", 4, new_list),
+    JS_CFUNC_DEF("listLength", 0, list_length),
 };
 
 // Modules: import specifiers resolve against the importing module's URL and load through the network.
@@ -1836,6 +1941,27 @@ Browser::Impl::Impl(Options o) : opt(std::move(o)) {
     wdef.class_name = "WindowProperties";
     wdef.exotic = &named;
     JS_NewClass(rt, window_class, &wdef);
+    JS_NewClassID(rt, &list_class);
+    static JSClassExoticMethods lists{};
+    lists.get_own_property = list_property;
+    lists.get_own_property_names = list_names;
+    JSClassDef ldef{};
+    ldef.class_name = "List";
+    ldef.exotic = &lists;
+    ldef.finalizer = [](JSRuntime *r, JSValueConst v) {
+        auto *l = static_cast<List *>(JS_GetOpaque(v, list_class));
+        if (l == nullptr) return;
+        JS_FreeValueRT(r, l->items);
+        JS_FreeValueRT(r, l->make);
+        delete l;
+    };
+    ldef.gc_mark = [](JSRuntime *r, JSValueConst v, JS_MarkFunc *mark) {
+        auto *l = static_cast<List *>(JS_GetOpaque(v, list_class));
+        if (l == nullptr) return;
+        JS_MarkValue(r, l->items, mark);
+        JS_MarkValue(r, l->make, mark);
+    };
+    JS_NewClass(rt, list_class, &ldef);
     if (opt.resolve_host) Http::set_resolver(opt.resolve_host);
     if (!opt.block_regex.empty()) {
         block = std::make_unique<std::regex>(opt.block_regex, std::regex::ECMAScript | std::regex::icase);
@@ -2894,6 +3020,7 @@ void Browser::Impl::wait_script(Frame *f, ScriptLoad &load) {
 }
 
 void Browser::Impl::run_parser_scripts(Frame *f) {
+    ++tree_version;  // (what the parser has added)
     lxb_dom_node_t *root = lxb_dom_interface_node(f->doc);
     std::deque<lxb_dom_node_t *> deferred;
     uint64_t seen = 0;
@@ -3486,6 +3613,7 @@ void Browser::Impl::work(std::function<void()> fn) {
 }
 
 void Browser::Impl::dom_changed(Frame *frame) {
+    ++tree_version;
     if (frame != nullptr) {
         ++frame->dom_version;
         frame->changes_all = true;
@@ -3499,6 +3627,7 @@ constexpr size_t kMaxChanges = 4096;  // more: build everything
 }
 
 void Browser::Impl::node_changed(Frame *frame, lxb_dom_node_t *node) {
+    ++tree_version;
     if (frame == nullptr) return;
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
     ++frame->dom_version;
@@ -3521,6 +3650,7 @@ void Browser::Impl::slots_changed(Frame *f, lxb_dom_node_t *node) {
 }
 
 void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
+    ++tree_version;
     if (frame == nullptr) return;
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
     ++frame->dom_version;
@@ -3530,6 +3660,7 @@ void Browser::Impl::children_changed(Frame *frame, lxb_dom_node_t *node) {
 }
 
 void Browser::Impl::attr_changed(Frame *frame, lxb_dom_node_t *node, const std::string &name) {
+    if (name == "class" || name == "name" || name == "id" || name == "form" || name == "href") ++tree_version;
     if (frame == nullptr || name == "lwv-scope") return;  // (:scope, while the prelude looks for something)
     if (node == nullptr || frame->changes.size() >= kMaxChanges) return dom_changed(frame);
     ++frame->dom_version;

@@ -285,6 +285,7 @@ struct Browser::Impl {
     void flush();
     bool go_back();
     bool go_forward();
+    uint64_t tree_version = 0;  // a node came or went, or an attribute live lists go by changed, in any document or out of one
     uint64_t dom_version = 0;   // any frame's DOM changed, or a frame came or went
     uint64_t focus_version = 0;  // the focus moved: styles may follow, the content is the same
 

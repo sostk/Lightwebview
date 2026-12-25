@@ -1,0 +1,26 @@
+<!DOCTYPE html><meta charset="utf-8"><title>NodeList and HTMLCollection</title>
+<div id="box"><p class="a">1</p><p class="a b">2</p>text<p>3</p></div>
+<form id="f" name="ff"><input name="q" value="v"><input id="w" name="item"><select id="s"><option>1<option>2</select></form>
+<table id="t"><tr><td>x<td>y</table>
+<script>
+const L=(...a)=>console.log(...a.map(String)),box=document.getElementById('box');
+const q=box.querySelectorAll('p'),c=box.children,n=box.childNodes,t=box.getElementsByTagName('p'),k=box.getElementsByClassName('a');
+for(const [w,l] of [['q',q],['c',c],['n',n],['t',t],['k',k]])L(w,l.length,Array.isArray(l),l instanceof Array,l instanceof NodeList,l instanceof HTMLCollection,l,typeof l.forEach,typeof l.map,typeof l.item,typeof l.namedItem);
+L('index',q[0]===c[0],q[9],q[-1],q.item(1)===c[1],q.item(9),'1' in q,'7' in q,'length' in q,q.hasOwnProperty('length'),q.hasOwnProperty(2));
+L('keys',Object.keys(q),JSON.stringify(Object.getOwnPropertyNames(c)));{const a=[];for(const i in q)a.push(i);L('for in',a)}
+L('spread',[...q].length,Array.from(c).length,[].slice.call(n).length,[].concat(q).length,Array.prototype.map.call(q,e=>e.textContent),[].indexOf.call(c,q[2]));
+L('each',[...q.entries()].map(([i,e])=>i+e.textContent),[...q.keys()]);let s='';q.forEach((e,i,l)=>s+=i+e.textContent+(l===q));L(s);
+const d=document.createElement('p');d.className='a';box.append(d);L('live',q.length,c.length,n.length,t.length,k.length);
+d.className='z';L('class',k.length);d.className='a';L(k.length,k[2]===d);d.style.color='red';L(k.length);
+while(k.length)k[0].remove();L('emptied',q.length,c.length,n.length,t.length,k.length);
+const o=document.createElement('div');o.innerHTML='<i></i><i></i>';const oi=o.children;L('out of the page',oi.length);o.append(document.createElement('b'));L(oi.length,oi[2]);while(oi.length)o.removeChild(oi[0]);L(oi.length);
+L('forms',document.forms.length,document.forms.f===f,document.forms.ff===f,document.forms['f']===f,document.forms.namedItem('ff')===f,document.forms.zz,Object.keys(document.forms));
+L('elements',f.elements.length,f.elements.q.value,f.elements.w.name,typeof f.elements.item,f.elements,f.elements[0].name,f.q.value,'q' in f.elements,f.elements instanceof HTMLCollection);
+L('names',document.getElementsByName('q').length,document.getElementsByName('q'));
+L('table',document.getElementById('t').rows.length,document.getElementById('t').rows,document.getElementById('t').rows[0].cells.length);
+const r=document.getElementById('t').rows;document.getElementById('t').insertRow();L(r.length);
+L('options',f.s.options.length,Array.isArray(f.s.options),f.s.options[1].text,[...f.s.options].length);
+try{'use strict';q[0]=1}catch(e){L(e.name)}L('kept',typeof q[0]);q.mine=5;L(q.mine,Object.keys(q).length);
+try{new NodeList()}catch(e){L(e.name)}try{NodeList.prototype.length}catch(e){L('proto',e.name)}
+L('scripts',document.scripts.length,document.scripts,document.images.length,document.styleSheets.length,Array.isArray(document.styleSheets));
+</script>

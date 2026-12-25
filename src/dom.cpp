@@ -317,6 +317,7 @@ JSValue set(JSContext *ctx, JSValueConst this_val, JSValueConst value, int magic
         same = old != nullptr && len == s.size() && std::memcmp(old, s.data(), len) == 0;
         if (old != nullptr) lxb_dom_document_destroy_text(n->owner_document, old);
     }
+    ++f->browser->tree_version;
     if (!same && is_connected(n)) {
         if (magic == G_TEXT || magic == G_VALUE || magic == G_INNER) f->browser->node_changed(f, n);
         else if (magic == G_OUTER) f->browser->children_changed(f, n->parent);
@@ -454,6 +455,7 @@ lxb_dom_node_t *adopt(Frame *to, Frame *from, lxb_dom_node_t *node) {
     lxb_dom_node_t *copy = lxb_dom_document_import_node(lxb_dom_interface_document(to->doc), node, true);
     if (copy == nullptr) return node;
     from->browser->leaving(from, node);
+    ++from->browser->tree_version;
     if (node->parent != nullptr && is_connected(node)) from->browser->children_changed(from, node->parent);
     std::function<void(lxb_dom_node_t *, lxb_dom_node_t *)> move = [&](lxb_dom_node_t *a, lxb_dom_node_t *b) {
         if (auto it = from->wrappers.find(a); it != from->wrappers.end()) {
@@ -517,6 +519,13 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
     auto node_arg = [&](int i) { return i < argc ? node_of(b, argv[i]) : nullptr; };
     lxb_dom_element_t *el = n->type == LXB_DOM_NODE_TYPE_ELEMENT ? lxb_dom_interface_element(n) : nullptr;
     bool failed = false;
+    switch (magic) {  // live lists may have other nodes now, in the document or not
+        case M_SET_ATTR: case M_REMOVE_ATTR:
+            if (!is_connected(n)) ++b->tree_version;  // (else attr_changed() says)
+            break;
+        case M_APPEND: case M_INSERT_BEFORE: case M_REPLACE_CHILD: case M_REMOVE_CHILD: case M_REMOVE: case M_INSERT_ADJACENT_HTML: ++b->tree_version; break;
+        default: break;
+    }
     switch (magic) {
         case M_SET_ATTR: {
             // An attribute set to the value it has changes nothing that is drawn.

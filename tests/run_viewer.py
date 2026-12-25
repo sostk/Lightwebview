@@ -425,7 +425,7 @@ CASES = [
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     # What these log in Chrome is in the .txt beside them.
-    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers", "pointer-through", "media-reset")),
+    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers", "pointer-through", "media-reset", "float-drop", "lists", "z-most", "float-in-float")),
     ("masks.html", "wait@1000,wait@500,F13", []),
     ("late-sheets.html", "wait@1000,wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, "late-sheets.txt"), encoding="utf-8")]),
     ("borders.html", "wait@1000,wait@500,F13", []),
