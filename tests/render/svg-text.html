@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Text in SVG</title>
+<style>body{margin:0;font:16px sans-serif;background:#fff}svg{display:block;float:left;margin:4px;border:1px solid #ccc} .lab{fill:#c00;font-weight:bold;font-size:20px;text-anchor:middle} .big{font-size:40px}</style>
+<svg width="300" height="120" viewBox="0 0 300 120"><rect x="10" y="10" width="280" height="100" fill="#def"/>
+ <text x="20" y="40">Plain &amp; simple</text><text x="150" y="70" class="lab">Middle, red</text><text x="280" y="100" text-anchor="end" fill="#060" font-size="14" font-style="italic">to the end</text></svg>
+<svg width="300" height="120" viewBox="0 0 150 60"><text x="10" y="20" font-size="12">one <tspan fill="blue" font-weight="700">two</tspan> three<tspan x="10" dy="16">next line</tspan><tspan x="10" dy="1.2em">and another</tspan></text></svg>
+<svg width="300" height="120"><g transform="translate(40,100) rotate(-30)" fill="purple"><text font-size="24" font-family="serif">Turned text</text></g><text x="200" y="60" dominant-baseline="middle" class="big">M</text><path d="M180 60h100" stroke="#000"/></svg>
+<svg width="300" height="120" fill="none" stroke="#888" color="#07c"><circle cx="60" cy="60" r="40"/><text x="60" y="66" text-anchor="middle" stroke="none" fill="currentColor">in it</text><text x="150" y="60" opacity=".4" fill="#000" stroke="none">faint</text><text x="150" y="90" style="display:none" fill="red">no</text></svg>
+<svg width="300" height="120"><defs><text id="d" x="10" y="20">hidden</text></defs><text y="50" x="10" letter-spacing="4">spaced</text><a href="#x"><text x="10" y="90" fill="#00f">a link</text></a></svg>
+<img width="300" height="120" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 120' width='300' height='120'%3E%3Crect width='300' height='120' fill='%23fed'/%3E%3Ctext x='150' y='70' text-anchor='middle' font-family='sans-serif' font-size='30' fill='%23333'%3EIn a file%3C/text%3E%3C/svg%3E">

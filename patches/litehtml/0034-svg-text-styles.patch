@@ -1,0 +1,83 @@
+An inline SVG with text gives whoever draws it the fonts and anchors its styles say; the color attribute of <svg>
+
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -155,7 +155,7 @@
+ 
+         // SVG properties are appended here for the same reason.
+         _fill_, _stroke_, _stop_color_, _stroke_width_, _stroke_dasharray_, _stroke_dashoffset_, _stroke_opacity_,
+-        _stroke_linecap_, _stroke_linejoin_, _stroke_miterlimit_, _fill_opacity_, _fill_rule_, _stop_opacity_, )
++        _stroke_linecap_, _stroke_linejoin_, _stroke_miterlimit_, _fill_opacity_, _fill_rule_, _stop_opacity_, _text_anchor_, _dominant_baseline_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/el_svg.cpp
++++ b/src/el_svg.cpp
+@@ -46,8 +46,9 @@
+ {
+     static const string_id raw[] = {_stroke_width_,    _stroke_dasharray_,  _stroke_dashoffset_, _stroke_opacity_,
+                                     _stroke_linecap_,  _stroke_linejoin_,   _stroke_miterlimit_, _fill_opacity_,
+-                                    _fill_rule_,       _stop_opacity_};
+-    auto style_of = [](const element& el) {
++                                    _fill_rule_,       _stop_opacity_,      _text_anchor_,     _dominant_baseline_};
++    const bool words = m_source.find("<text") != std::string::npos;
++    auto style_of = [words](const element& el) {
+         std::string out;
+         const auto* tag = dynamic_cast<const html_tag*>(&el);
+         if(!tag)
+@@ -88,6 +89,31 @@
+                 out += _s(name) + ":" + v->get<std::string>() + ";";
+             }
+         }
++        if(words)
++        {
++            // Its font, where the style says one; the <svg> has the page's, unless its attributes say another.
++            const auto& font = el.css().get_font_description();
++            const bool  root = el.is_replaced();
++            const auto  says = [&](string_id name) {
++                return st.find_property(name) || (root && !el.get_attr(_s(name).c_str()));
++            };
++            if(says(_font_size_))
++            {
++                out += "font-size:" + std::to_string(static_cast<float>(font.size)) + "px;";
++            }
++            if(says(_font_family_) && !font.family.empty())
++            {
++                out += "font-family:" + font.family + ";";
++            }
++            if(says(_font_weight_))
++            {
++                out += "font-weight:" + std::to_string(font.weight) + ";";
++            }
++            if(says(_font_style_))
++            {
++                out += font.style == font_style_italic ? "font-style:italic;" : "font-style:normal;";
++            }
++        }
+         if(el.is_replaced())
+         {
+             return out; // the <svg>: its box is drawn with the rest
+@@ -152,6 +178,12 @@
+ 
+     // The fill presentation attribute is a presentational hint: stylesheet rules override it.
+     // https://www.w3.org/TR/SVG2/painting.html#FillProperty
++    str = get_attr("color");
++    if(str)
++    {
++        add_attr_property(_color_, normalize(str, f_componentize | f_remove_whitespace));
++    }
++
+     str = get_attr("fill");
+     if(str)
+     {
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -1187,6 +1187,8 @@
+         case _fill_opacity_:
+         case _fill_rule_:
+         case _stop_opacity_:
++        case _text_anchor_:
++        case _dominant_baseline_:
+             add_parsed_property(name, property_value(get_repr(value, 0, -1, true), important));
+             break;
+ 

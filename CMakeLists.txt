@@ -93,7 +93,7 @@ if (LWV_BUILD_RENDER)
     add_library(lwv_woff2 STATIC ${_woff2})
     target_include_directories(lwv_woff2 SYSTEM PUBLIC "${LWV_THIRD_PARTY}/woff2/include" "${LWV_THIRD_PARTY}/brotli/c/include")
     target_compile_options(lwv_woff2 PRIVATE -w)
-    add_library(lightwebview_render STATIC src/render/page.cpp src/render/svg.cpp src/render/effects.cpp src/render/faces.cpp src/render/webfont.cpp)
+    add_library(lightwebview_render STATIC src/render/page.cpp src/render/svg.cpp src/render/svg_text.cpp src/render/effects.cpp src/render/faces.cpp src/render/webfont.cpp)
     target_include_directories(lightwebview_render PUBLIC include PRIVATE src)
     # nanosvg (zlib): SVG images. A system include: its own code is not held to our warnings.
     target_include_directories(lightwebview_render SYSTEM PRIVATE "${LWV_THIRD_PARTY}/nanosvg/src")

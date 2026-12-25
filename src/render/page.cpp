@@ -228,6 +228,9 @@ struct Page::Impl {
     // For drawing on them: images by address, the last used last.
     std::vector<std::pair<std::string, std::shared_ptr<const canvas::Bitmap>>> canvas_images;
     std::shared_ptr<const canvas::Bitmap> canvas_image(const std::string &url);
+    canvas::TextSource text_source(Frame *f) {
+        return [this, f](const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs) { return canvas_text(f, font, text, scale, glyphs); };
+    }
     canvas::TextSize canvas_text(Frame *f, const canvas::Font &font, const std::string &text, float scale, std::vector<canvas::Glyph> *glyphs);
     // Mask images coloured for a masked fill (an icon: a box of colour cut out by mask-image), by the
     // mask image and the colour; the source is kept so its address is not reused.
@@ -1409,6 +1412,11 @@ class View : public litehtml::document_container {
         auto pic = page_.svgs[id - 1]->raster(static_cast<int>(std::ceil(pw * kSvgDensity)), static_cast<int>(std::ceil(ph * kSvgDensity)),
                                               cur, mode, fc, kSvgDensity);
         if (!pic) return;
+        if (const Svg &svg = *page_.svgs[id - 1]; Svg::has_text(svg.source())) {
+            pic = page_.change(pic, "letters " + std::to_string(page_.fonts_version), [&] {
+                return Svg::lettered(pic, svg.source(), svg.width(), svg.height(), cur, mode, fc, page_.text_source(frame_));
+            });
+        }
         Op op;
         op.kind = Op::Kind::Image;
         op.box = box_of(pos);
@@ -3415,8 +3423,10 @@ bool View::update() {
             }
         }
     }
+    std::vector<litehtml::element::ptr> places;  // whose children are others now
     for (auto &pr : probes) pr.before = pr.test();
     for (auto &l : lists) {
+        places.push_back(l.el);
         for (const auto &r : l.removed) forget(r);
         l.el->setChildren(l.kids);
         for (const auto &a : l.added) doc_->style_subtree(a);
@@ -3425,14 +3435,13 @@ bool View::update() {
         auto parent = sw.old->parent();
         forget(sw.old);
         if (!parent || !parent->replaceChild(sw.old, sw.el)) return fail(Why::Other);
+        places.push_back(parent);
         doc_->style_subtree(sw.el);
     }
     // Those that match differently now are made again, with what is in them; for :has() also what follows them,
     // which a rule may reach from there.
-    std::vector<litehtml::element::ptr> places;  // whose children are others now
     std::set<lxb_dom_node_t *> again;
     for (const auto &pr : probes) {
-        places.push_back(l.el);
         if (pr.test() == pr.before) continue;
         const Why why = pr.compound != nullptr ? Why::Has : Why::Siblings;
         const auto it = node_of_.find(pr.el.get());
@@ -3441,7 +3450,6 @@ bool View::update() {
         if (own == el_of_.end() || own->second != pr.el || flat_parent(it->second) == nullptr) return fail(why);
         again.insert(it->second);
         if (pr.compound == nullptr) continue;
-        places.push_back(parent);
         for (lxb_dom_node_t *s = it->second->next; s != nullptr; s = s->next)
             if (el_of_.count(s)) again.insert(s);
     }
@@ -3460,6 +3468,7 @@ bool View::update() {
         forget(old);
         if (!parent->replaceChild(old, el)) return fail(Why::Other);
         doc_->style_subtree(el);
+        places.push_back(parent);
     }
     doc_->finish_updates(places);
     return true;
@@ -3474,7 +3483,6 @@ lxb_dom_node_t *host_of(lxb_dom_node_t *n) {
 }
 
 // Shadow-tree CSS as document CSS: :host(...) and :host become the host's tag, ::slotted(x) becomes x.
-        places.push_back(parent);
 // Not scoped: a shadow tree's rules apply to the whole page, which is close enough for most components.
 }  // namespace
 
@@ -3569,8 +3577,9 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
         }
         source += litehtml::element::svg_style_mark + mark + ";>";
     };
-    std::function<void(lxb_dom_node_t *, const litehtml::element::ptr &, int)> inside = [&](lxb_dom_node_t *n, const litehtml::element::ptr &into, int depth) {
+    std::function<void(lxb_dom_node_t *, const litehtml::element::ptr &, int, bool)> inside = [&](lxb_dom_node_t *n, const litehtml::element::ptr &into, int depth, bool text) {
         for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) {
+            if (text && c->type == LXB_DOM_NODE_TYPE_TEXT) source += serialize(c, true);
             if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || depth > 200) continue;
             size_t len = 0;
             const lxb_char_t *q = lxb_dom_element_qualified_name(lxb_dom_interface_element(c), &len);
@@ -3585,14 +3594,15 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
             auto shape = doc_->create_element(tag == "a" || tag == "title" || tag == "image" ? "g" : tag.c_str(), as);
             if (!shape) continue;
             start_tag(tag, as, std::to_string(shapes.size()));
+            const bool words = text || tag == "text";
             shapes.push_back(shape);
             into->appendChild(shape);
-            inside(c, shape, depth + 1);
+            inside(c, shape, depth + 1, words);
             source += "</" + tag + '>';
         }
     };
     start_tag("svg", attrs, "r");
-    inside(svg, e, 0);
+    inside(svg, e, 0, false);
     source += "</svg>";
     e->set_svg_source(std::move(source), std::move(shapes));
 }
@@ -3828,10 +3838,11 @@ void Page::Impl::picture_came(size_t index, std::shared_ptr<const std::string> b
     std::weak_ptr<bool> live = alive;
     b.work([this, browser = &b, from = &decoder, live, index, bytes] {
         auto img = decode(*from, *bytes);
-        browser->enqueue([this, live, index, img] {
+        browser->enqueue([this, live, index, img, bytes] {
             if (live.expired() || index >= images.size() || !img) return;
             ImageEntry &e = images[index];
-            e.image = img;
+            e.image = !Svg::has_text(*bytes) ? img : Svg::lettered(img, *bytes, static_cast<float>(img->width) / img->density, static_cast<float>(img->height) / img->density,
+                                                                   Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, text_source(b.main));
             e.decoded = 1;
             e.shape_only = img->shape_only;
             e.natural_width = static_cast<float>(img->width) / img->density / e.density;
@@ -5032,6 +5043,7 @@ void Page::Impl::lay_out_for_script(Frame *f, lxb_dom_node_t *asked) {
     if (in_script || f == nullptr || f->doc == nullptr || b.main == nullptr || b.main->doc == nullptr) return;
     auto v = views.find(f);
     const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && seen_focus == b.focus_version && !relayout && v != views.end();
+    if (asked != nullptr && ++asked_boxes[asked] > kAsked) asked = nullptr;
     if (current) return;
     const auto t0 = std::chrono::steady_clock::now();
     script_layout_ms = std::min(kScriptLayout, script_layout_ms + std::chrono::duration<double, std::milli>(t0 - script_layout_at).count() / 6);
@@ -5044,7 +5056,6 @@ void Page::Impl::lay_out_for_script(Frame *f, lxb_dom_node_t *asked) {
     script_layout_ms -= std::min(100.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
-    if (asked != nullptr && ++asked_boxes[asked] > kAsked) asked = nullptr;
 // What was of the document before goes.
 void Page::Impl::begin_document() {
     Impl &p = *this;
@@ -5090,6 +5101,7 @@ void Page::Impl::begin_document() {
 
 bool Page::update() {
     Impl &p = *impl_;
+    if (!p.in_script) p.asked_boxes.clear();
     if (p.made_for_script && !p.in_script) {
         p.made_for_script = false;
         update();
@@ -5101,7 +5113,6 @@ bool Page::update() {
         ++p.fonts_version;
         for (auto &[f, v] : p.views) v->fonts_changed();
         p.relayout = true;
-    if (!p.in_script) p.asked_boxes.clear();
     }
     if (p.seen_epoch != p.b.epoch) p.begin_document();
     // As browsers do: the page that was there stays on the screen until this one's styles have come.
