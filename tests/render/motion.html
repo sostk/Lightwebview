@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Animations and transitions</title>
+<style>
+body{margin:0;font:16px sans-serif}.r{display:flex;flex-wrap:wrap;width:1200px}.r>*{width:60px;height:40px;margin:10px;background:#07c}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.5);opacity:.5}}
+@keyframes mix{from{transform:translate(10px,20%) rotate(90deg)}to{transform:none}}
+@keyframes wide{from{width:20px;background-color:red;margin-left:0}to{width:100px;background-color:rgb(0,0,255);margin-left:50px}}
+@keyframes three{0%{opacity:0;animation-timing-function:linear}40%{opacity:.8;animation-timing-function:steps(2)}to{opacity:.2}}
+@keyframes one{50%{opacity:.2}} @keyframes props{from{rotate:0deg;scale:1;translate:0 0}to{rotate:90deg;scale:2;translate:20px 10px}}
+@-webkit-keyframes old{from{-webkit-transform:translateY(100px)}to{-webkit-transform:translateY(0)}}
+@keyframes hide{from{visibility:visible}to{visibility:hidden}}
+.p>*{animation-play-state:paused!important;animation-duration:1s;animation-timing-function:linear;animation-delay:-.3s;animation-fill-mode:both}
+#a{animation-name:fade}#b{animation-name:slide}#c{animation-name:spin}#d{animation-name:pulse}#e{animation-name:mix}#f{animation-name:wide}#g{animation-name:three}#h{animation-name:three;animation-delay:-.6s}#i{animation-name:one;opacity:.6}#j{animation-name:props}
+#k{-webkit-animation-name:old}#l{animation:slide 2s ease-in-out -.5s infinite alternate paused}#m{animation:slide 1s linear -1.25s 3 alternate paused}#n{animation:fade 1s ease-out -.5s paused,slide 1s linear -.5s paused}#o{animation:fade 1s 1s backwards}#q{animation:fade 1s 1s}#s{animation-name:hide}#t{animation:fade 1s cubic-bezier(.1,.7,1,.1) -.25s reverse paused}#u{animation:nothere 1s;opacity:.4}
+#w{animation:fade .2s forwards,slide .2s forwards}#x{opacity:.3;animation:fade .2s}#y{animation:up .2s forwards}@keyframes up{to{transform:translateY(30px)}}
+#z{transition:opacity .3s linear,transform .3s;opacity:1}#z.on{opacity:.2;transform:translateX(50px)}#v{transition:all .2s}.late{animation:fade .2s}
+</style><div class="r p"><p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=e></p><p id=f></p><p id=g></p><p id=h></p><p id=i></p><p id=j></p><p id=k></p><p id=l></p><p id=m></p><p id=n></p><p id=s></p><p id=t></p></div>
+<div class=r><p id=o></p><p id=q></p><p id=u></p><p id=w></p><p id=x></p><p id=y></p><p id=z></p><p id=v></p></div>
+<script>
+const $=(i)=>document.getElementById(i),n=(v)=>v.replace(/-?\d+\.\d+/g,x=>(Math.round(x*50)/50+0).toString()),see=(i)=>{const e=$(i),c=getComputedStyle(e),r=e.getBoundingClientRect();return [i,n(c.opacity),n(c.transform),c.width.replace(/\..*px/,'px'),c.visibility,[r.x,r.y,r.width,r.height].map(Math.round)].join(' ')};
+const log=[];for(const t of ['animationstart','animationiteration','animationend','animationcancel','transitionrun','transitionstart','transitionend','transitioncancel'])addEventListener(t,e=>{if(/^[ow-z]|late/.test(e.target.id))log.push(e.target.id+' '+t+' '+(e.animationName||e.propertyName)+' '+e.elapsedTime.toFixed(1)+' '+e.constructor.name)});
+requestAnimationFrame(()=>requestAnimationFrame(()=>{for(const i of 'abcdeghijklmnst')console.log(see(i));console.log(getComputedStyle($('f')).backgroundColor,see('f'));console.log(see('o'));console.log(see('q'));console.log(see('u'));
+ $('z').className='on';setTimeout(()=>{const o=+getComputedStyle($('z')).opacity;console.log('on the way',o>.2&&o<1)},120);
+ setTimeout(()=>{for(const i of 'wxyz')console.log(see(i));
+  $('v').style.display='none';$('v').id='late';$('late').className='late';$('late').offsetWidth;setTimeout(()=>{$('late').style.display='';setTimeout(()=>{for(const x of log.filter(x=>x[0]!='o').sort())console.log(x);console.log(document.getAnimations?'end':'end')},400)},60)},700)}));
+</script>

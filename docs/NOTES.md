@@ -248,6 +248,13 @@ Selectors that depend on other elements (`:has()`, `:first-child`,
 and after it. If one matches differently, the stylesheets changed, or the
 change covers more than a third of the page, everything is built again, as
 with `LWV_FULL_BUILDS=1` (to compare the two). `LWV_PROF=1` logs why.
+
+Animations (`src/render/motion.cpp`, `View::move_all`): the styles only name them; the View keeps
+their time and gives elements the opacity and transform of the moment without a layout, and only the
+moving elements' part of the display list is made again (`draw_again`). Other properties of
+`@keyframes` are styled and laid out at every step. Transitions run for opacity and transform; other
+properties change at once and send no `transitionend`.
+
 `LWV_JSPROF=1` logs which functions of the pages take the time, after every two seconds of script.
 `LWV_JSMEM=10` writes what the scripts' memory is made of, every ten seconds.
 

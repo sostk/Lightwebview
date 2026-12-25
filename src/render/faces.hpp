@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -32,8 +33,21 @@ struct FaceRule {
     std::string source_key() const;  // the same for rules of the same files
 };
 
+// An @keyframes rule: what it gives at each part of the way (0 to 1), in order.
+struct Keyframes {
+    struct Frame {
+        double at = 0;
+        std::vector<std::pair<std::string, std::string>> values;  // property, value
+        std::string easing;  // animation-timing-function, until the next; empty: the animation's
+    };
+    std::vector<Frame> frames;
+};
+
+Keyframes parse_keyframes(const std::string &block);  // what is in the rule's braces
+
 struct SheetScan {
     std::vector<FaceRule> faces;
+    std::vector<std::pair<std::string, std::shared_ptr<const Keyframes>>> keyframes;
     std::vector<std::string> imports;  // resolved
 };
 // The @font-face rules and @imports of a style sheet, wherever in it. resolve: a URL as the sheet means it.

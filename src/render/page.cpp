@@ -10,6 +10,7 @@
 // emits a Video op, or the child frame's own drawing clipped to the box.
 #include "lightwebview_render.hpp"
 #include "render/faces.hpp"
+#include "render/motion.hpp"
 #include "render/effects.hpp"
 #include "render/svg.hpp"
 #include "render/webfont.hpp"
@@ -547,9 +548,408 @@ class View : public litehtml::document_container {
         }
         sync_focus();
         sync_pointer();
+        if (move_all(page_.b.now_ms(), true)) redo = true;
         if (redo || looks) restore_scrolls();
         return redo || looks;
     }
+
+    // --- animations and transitions ---
+    // Which element: by the node, and whether it is its ::before or ::after (whose elements come and go with it).
+    using MovedKey = std::pair<lxb_dom_node_t *, int>;
+    struct Moving {
+        std::string name;  // an animation's; of a script's: \x01 and its number
+        std::string text;  // a script's keyframes
+        std::shared_ptr<const Keyframes> frames;
+        Timing timing;
+        double began = 0, paused_at = 0;  // ms; paused: how far it was
+        double iteration = -1;            // told to scripts; -1: not begun
+        bool over = false;
+    };
+    struct Changing {  // a transition
+        double began = 0;
+        Timing timing;
+        float opacity = 1;                 // from
+        litehtml::length_vector transform;
+        bool told = false;
+    };
+    struct Moved {
+        litehtml::element::ptr el;
+        std::vector<Moving> moving;
+        std::map<std::string, Changing> changing;  // "opacity", "transform"
+        std::string others;                        // the other properties the animations give it now
+        bool set = false;                          // its style has something of these
+    };
+    std::map<MovedKey, Moved> moved_;
+    bool to_show() const { return scripted_seen_ != frame_->scripted_version; }  // a script's animation came, went or changed
+
+    MovedKey moved_key(const litehtml::element::ptr &el) const {
+        if (const auto it = node_of_.find(el.get()); it != node_of_.end()) return {it->second, 0};
+        const auto up = el->parent();
+        const int which = el->tag() == litehtml::__tag_before_ ? 1 : el->tag() == litehtml::__tag_after_ ? 2 : 0;
+        if (!up || which == 0) return {nullptr, 0};
+        const auto it = node_of_.find(up.get());
+        return {it == node_of_.end() ? nullptr : it->second, which};
+    }
+    litehtml::element::ptr element_of(const MovedKey &k) const {
+        const auto it = el_of_.find(k.first);
+        if (it == el_of_.end()) return nullptr;
+        if (k.second == 0) return it->second;
+        for (const auto &c : it->second->children())
+            if (c->tag() == (k.second == 1 ? litehtml::__tag_before_ : litehtml::__tag_after_)) return c;
+        return nullptr;
+    }
+    static bool displayed(const litehtml::element::ptr &el) {
+        for (auto e = el; e; e = e->parent())
+            if (e->css().get_display() == litehtml::display_none) return false;
+        return true;
+    }
+    void tell_motion(const MovedKey &k, const char *type, const std::string &name, double elapsed) {
+        Frame *f = frame_;
+        if (f->ctx == nullptr) return;
+        JSValue what = JS_NewArray(f->ctx);
+        JS_SetPropertyUint32(f->ctx, what, 0, page_.b.wrap(f, k.first));
+        JS_SetPropertyUint32(f->ctx, what, 1, JS_NewString(f->ctx, type));
+        JS_SetPropertyUint32(f->ctx, what, 2, JS_NewStringLen(f->ctx, name.data(), name.size()));
+        JS_SetPropertyUint32(f->ctx, what, 3, JS_NewFloat64(f->ctx, elapsed / 1000));
+        JS_SetPropertyUint32(f->ctx, what, 4, JS_NewString(f->ctx, k.second == 0 ? "" : k.second == 1 ? "::before" : "::after"));
+        auto held = std::make_shared<Held>(f->ctx, what);
+        JS_FreeValue(f->ctx, what);
+        page_.b.enqueue([b = &page_.b, f, gen = f->generation, held] {
+            bool there = false;
+            for (const auto &x : b->frames) there = there || x.get() == f;
+            if (there && f->ctx != nullptr && f->generation == gen) b->call_hook(f, "motion", held->v), b->run_jobs();
+        });
+    }
+
+    // The animations its style names: those that go on, and new ones from now.
+    void take_animations(const MovedKey &k, Moved &m, double now) {
+        const std::vector<std::string> *of = displayed(m.el) ? m.el->css().animation() : nullptr;
+        std::vector<Moving> next;
+        for (size_t i = 0; of != nullptr && i < 1000; ++i) {
+            if (i > 0 && nth((*of)[0], i) == nth((*of)[0], 0) && std::count((*of)[0].begin(), (*of)[0].end(), ',') < static_cast<std::ptrdiff_t>(i)) break;
+            std::string name = nth((*of)[0], i);
+            if (name.size() > 1 && (name[0] == '"' || name[0] == '\'')) name = name.substr(1, name.size() - 2);
+            const auto frames = keyframes_.find(name);
+            if (name != "none" && frames != keyframes_.end()) {
+                Moving a;
+                bool fresh = true;
+                for (Moving &old : m.moving)
+                    if (fresh && old.name == name) a = std::move(old), old.name.clear(), fresh = false;
+                a.name = name;
+                a.frames = frames->second;
+                const auto own = [&](size_t list, const char *none) { std::string s = nth((*of)[list], i); return s.empty() ? std::string(none) : s; };
+                Timing &t = a.timing;
+                t.duration = std::max(0.0, milliseconds(own(1, "0s")));
+                t.delay = milliseconds(own(2, "0s"));
+                t.easing = own(3, "ease");
+                const std::string count = own(4, "1");
+                t.iterations = count == "infinite" ? std::numeric_limits<double>::infinity() : std::max(0.0, std::atof(count.c_str()));
+                t.direction = own(5, "normal");
+                t.fill = own(6, "none");
+                const bool paused = own(7, "running") == "paused";
+                if (fresh) a.began = now;
+                if (paused && !t.paused) a.paused_at = now - a.began;
+                if (!paused && t.paused) a.began = now - a.paused_at;
+                t.paused = paused;
+                next.push_back(std::move(a));
+            }
+            if (std::count((*of)[0].begin(), (*of)[0].end(), ',') <= static_cast<std::ptrdiff_t>(i)) break;
+        }
+        for (const Frame::Scripted &s : frame_->scripted) {
+            if (s.node != k.first || k.second != 0) continue;
+            Moving a;
+            const std::string name = "\x01" + std::to_string(s.id);
+            for (Moving &old : m.moving)
+                if (old.name == name) a = std::move(old), old.name.clear();
+            if (!a.frames || a.text != s.keyframes) a.frames = std::make_shared<const Keyframes>(parse_keyframes(s.keyframes)), a.text = s.keyframes;
+            a.name = name;
+            Timing &t = a.timing;
+            t.duration = std::atof(s.timing[0].c_str()), t.delay = std::atof(s.timing[1].c_str());
+            t.whole = s.timing[2], t.easing = "linear";
+            t.iterations = s.timing[3] == "Infinity" ? std::numeric_limits<double>::infinity() : std::max(0.0, std::atof(s.timing[3].c_str()));
+            t.direction = s.timing[4], t.fill = s.timing[5];
+            t.paused = s.paused;
+            a.began = s.began, a.paused_at = s.paused_at;
+            next.push_back(std::move(a));
+        }
+        for (const Moving &old : m.moving)
+            if (!old.name.empty() && old.name[0] != 1 && old.iteration >= 0 && !old.over) tell_motion(k, "animationcancel", old.name, 0);
+        m.moving = std::move(next);
+        if (!displayed(m.el)) m.changing.clear();
+    }
+
+    // One step's matrix to another's: by what it turns and scales, so that half a turn does not shrink it.
+    litehtml::length_vector mixed_steps(const litehtml::length_vector &from, const litehtml::length_vector &to, double part) const {
+        constexpr size_t n = litehtml::css_properties::transform_step;
+        litehtml::length_vector out;
+        const auto number = [](double v) { litehtml::css_length l; l.set_value(static_cast<float>(v), litehtml::css_units_none); return l; };
+        const auto length = [](const litehtml::css_length &l, double k) { litehtml::css_length o; o.set_value(static_cast<float>(l.val() * k), l.units()); return o; };
+        const auto step = [&](const litehtml::css_length &x, const litehtml::css_length &y, std::array<double, 5> m) {
+            out.push_back(x), out.push_back(y);
+            for (double v : m) out.push_back(number(v));
+        };
+        const auto of = [&](const litehtml::length_vector &v, size_t i) {
+            std::array<double, 5> m{1, 0, 0, 1, 1};
+            for (size_t j = 0; j < 5 && i + 2 + j < v.size(); ++j) m[j] = v[i + 2 + j].val();
+            return m;
+        };
+        for (size_t i = 0; i < std::max(from.size(), to.size()); i += n) {
+            const bool a = i + n <= from.size(), b = i + n <= to.size();
+            // (pixels and percentages: each its part of the way)
+            if (a) step(length(from[i], 1 - part), length(from[i + 1], 1 - part), {1, 0, 0, 1, 1});
+            const auto p = of(from, a ? i : from.size()), q = of(to, b ? i : to.size());
+            const auto turn = [](const std::array<double, 5> &m, double *angle, double *sx, double *sy, double *slant) {
+                *sx = std::hypot(m[0], m[1]);
+                if (*sx < 1e-9) return false;
+                *angle = std::atan2(m[1], m[0]);
+                *sy = (m[0] * m[3] - m[1] * m[2]) / *sx;
+                *slant = (m[0] * m[2] + m[1] * m[3]) / *sx;
+                return true;
+            };
+            double a1, x1, y1, s1, a2, x2, y2, s2;
+            std::array<double, 5> m;
+            const auto mid = [part](double u, double v) { return u + (v - u) * part; };
+            if (turn(p, &a1, &x1, &y1, &s1) && turn(q, &a2, &x2, &y2, &s2)) {
+                constexpr double kPi = 3.14159265358979323846;
+                while (a2 - a1 > kPi) a2 -= 2 * kPi;
+                while (a1 - a2 > kPi) a2 += 2 * kPi;
+                const double t = mid(a1, a2), x = mid(x1, x2), y = mid(y1, y2), s = mid(s1, s2), c = std::cos(t), k = std::sin(t);
+                m = {c * x, k * x, c * s - k * y, k * s + c * y, part < 0.5 ? p[4] : q[4]};
+            } else {
+                m = {mid(p[0], q[0]), mid(p[1], q[1]), mid(p[2], q[2]), mid(p[3], q[3]), part < 0.5 ? p[4] : q[4]};
+            }
+            const litehtml::css_length none = number(0);
+            if (b) step(length(to[i], part), length(to[i + 1], part), m);
+            else step(none, none, m);
+        }
+        return out;
+    }
+
+    // Whether what moves can be seen (half a screen around counts too): else nothing is drawn for it.
+    bool in_sight(const litehtml::element::ptr &el) const {
+        if (el->css().get_visibility() != litehtml::visibility_visible && el->children().empty()) return false;
+        for (auto e = el->parent(); e; e = e->parent())
+            if (e->css().get_opacity() <= 0) return false;
+        const auto ri = el->get_render_item();
+        if (!ri) return false;
+        if (frame_ != page_.b.main) return true;
+        const litehtml::position p = ri->get_placement();
+        const float h = static_cast<float>(page_.b.opt.viewport_height), top = page_.sy.load() - h / 2, y = static_cast<float>(p.y);
+        return ri->is_viewport_fixed() || (y < top + 2 * h && y + static_cast<float>(p.height) > top);
+    }
+
+    // What everything that moves shows at `now`; fresh: styles may be others since. True if something looks different.
+    bool move_all(double now, bool fresh) {
+        if (!doc_) return false;
+        bool lay_out = false, differs = false, restack = false;
+        std::vector<litehtml::document::attr_change> attrs;
+        if (scripted_seen_ != frame_->scripted_version) {
+            scripted_seen_ = frame_->scripted_version;
+            fresh = true;
+            for (const auto &s : frame_->scripted)
+                if (const auto el = element_of({s.node, 0})) moved_[{s.node, 0}].el = el;
+        }
+        if (fresh) {
+            const auto named = std::move(doc_->m_animated);
+            doc_->m_animated.clear();
+            for (const auto &w : named) {
+                const auto el = w.lock();
+                if (!el) continue;
+                const MovedKey k = moved_key(el);
+                if (k.first != nullptr && element_of(k) == el) moved_[k].el = el;
+            }
+            const auto changes = std::move(doc_->m_transitions);
+            doc_->m_transitions.clear();
+            for (const auto &c : changes) {
+                const auto el = c.el.lock();
+                if (!el || !displayed(el) || el->css().transition() == nullptr) continue;
+                const MovedKey k = moved_key(el);
+                if (k.first == nullptr || element_of(k) != el) continue;
+                const auto &lists = *el->css().transition();
+                for (const char *prop : {"opacity", "transform"}) {
+                    const bool see = prop[0] == 'o';
+                    if (see ? !c.opacity : !c.transform) continue;
+                    std::optional<Timing> t;
+                    const size_t n = static_cast<size_t>(std::count(lists[0].begin(), lists[0].end(), ',')) + 1;
+                    for (size_t i = 0; i < n; ++i) {
+                        std::string of = nth(lists[0], i);
+                        if (of.rfind("-webkit-", 0) == 0) of.erase(0, 8);
+                        if (of != prop && of != "all" && !of.empty()) continue;
+                        t.emplace();
+                        t->duration = std::max(0.0, milliseconds(nth(lists[1], i)));
+                        t->delay = milliseconds(nth(lists[2], i));
+                        t->easing = nth(lists[3], i);
+                        t->fill = "backwards";
+                    }
+                    Moved &m = moved_[k];
+                    m.el = el;
+                    if (const auto was = m.changing.find(prop); was != m.changing.end()) tell_motion(k, "transitioncancel", prop, 0), m.changing.erase(was);
+                    if (!t || t->duration + t->delay <= 0) continue;
+                    Changing &s = m.changing[prop];
+                    s.began = now;
+                    s.timing = *t;
+                    if (see) s.opacity = *c.opacity;
+                    else s.transform = *c.transform;
+                    tell_motion(k, "transitionrun", prop, 0);
+                }
+            }
+        }
+        for (auto it = moved_.begin(); it != moved_.end();) {
+            const MovedKey k = it->first;
+            Moved &m = it->second;
+            const auto el = element_of(k);
+            if (!el || !is_connected(k.first)) {
+                it = moved_.erase(it);
+                continue;
+            }
+            if (el != m.el) m.el = el, m.set = false, m.others.clear();
+            if (fresh) take_animations(k, m, now);
+            auto *tag = dynamic_cast<litehtml::html_tag *>(el.get());
+            if (tag == nullptr || (m.moving.empty() && m.changing.empty() && !m.set)) {
+                it = el->css().animation() != nullptr ? std::next(it) : moved_.erase(it);
+                continue;
+            }
+            auto &css = tag->css_now();
+            std::optional<float> opacity;
+            std::optional<litehtml::length_vector> transform;
+            std::map<std::string, litehtml::length_vector> apart;  // translate, rotate and scale
+            std::map<std::string, std::string> others;
+            bool active = false;
+            for (auto c = m.changing.begin(); c != m.changing.end();) {
+                Changing &s = c->second;
+                const Moment at = moment(s.timing, now - s.began);
+                if (!s.told && now - s.began >= s.timing.delay) s.told = true, tell_motion(k, "transitionstart", c->first, 0);
+                if (at.over) {
+                    tell_motion(k, "transitionend", c->first, s.timing.duration);
+                    c = m.changing.erase(c);
+                    continue;
+                }
+                active = true;
+                const double part = at.applies ? eased(s.timing.easing, at.part) : 0;
+                if (c->first == "opacity") opacity = static_cast<float>(s.opacity + (css.own_opacity() - s.opacity) * part);
+                else transform = mixed_steps(s.transform, css.own_transform(), part);
+                ++c;
+            }
+            for (Moving &a : m.moving) {
+                const double since = a.timing.paused ? a.paused_at : now - a.began;
+                const Moment at = moment(a.timing, since);
+                if (a.name[0] == 1) {  // (the prelude tells of these)
+                    active = active || (!at.over && !a.timing.paused);
+                } else if (!a.over) {
+                    if ((at.active || at.over) && a.iteration < 0) a.iteration = 0, tell_motion(k, "animationstart", a.name, std::max(0.0, -a.timing.delay));
+                    if (at.active && at.iteration > a.iteration) a.iteration = at.iteration, tell_motion(k, "animationiteration", a.name, at.iteration * a.timing.duration);
+                    if (at.over) a.over = true, tell_motion(k, "animationend", a.name, a.timing.duration * a.timing.iterations);
+                    active = active || (!at.over && !a.timing.paused);
+                } else if (!at.over) {
+                    a.over = false;  // (its times are others now)
+                    active = true;
+                }
+                if (!at.applies) continue;
+                std::set<std::string> done;
+                for (const auto &f : a.frames->frames)
+                    for (const auto &[prop, unused] : f.values) {
+                        (void)unused;
+                        if (!done.insert(prop).second) continue;
+                        const auto b = between(*a.frames, prop, at.part, a.timing.easing);
+                        if (!b) continue;
+                        if (prop == "opacity") {
+                            const auto value = [&](const std::string *s) {
+                                if (s == nullptr) return opacity.value_or(css.own_opacity());  // (an animation before it)
+                                const float v = std::strtof(s->c_str(), nullptr);
+                                return std::clamp(s->find('%') != std::string::npos ? v / 100 : v, 0.0f, 1.0f);
+                            };
+                            const float from = value(b->from), to = value(b->to);
+                            opacity = std::clamp(static_cast<float>(from + (to - from) * b->part), 0.0f, 1.0f);
+                        } else if (prop == "transform" || prop == "translate" || prop == "rotate" || prop == "scale") {
+                            const bool whole = prop == "transform";
+                            const auto text = [&](const std::string &s) {
+                                if (whole || s == "none") return s;
+                                std::string args;
+                                for (char c : s) args += c == ' ' ? ',' : c;
+                                return prop + "(" + args + ")";
+                            };
+                            std::optional<std::string> mix;
+                            if ((b->from != nullptr && b->to != nullptr) || !whole || (!transform && css.own_transform().empty()))
+                                mix = mixed_transform(b->from ? text(*b->from) : "none", b->to ? text(*b->to) : "none", b->part);
+                            litehtml::length_vector steps;
+                            if (mix) {
+                                steps = css.transform_steps(tag, *mix);
+                            } else {
+                                const auto own = whole ? transform.value_or(css.own_transform()) : litehtml::length_vector{};
+                                steps = mixed_steps(b->from ? css.transform_steps(tag, text(*b->from)) : own, b->to ? css.transform_steps(tag, text(*b->to)) : own, b->part);
+                            }
+                            if (whole) transform = std::move(steps);
+                            else apart[prop] = std::move(steps);
+                        } else if (k.second == 0) {
+                            const std::string *near = b->part < 0.5 ? b->from : b->to;
+                            std::optional<std::string> mix;
+                            if (b->from != nullptr && b->to != nullptr) mix = mixed(*b->from, *b->to, b->part);
+                            if (prop == "visibility" && b->from != nullptr && b->to != nullptr) near = b->part <= 0 ? b->from : b->part >= 1 ? b->to : *b->from == "visible" ? b->from : b->to;
+                            if (mix || near != nullptr) others[prop] = mix ? *mix : *near;
+                        }
+                    }
+            }
+            size_t own = 0;
+            if (!apart.empty()) {
+                litehtml::length_vector all;
+                for (const char *prop : {"translate", "rotate", "scale"}) all.insert(all.end(), apart[prop].begin(), apart[prop].end());
+                own = all.size();
+                const auto &rest = transform ? *transform : css.own_transform();
+                all.insert(all.end(), rest.begin(), rest.end());
+                transform = std::move(all);
+            }
+            const float was = css.get_opacity();
+            const auto had = css.shown_transform();
+            const bool moves = css.in_motion(), had_motion = css.has_motion(), was_held = css.held();
+            if (css.move(opacity, transform, own, !active)) lay_out = true;
+            if (active) resting_ = false;
+            const auto &have = css.shown_transform();
+            const bool same = moves == css.in_motion() && had.size() == have.size() &&
+                              std::equal(had.begin(), had.end(), have.begin(), [](const auto &x, const auto &y) { return x.val() == y.val() && x.units() == y.units(); });
+            if ((was != css.get_opacity() || !same) && (fresh || !active || in_sight(el))) differs = true, again_.insert(el);
+            if (had_motion != css.has_motion()) {
+                if (css.animation() == nullptr) restack = true;
+                again_all_ = true;
+            }
+            if (was_held != css.held()) again_all_ = true;
+            std::string all;
+            for (const auto &[prop, v] : others) all += prop + ":" + v + ";";
+            if (all != m.others) {
+                m.others = all;
+                attrs.push_back({el, "lwv-animated", all.empty() ? std::nullopt : std::optional<std::string>(all)});
+            }
+            m.set = opacity || transform || !all.empty();
+            ++it;
+        }
+        if (!attrs.empty()) {
+            bool changed = false;
+            std::vector<litehtml::element::ptr> remake;
+            const bool noted = !doc_->m_transitions.empty();
+            doc_->change_attributes(attrs, true, [](const litehtml::position &) {}, changed, remake);
+            if (!noted) doc_->m_transitions.clear();
+            differs = differs || changed;
+        }
+        if (lay_out) {
+            doc_->invalidate_layout_cache();
+            doc_->render(width_);
+            ++page_.stats.layouts;
+            differs = again_all_ = true;
+        } else if (restack && doc_->root_render()) {
+            doc_->root_render()->restack(doc_->root_render());
+            differs = true;
+        }
+        if (!attrs.empty()) again_all_ = true;
+        if (differs) ++looks_version_;
+        return differs;
+    }
+    // Whether something is to be drawn anew as time goes by.
+    bool moves(double now) {
+        if (scripted_seen_ == frame_->scripted_version && (moved_.empty() || resting_)) return false;
+        resting_ = true;  // (until move_all() finds one that goes on)
+        return move_all(now, false);
+    }
+    bool resting_ = true;
+    uint64_t scripted_seen_ = 0;
 
     // Every element takes its font again; its page is then to be laid out.
     void fonts_changed() {
@@ -699,6 +1099,7 @@ class View : public litehtml::document_container {
         origin_ = litehtml::position(x, y, 0, 0);
         anchors_ = {anchor};
         stick_of_.clear();
+        drawn_.clear(), again_.clear(), again_all_ = false;
         opacity_ = {opacity};
         const auto saved = frame_clip_;
         frame_clip_ = clip;
@@ -919,7 +1320,7 @@ class View : public litehtml::document_container {
         std::array<litehtml::pointF, 4> at;
         bool any = false;
         for (auto ri = it->second->get_render_item(); ri; ri = ri->is_viewport_fixed() ? nullptr : ri->parent()) {
-            std::array<float, 6> m;
+            std::array<float, 8> m;
             if (!ri->shape_matrix(m)) continue;
             if (!any)
                 for (size_t i = 0; i < 4; ++i) at[i] = litehtml::pointF(static_cast<float>(r[0] + (i & 1 ? r[2] : 0)), static_cast<float>(r[1] + (i & 2 ? r[3] : 0)));
@@ -928,7 +1329,7 @@ class View : public litehtml::document_container {
             const float ox = p.x + m[4], oy = p.y + m[5];
             for (auto &q : at) {
                 const float x = q.x - ox, y = q.y - oy;
-                q.x = ox + m[0] * x + m[2] * y, q.y = oy + m[1] * x + m[3] * y;
+                q.x = ox + m[0] * x + m[2] * y + m[6], q.y = oy + m[1] * x + m[3] * y + m[7];
             }
         }
         if (!any) return;
@@ -1066,18 +1467,18 @@ class View : public litehtml::document_container {
         set("line-height", c.line_height().css_value.is_predefined() ? "normal" : px(static_cast<double>(c.line_height().computed_value)));
         set("text-align", c.get_text_align() == litehtml::text_align_left ? "start" : word(litehtml::text_align_strings, c.get_text_align()));
         {
-            const auto &steps = c.get_transform(), &origin = c.get_transform_origin();
+            const auto &steps = c.shown_transform(), &origin = c.get_transform_origin();
             const litehtml::pixel_t w = ri ? ri->content_width() : litehtml::pixel_t(0), h = ri ? ri->content_height() : litehtml::pixel_t(0);
             constexpr size_t step = litehtml::css_properties::transform_step;
             std::array<double, 6> m{1, 0, 0, 1, 0, 0};
-            for (size_t i = c.get_transform_own(); i + step <= steps.size(); i += step) {
+            for (size_t i = c.shown_transform_own(); i + step <= steps.size(); i += step) {
                 const double x = static_cast<float>(steps[i].calc_percent(w)), y = static_cast<float>(steps[i + 1].calc_percent(h));
                 const double sa = steps[i + 2].val(), sb = steps[i + 3].val(), sc = steps[i + 4].val(), sd = steps[i + 5].val();
                 m = {m[0] * sa + m[2] * sb, m[1] * sa + m[3] * sb, m[0] * sc + m[2] * sd, m[1] * sc + m[3] * sd, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]};
             }
             std::string all;
             for (double v : m) all += (all.empty() ? "matrix(" : ", ") + number(std::abs(v) < 5e-7 ? 0 : v);
-            set("transform", steps.size() > c.get_transform_own() ? all + ")" : "none");
+            set("transform", steps.size() > c.shown_transform_own() ? all + ")" : "none");
             set("transform-origin", px(origin.size() == 2 ? static_cast<float>(origin[0].calc_percent(w)) : static_cast<float>(w) / 2) + " " +
                                         px(origin.size() == 2 ? static_cast<float>(origin[1].calc_percent(h)) : static_cast<float>(h) / 2));
         }
@@ -1998,7 +2399,7 @@ class View : public litehtml::document_container {
     }
     // transform: what was drawn between push_transform and pop_transform is scaled as it is when it is only that, else
     // drawn on a bitmap, turned (videos and canvases keep their boxes' bounds).
-    void push_transform(litehtml::uint_ptr, const std::array<float, 6> &matrix, const std::array<const litehtml::clipping *, 4> &outer) override {
+    void push_transform(litehtml::uint_ptr, const std::array<float, 8> &matrix, const std::array<const litehtml::clipping *, 4> &outer) override {
         shapes_.push_back({out_ != nullptr ? out_->size() : 0, matrix, outer, frame_clip_});
     }
     void pop_transform(litehtml::uint_ptr) override {
@@ -2006,11 +2407,105 @@ class View : public litehtml::document_container {
         const Shape s = shapes_.back();
         shapes_.pop_back();
         if (out_ == nullptr || s.start >= out_->size()) return;
-        std::vector<Op> ops(std::make_move_iterator(out_->begin() + static_cast<std::ptrdiff_t>(s.start)), std::make_move_iterator(out_->end()));
-        out_->resize(s.start);
-        const auto [a, b, c, d, ox, oy] = s.matrix;
+        shape(s, take_from(s.start));
+    }
+    std::vector<Op> take_from(size_t start) {
+        std::vector<Op> ops(std::make_move_iterator(out_->begin() + static_cast<std::ptrdiff_t>(start)), std::make_move_iterator(out_->end()));
+        out_->resize(start);
+        return ops;
+    }
+    // One in motion: what it draws is kept as it is laid out, and drawn as it is now; the next step takes it from there
+    // (draw_again) when nothing around it does something to it as well.
+    void push_motion(litehtml::uint_ptr, const litehtml::element::ptr &el, const std::array<float, 8> &matrix, float opacity,
+                     const std::array<const litehtml::clipping *, 4> &outer) override {
+        const bool alone = frame_ == page_.b.main && in_motion_.empty() && shapes_.empty() && masks_.empty() && filters_.empty() && this->opacity() >= 1;
+        in_motion_.push_back({el, opacity, alone});
+        shapes_.push_back({out_ != nullptr ? out_->size() : 0, matrix, outer, frame_clip_});
+        opacity_.push_back(this->opacity());
+    }
+    void pop_motion(litehtml::uint_ptr) override {
+        if (in_motion_.empty() || shapes_.empty()) return;
+        const auto m = in_motion_.back();
+        const Shape s = shapes_.back();
+        in_motion_.pop_back();
+        shapes_.pop_back();
+        opacity_.pop_back();
+        if (out_ == nullptr) return;
+        std::vector<Op> ops = take_from(std::min(s.start, out_->size()));
+        if (m.alone) {
+            Drawn d;
+            d.el = m.el;
+            d.start = s.start;
+            d.anchor = anchors_.back();
+            d.within = s.frame ? *s.frame : Box{-1e9f, -1e9f, 2e9f, 2e9f};
+            bool seen = true;
+            for (const litehtml::clipping *cl = s.outer[0]; cl != nullptr && seen; cl = cl->parent()) {
+                Box r = box_of(cl->pos());
+                if (!cl->clips_x()) r.x = -1e9f, r.w = 2e9f;
+                if (!cl->clips_y()) r.y = -1e9f, r.h = 2e9f;
+                seen = intersect(d.within, r);
+                for (float v : cl->clips_x() && cl->clips_y() ? round_of(cl->pos(), cl->radius()).r : std::array<float, 8>{}) d.round = d.round || v >= 1;
+            }
+            d.seen = seen;
+            d.at = {s.matrix[4], s.matrix[5]};
+            d.ops = ops;
+            fade(ops, m.opacity);
+            if (m.opacity > 0) shape(s, std::move(ops));
+            d.count = out_->size() - s.start;
+            drawn_.push_back(std::move(d));
+            return;
+        }
+        fade(ops, m.opacity);
+        if (m.opacity > 0) shape(s, std::move(ops));
+    }
+    static void fade(std::vector<Op> &ops, float opacity) {
+        if (opacity >= 1) return;
+        for (Op &op : ops) op.color.a = static_cast<uint8_t>(std::lround(static_cast<float>(op.color.a) * opacity));
+    }
+    // The elements that moved since `ops` was recorded, drawn as they are now in their places in it. False: record it all.
+    bool draw_again(std::vector<Op> &ops) {
+        if (again_all_) return false;
+        for (const auto &el : again_)
+            if (std::none_of(drawn_.begin(), drawn_.end(), [&](const Drawn &d) { return d.el == el && !d.round; })) return false;
+        std::ptrdiff_t more = 0;
+        for (Drawn &d : drawn_) {
+            d.start = static_cast<size_t>(static_cast<std::ptrdiff_t>(d.start) + more);
+            if (again_.count(d.el) == 0) continue;
+            if (d.start + d.count > ops.size()) return false;
+            const auto ri = d.el->get_render_item();
+            Shape s{0, {1, 0, 0, 1, 0, 0, 0, 0}, {nullptr, nullptr, nullptr, nullptr}, d.within};
+            if (!ri) return false;
+            ri->shape_matrix(s.matrix);
+            s.matrix[4] = d.at[0], s.matrix[5] = d.at[1];
+            const float opacity = d.el->css().get_opacity();
+            std::vector<Op> now;
+            if (opacity > 0 && d.seen) {
+                std::vector<Op> raw = d.ops;
+                fade(raw, opacity);
+                out_ = &now;
+                anchors_ = {d.anchor};
+                opacity_ = {1};
+                const auto saved = frame_clip_;
+                frame_clip_ = d.within;
+                shape(s, std::move(raw));
+                frame_clip_ = saved;
+                out_ = nullptr;
+            }
+            const auto at = ops.begin() + static_cast<std::ptrdiff_t>(d.start);
+            const size_t same = std::min(d.count, now.size());
+            std::move(now.begin(), now.begin() + static_cast<std::ptrdiff_t>(same), at);
+            if (now.size() < d.count) ops.erase(at + static_cast<std::ptrdiff_t>(same), at + static_cast<std::ptrdiff_t>(d.count));
+            else ops.insert(at + static_cast<std::ptrdiff_t>(same), std::make_move_iterator(now.begin() + static_cast<std::ptrdiff_t>(same)), std::make_move_iterator(now.end()));
+            more += static_cast<std::ptrdiff_t>(now.size()) - static_cast<std::ptrdiff_t>(d.count);
+            d.count = now.size();
+        }
+        return true;
+    }
+    template <class How>  // (a Shape)
+    void shape(const How &s, std::vector<Op> ops) {
+        const auto [a, b, c, d, ox, oy, tx, ty] = s.matrix;
         if (std::abs(a * d - b * c) < 1e-5f) return;  // nothing is left of it
-        const float ma = a, mb = b, mc = c, md = d, mx = ox - a * ox - c * oy, my = oy - b * ox - d * oy;
+        const float ma = a, mb = b, mc = c, md = d, mx = ox - a * ox - c * oy + tx, my = oy - b * ox - d * oy + ty;
         const auto bounds = [&](const Box &q) {
             float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
             for (int i = 0; i < 4; ++i) {
@@ -2487,6 +2982,7 @@ class View : public litehtml::document_container {
     mutable std::unordered_map<lxb_dom_node_t *, int> root_tree_;     // of the shadow roots, for the build at hand
     std::set<std::pair<int, int>> styled_;                            // the style elements put in, by tree and place
     void gather_faces();
+    std::map<std::string, std::shared_ptr<const Keyframes>> keyframes_;
     std::vector<FaceRule> faces_;  // the document's @font-face rules, as last built
     uint64_t faces_sig_ = 0;
     bool pointer_in_ = false;  // at the last sync_pointer()
@@ -2809,11 +3305,29 @@ class View : public litehtml::document_container {
     std::vector<MaskScope> masks_;
     struct Shape {
         size_t start;                                    // where in the list it began
-        std::array<float, 6> matrix;
+        std::array<float, 8> matrix;
         std::array<const litehtml::clipping *, 4> outer;  // the clippings around it
         std::optional<Box> frame;
     };
     std::vector<Shape> shapes_;
+    struct InMotion {
+        litehtml::element::ptr el;
+        float opacity;
+        bool alone;
+    };
+    std::vector<InMotion> in_motion_;
+    struct Drawn {
+        litehtml::element::ptr el;
+        size_t start = 0, count = 0;  // in the page's list
+        std::vector<Op> ops;          // as it is laid out, not faded
+        Anchor anchor;
+        Box within;                   // what clips it
+        std::array<float, 2> at{};    // the point it turns about
+        bool seen = true, round = false;
+    };
+    std::vector<Drawn> drawn_;
+    std::set<litehtml::element::ptr> again_;  // moved since then
+    bool again_all_ = false;
     std::vector<std::pair<size_t, std::string>> filters_;  // where in the list each began, and its value
     Color background_{255, 255, 255, 255};
     std::string title_;
@@ -2907,6 +3421,7 @@ void View::build() {
 // The @font-face rules of the document's style sheets, before any element asks for its font.
 void View::gather_faces() {
     faces_.clear();
+    keyframes_.clear();
     std::set<std::string> seen;
     std::function<void(const std::string &, const std::string &, const std::string &)> sheet = [&](const std::string &key, const std::string &css, const std::string &base) {
         if (!seen.insert(key).second || seen.size() > 256) return;
@@ -2916,9 +3431,10 @@ void View::gather_faces() {
         for (const std::string &u : now->imports)
             if (auto it = page_.css.find(u); it != page_.css.end()) sheet(u, it->second, u);
         faces_.insert(faces_.end(), now->faces.begin(), now->faces.end());
+        for (const auto &[name, k] : now->keyframes) keyframes_[name] = k;  // (the last one of a name)
     };
     auto inlined = [&](const std::string &css) {
-        if (css.find("@font-face") != std::string::npos || css.find("@import") != std::string::npos) sheet(frame_->base_url + "\n" + css, css, frame_->base_url);
+        if (css.find("@font-face") != std::string::npos || css.find("keyframes") != std::string::npos || css.find("@import") != std::string::npos) sheet(frame_->base_url + "\n" + css, css, frame_->base_url);
     };
     std::vector<lxb_dom_node_t *> stack{lxb_dom_interface_node(frame_->doc)};
     while (!stack.empty()) {
@@ -5042,7 +5558,7 @@ Page::~Page() {
 void Page::Impl::lay_out_for_script(Frame *f, lxb_dom_node_t *asked) {
     if (in_script || f == nullptr || f->doc == nullptr || b.main == nullptr || b.main->doc == nullptr) return;
     auto v = views.find(f);
-    const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && seen_focus == b.focus_version && !relayout && v != views.end();
+    const bool current = seen_epoch == b.epoch && seen_dom == b.dom_version && seen_focus == b.focus_version && !relayout && v != views.end() && !v->second->to_show();
     if (asked != nullptr && ++asked_boxes[asked] > kAsked) asked = nullptr;
     if (current) return;
     const auto t0 = std::chrono::steady_clock::now();
@@ -5132,6 +5648,22 @@ bool Page::update() {
             for (auto &[f, v] : p.views)
                 if (v->sync_focus()) p.rerecord = true;
     }
+    bool moved = false;
+    if (p.seen_dom == p.b.dom_version && !p.relayout)
+        for (auto &[f, v] : p.views)
+            if ((!p.in_script || v->to_show()) && v->moves(static_cast<double>(p.b.now_ms()))) (f == p.b.main ? moved : p.rerecord) = true;
+    if (moved && !p.rerecord && !nears_edge()) {
+        DisplayList dl = *display_list();
+        dl.ops.resize(std::min(dl.ops.size(), p.page_ops));
+        if (p.view(p.b.main)->draw_again(dl.ops)) {
+            p.page_ops = dl.ops.size();
+            p.draw_list(dl);
+            p.publish(std::move(dl));
+            ++p.stats.updates;
+            return true;
+        }
+    }
+    p.rerecord = p.rerecord || moved;
     bool slides = false;  // only what is near the screen is another part of the same page
     if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord) slides = nears_edge();
     if (p.seen_dom == p.b.dom_version && !p.relayout && !p.rerecord && !slides) {

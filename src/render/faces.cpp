@@ -158,7 +158,47 @@ void read_face(const std::string &block, const std::function<std::string(const s
     if (!f.family.empty() && !f.sources.empty()) out.push_back(std::move(f));
 }
 
+void read_keyframes(const std::string &block, Keyframes &out) {
+    for (size_t i = 0; i < block.size();) {
+        const size_t open = block.find('{', i);
+        if (open == std::string::npos) break;
+        size_t k = open + 1;
+        while (k < block.size() && block[k] != '}') {
+            const size_t e = skip(block, k);
+            k = e != k ? e : k + 1;
+        }
+        Keyframes::Frame f;
+        for (const std::string &d : split(block.substr(open + 1, k - open - 1), ';')) {
+            const size_t colon = d.find(':');
+            if (colon == std::string::npos) continue;
+            std::string name = trim(d.substr(0, colon)), value = trim(d.substr(colon + 1));
+            if (name.rfind("--", 0) != 0) name = lower(name);
+            if (name.rfind("-webkit-", 0) == 0) name.erase(0, 8);
+            if (value.find('!') != std::string::npos) continue;  // (!important is not for here)
+            if (name == "animation-timing-function") f.easing = lower(value);
+            else if (!value.empty()) f.values.emplace_back(std::move(name), std::move(value));
+        }
+        for (std::string at : split(block.substr(i, open - i), ',')) {
+            at = lower(at);
+            char *end = nullptr;
+            const double v = std::strtod(at.c_str(), &end);
+            if (at == "from" || at == "to") f.at = at == "to" ? 1 : 0;
+            else if (end != at.c_str() && *end == '%' && v >= 0 && v <= 100) f.at = v / 100;
+            else continue;
+            out.frames.push_back(f);
+        }
+        i = k + 1;
+    }
+    std::stable_sort(out.frames.begin(), out.frames.end(), [](const auto &a, const auto &b) { return a.at < b.at; });
+}
+
 }  // namespace
+
+Keyframes parse_keyframes(const std::string &block) {
+    Keyframes k;
+    read_keyframes(block, k);
+    return k;
+}
 
 std::string FaceRule::source_key() const {
     std::string k;
@@ -186,6 +226,22 @@ SheetScan scan_sheet(const std::string &css, const std::function<std::string(con
                 k = e != k ? e : k + 1;
             }
             read_face(css.substr(from + 1, k - from - 1), resolve, out.faces);
+            i = k;
+        } else if (const size_t w = lower(css.substr(i, 18)) == "@-webkit-keyframes" ? 18 : lower(css.substr(i, 10)) == "@keyframes" ? 10 : 0; w != 0) {
+            const size_t from = css.find('{', i);
+            if (from == std::string::npos) break;
+            size_t k = from + 1;
+            for (int depth = 1; k < css.size() && depth > 0;) {
+                const size_t e = skip(css, k);
+                if (e != k) { k = e; continue; }
+                depth += css[k] == '{' ? 1 : css[k] == '}' ? -1 : 0;
+                ++k;
+            }
+            auto rule = std::make_shared<Keyframes>();
+            read_keyframes(css.substr(from + 1, k - from - 2), *rule);
+            const std::string name = unquote(css.substr(i + w, from - i - w));
+            const bool known = w == 18 && std::any_of(out.keyframes.begin(), out.keyframes.end(), [&](const auto &x) { return x.first == name; });
+            if (!name.empty() && !known) out.keyframes.emplace_back(name, std::move(rule));
             i = k;
         } else if (css.size() - i > 7 && lower(css.substr(i, 7)) == "@import") {
             size_t k = i + 7;

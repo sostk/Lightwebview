@@ -254,7 +254,7 @@ enum Native {
     N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
-    N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER,
+    N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER, N_ANIMATE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
     N_CLONE, N_CLASS_ID, N_WINDOW_POST, N_BROADCAST, N_PORT_NEW, N_PORT_POST, N_PORT_START, N_PORT_CLOSE, N_PORT_MOVE, N_PORT_TAKE, N_WORKER_START, N_WORKER_POST, N_WORKER_END, N_WORKER_REPLY, N_IMPORT_SCRIPT,
@@ -1437,6 +1437,26 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             for (uint32_t i = 0; i < 4; ++i) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, r[i]));
             return a;
         }
+        case N_ANIMATE: {  // (element, id, keyframes or null: no more, timing list, how far it is in ms, paused)
+            lxb_dom_node_t *n = argc > 1 ? node_of(b, argv[0]) : nullptr;
+            Frame *of = n != nullptr ? frame_of_node(n) : nullptr;
+            int32_t id = 0;
+            if (of == nullptr || JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_UNDEFINED;
+            std::erase_if(of->scripted, [&](const Frame::Scripted &s) { return s.id == id && s.node == n; });
+            ++of->scripted_version;
+            if (argc < 6 || JS_IsNull(argv[2])) return JS_UNDEFINED;
+            double at = 0;
+            JS_ToFloat64(ctx, &at, argv[4]);
+            Frame::Scripted s{n, id, arg(2), {}, 0, JS_ToBool(ctx, argv[5]) != 0, at};
+            for (uint32_t i = 0; i < 6; ++i) {
+                JSValue v = JS_GetPropertyUint32(ctx, argv[3], i);
+                s.timing.push_back(js_string(ctx, v));
+                JS_FreeValue(ctx, v);
+            }
+            s.began = static_cast<double>(b->now_ms()) - s.paused_at;
+            of->scripted.push_back(std::move(s));
+            return JS_UNDEFINED;
+        }
         case N_SET_LAYER: {  // (element, 0 none, 1 modal dialog, 2 popover)
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             Frame *of = frame_of_node(n);
@@ -1568,6 +1588,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("visibleBox", 2, native, N_VISIBLE_BOX),
     JS_CFUNC_MAGIC_DEF("wheelListened", 0, native, N_WHEEL_LISTENED),
     JS_CFUNC_MAGIC_DEF("setLayer", 2, native, N_SET_LAYER),
+    JS_CFUNC_MAGIC_DEF("animate", 6, native, N_ANIMATE),
     JS_CFUNC_DEF("list", 4, new_list),
     JS_CFUNC_DEF("listLength", 0, list_length),
 };
@@ -2264,6 +2285,7 @@ void Browser::Impl::teardown(Frame *f) {
     f->carets.clear();
     f->focused = f->hovered = f->pressed = nullptr;
     f->layers.clear();
+    f->scripted.clear();
     f->imports.clear();
     f->modules = std::make_shared<ModuleLoads>();
     f->scopes.clear();

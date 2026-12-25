@@ -214,6 +214,18 @@ struct Frame {
         bool modal;
     };
     std::vector<Layer> layers;
+    // element.animate(): the prelude keeps their time, whoever draws the page shows them (motion.hpp).
+    struct Scripted {
+        lxb_dom_node_t *node;
+        int id;
+        std::string keyframes;            // as in an @keyframes rule
+        std::vector<std::string> timing;  // as animation-duration, -delay, -timing-function (of all of it), ...
+        double began = 0;                 // ms
+        bool paused = false;
+        double paused_at = 0;
+    };
+    std::vector<Scripted> scripted;
+    uint64_t scripted_version = 0;
     // <script type="importmap">: what import specifiers stand for ("" : nothing, the import fails), longest first.
     // For the modules of a scope (a URL, or all below it) before those for all.
     using Specifiers = std::vector<std::pair<std::string, std::string>>;

@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>What moves, drawn piece by piece: it all jumps after three seconds</title>
+<style>body{margin:0;font:18px sans-serif;background:#fff}.b{position:relative;float:left;width:220px;height:140px;margin:10px;background:#eef;overflow:hidden}.b.o{overflow:visible}.b.r{border-radius:40px}
+.m{position:absolute;left:20px;top:30px;width:100px;height:60px;background:#07c;color:#fff;animation:150s steps(3,end) -97s infinite}
+@keyframes s{to{transform:translateX(180px)}}@keyframes f{from{opacity:1}to{opacity:.1}}@keyframes t{to{transform:rotate(135deg)}}@keyframes g{to{transform:scale(2.5)}}@keyframes c{from{background-color:#f00;width:40px}to{background-color:#00f;width:190px}}@keyframes h{from{opacity:0}to{opacity:.9}}@keyframes d{to{transform:translateY(90px)}}
+.s{animation-name:s}.f{animation-name:f}.t{animation-name:t}.g{animation-name:g}.c{animation-name:c}.h{animation-name:h}.d{animation-name:d}
+.over{position:absolute;left:60px;top:50px;width:40px;height:40px;background:#fa0}.p::after{content:"";position:absolute;left:10px;top:10px;width:50px;height:50px;background:#a0a;animation:s 150s steps(3,end) -97s infinite}
+</style>
+<div class=b><div class="m s">slides</div></div><div class=b><div class="m f">fades <b>out</b></div></div><div class=b><div class="m t">turns</div></div><div class=b><div class="m g">grows</div></div><div class=b><div class="m c">width</div></div>
+<div class=b><div class="m h">fades in</div></div><div class=b><div class="m s">under</div><div class=over></div></div><div class="b p"></div><div class="b r"><div class="m s" style="left:0;top:0">round</div></div><div class=b><div class="m d">out<div class="m s" style="top:30px;background:#0a4">in</div></div></div>
+<div class="b o"><div class="m s f" style="animation-name:s,f">both</div></div><div class=b><div class=m style="animation-name:s"><img width=40 height=40 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Ccircle cx='20' cy='20' r='18' fill='red'/%3E%3C/svg%3E"></div></div>

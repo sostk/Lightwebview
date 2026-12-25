@@ -695,7 +695,6 @@
   value(E, 'focus', function () { if (focusable(this)) focusTo(this); });
   value(E, 'blur', function () { if (focusedEl === this) focusTo(null); });
   value(E, 'requestFullscreen', function () { return Promise.resolve(); });
-  value(E, 'animate', function () { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; });
   // What a click does when nothing prevented it.
   // Focus: what the remote moves between (links, buttons, form controls, tabindex), document.activeElement.
   const focusable = (el) => {
@@ -7053,7 +7052,120 @@
       const r = this.getBoundingClientRect();
       if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) this.scrollIntoView({ block: center ? 'center' : 'nearest', inline: center ? 'center' : 'nearest' });
     });
-    if (!E.getAnimations) { value(E, 'getAnimations', () => []); value(D, 'getAnimations', () => []); }
+    // Web Animations: element.animate(). Their time is kept here; what they show is drawn natively (native.animate).
+    let animationIds = 0;
+    const running = new Set(), kebab = (k) => (k === 'cssFloat' ? 'float' : k === 'cssOffset' ? 'offset' : k.startsWith('--') ? k : k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+    const frameList = (given) => {
+      if (given === null || given === undefined) return [];
+      if (typeof given[Symbol.iterator] === 'function') return [...given].map((f) => { const o = {}; for (const k in f) o[k] = k === 'offset' ? f[k] : String(f[k]); return o; });
+      const by = {}, out = [];
+      for (const k of Object.keys(given)) by[k] = Array.isArray(given[k]) ? given[k] : [given[k]];
+      for (const k of Object.keys(by)) {
+        if (k === 'offset' || k === 'easing' || k === 'composite') continue;
+        by[k].forEach((v, i, all) => {
+          const offset = by.offset && by.offset[i] != null ? by.offset[i] : all.length === 1 ? 1 : i / (all.length - 1);
+          let f = out.find((x) => x.offset === offset);
+          if (!f) out.push(f = { offset, easing: by.easing ? by.easing[i % by.easing.length] : 'linear' });
+          f[k] = String(v);
+        });
+      }
+      return out.sort((a, b) => a.offset - b.offset);
+    };
+    const spread = (frames) => {  // offsets not given: evenly between those that are
+      const n = frames.length;
+      if (n && frames[n - 1].offset == null) frames[n - 1].offset = 1;
+      if (n > 1 && frames[0].offset == null) frames[0].offset = 0;
+      for (let i = 1; i < n; i++) {
+        if (frames[i].offset != null) continue;
+        let j = i; while (frames[j].offset == null) j++;
+        for (let k = i; k < j; k++) frames[k].offset = frames[i - 1].offset + (frames[j].offset - frames[i - 1].offset) * (k - i + 1) / (j - i + 1);
+      }
+      return frames;
+    };
+    class KeyframeEffect {
+      constructor(target, keyframes, options) {
+        if (typeof options === 'number') options = { duration: options };
+        const o = options || {}, d = o.duration === undefined || o.duration === 'auto' ? 0 : +o.duration;
+        if (!(d >= 0)) throw new TypeError(`Failed to execute 'animate' on 'Element': duration must be non-negative or auto`);
+        this.target = target; this.composite = o.composite || 'replace'; this.pseudoElement = o.pseudoElement || null;
+        value(this, '_frames', spread(frameList(keyframes)));
+        value(this, '_t', { delay: +o.delay || 0, endDelay: +o.endDelay || 0, fill: o.fill || 'auto', iterationStart: 0, iterations: o.iterations === undefined ? 1 : +o.iterations, duration: d, direction: o.direction || 'normal', easing: o.easing || 'linear' });
+      }
+      getTiming() { return { ...this._t }; }
+      getComputedTiming() { const t = this._t, a = t.duration * t.iterations || 0; return { ...t, fill: t.fill === 'auto' ? 'none' : t.fill, activeDuration: a, endTime: Math.max(0, t.delay + a + t.endDelay) }; }
+      updateTiming(t) { Object.assign(this._t, t); if (this._of) this._of._show(); }
+      getKeyframes() { return this._frames.map((f) => ({ composite: 'auto', easing: 'linear', computedOffset: f.offset, ...f })); }
+      setKeyframes(k) { this._frames = spread(frameList(k)); if (this._of) this._of._show(); }
+    }
+    class Animation extends EventTarget {
+      constructor(effect = null, timeline = document.timeline) {
+        super();
+        this.id = ''; this.effect = effect; this.timeline = timeline; this.onfinish = this.oncancel = this.onremove = null; this.replaceState = 'active'; this.pending = false;
+        for (const [k, v] of [['_n', ++animationIds], ['_rate', 1], ['_at', null], ['_since', 0], ['_state', 'idle'], ['_timer', 0]]) value(this, k, v);
+        if (effect) value(effect, '_of', this);
+        this._promise();
+      }
+      _promise() { let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); p.catch(() => {}); value(this, 'finished', p); value(this, '_ok', ok); value(this, '_no', no); }
+      get ready() { return Promise.resolve(this); }
+      get playState() { return this._state; }
+      get playbackRate() { return this._rate; }
+      set playbackRate(r) { const at = this.currentTime; this._rate = +r; if (at !== null) this.currentTime = at; }
+      updatePlaybackRate(r) { this.playbackRate = r; }
+      get startTime() { return this._state === 'running' ? this._since : null; }
+      set startTime(v) { if (v !== null) this.currentTime = (native.now() - v) * this._rate; }
+      get currentTime() { return this._state === 'running' ? this._at + (native.now() - this._since) * this._rate : this._at; }
+      set currentTime(v) { if (v === null) return; this._at = +v; this._since = native.now(); if (this._state === 'finished') this._go('running'); else if (this._state === 'idle') this._go('paused'); else this._go(this._state); }
+      _end() { return this.effect ? this.effect.getComputedTiming().endTime : 0; }
+      _go(state) {
+        this._state = state; clearTimeout(this._timer);
+        if (state === 'running') {
+          const left = (this._rate < 0 ? this.currentTime : this._end() - this.currentTime) / Math.abs(this._rate || 1e-9);
+          if (left < 2 ** 31) this._timer = setTimeout(() => this._done(), Math.max(0, left));
+        }
+        if (state === 'idle') running.delete(this); else running.add(this);
+        this._show();
+      }
+      _show() {
+        const e = this.effect, el = e && e.target;
+        if (!(el instanceof Element) || e.pseudoElement) return;
+        const t = e._t, over = this._state === 'finished', keeps = t.fill === 'forwards' || t.fill === 'both';
+        if (this._state === 'idle' || (over && !keeps)) { native.animate(el, this._n, null); return; }
+        const text = e._frames.map((f) => `${f.offset * 100}%{` + Object.keys(f).filter((k) => k !== 'offset' && k !== 'composite' && k !== 'computedOffset').map((k) => (k === 'easing' ? `animation-timing-function:${f[k]}` : `${kebab(k)}:${f[k]}`)).join(';') + '}').join('');
+        const back = this._rate < 0, r = Math.abs(this._rate) || 1e-9, flip = { normal: 'reverse', reverse: 'normal', alternate: 'alternate-reverse', 'alternate-reverse': 'alternate' };
+        const twice = t.duration * 2, ends = this._end() < Infinity;  // (an endless one backwards: the same place in its rounds)
+        const at = !back ? this.currentTime : ends ? this._end() - this.currentTime : twice - (this.currentTime - t.delay) % twice + t.delay;
+        native.animate(el, this._n, text, [t.duration / r, t.delay / r, t.easing, t.iterations, back ? flip[t.direction] || 'reverse' : t.direction, t.fill === 'auto' ? 'none' : t.fill], at / r, this._state !== 'running' && !over);
+      }
+      _done() {
+        if (this._state === 'finished') return;
+        this._at = this._rate < 0 ? 0 : this._end(); this._go('finished');
+        if (!/^(forwards|both)$/.test(this.effect ? this.effect._t.fill : '')) running.delete(this);
+        this._ok(this);
+        queueMicrotask(() => this._tell('finish'));
+      }
+      _tell(type) { const ev = new Event(type); ev.currentTime = this._at; ev.timelineTime = native.now(); dispatch(this, ev); }
+      play() {
+        if (this._state === 'running') return;
+        if (this._state === 'finished') { this._promise(); this._at = null; }
+        if (this._at === null || this._at < 0 || (this._rate < 0 ? this._at === 0 : this._at >= this._end())) this._at = this._rate < 0 ? this._end() : 0;
+        this._since = native.now(); this._go('running');
+      }
+      pause() { if (this._state === 'paused') return; this._at = this.currentTime || 0; this._go('paused'); }
+      finish() { this._done(); }
+      cancel() { if (this._state === 'idle') return; this._at = null; this._go('idle'); this._no(new DOMException('The user aborted a request.', 'AbortError')); this._promise(); this._tell('cancel'); }
+      reverse() { const at = this.currentTime; this._rate = -this._rate; if (this._state === 'finished') this._promise(); this._at = at === null ? (this._rate < 0 ? this._end() : 0) : Math.min(at, this._end()); this._since = native.now(); this._go('running'); }
+      commitStyles() { const el = this.effect && this.effect.target; if (!el) return; const c = getComputedStyle(el); for (const f of this.effect._frames) for (const k of Object.keys(f)) if (!/^(offset|easing|composite|computedOffset)$/.test(k)) el.style.setProperty(kebab(k), c.getPropertyValue(kebab(k))); }
+      persist() { this.replaceState = 'persisted'; }
+    }
+    W('KeyframeEffect', KeyframeEffect); W('Animation', Animation);
+    define(D, 'timeline', () => ({ get currentTime() { return native.now(); } }));
+    value(E, 'animate', function animate(keyframes, options) {
+      const a = new Animation(new KeyframeEffect(this, keyframes, options)); a.id = options && typeof options === 'object' && options.id || '';
+      a.play();
+      return a;
+    });
+    value(E, 'getAnimations', function (o) { return [...running].filter((a) => a.effect && (a.effect.target === this || (o && o.subtree && this.contains(a.effect.target)))); });
+    value(D, 'getAnimations', () => [...running]);
     if (D.caretRangeFromPoint) {
       class CaretPosition { constructor() { illegal(); } getClientRect() { const r = document.createRange(); r.setStart(this.offsetNode, this.offset); return r.getBoundingClientRect(); } }
       W('CaretPosition', CaretPosition);
@@ -7421,6 +7533,11 @@
     },
     proto: protoFor,
     media: (el, s) => mediaReport(el, s),
+    // [element, event, animation or property, seconds, pseudo-element]
+    motion([el, type, name, elapsedTime, pseudoElement]) {
+      const init = { bubbles: true, cancelable: false, elapsedTime, pseudoElement };
+      dispatch(el, type[0] === 't' ? new TransitionEvent(type, { ...init, propertyName: name }) : new AnimationEvent(type, { ...init, animationName: name }));
+    },
     slots() {
       Promise.resolve().then(() => {
         const changed = [];

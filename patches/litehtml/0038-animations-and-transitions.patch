@@ -1,0 +1,640 @@
+animation and transition as the styles say them, for whoever runs them; an element in motion shows another opacity and transform without a layout
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -59,6 +59,22 @@
+         size_t                  m_transform_own = 0; // where transform's own begin, after translate, rotate and scale
+         length_vector           m_transform_origin; // x, y; empty: the middle
+         std::string             m_backface;         // "hidden" or nothing
++        // Animations and transitions, which whoever draws the page runs (document_container knows the time).
++        // moves: the longhands' lists as written, by animation-name...; empty for nearly all elements.
++        std::shared_ptr<const std::vector<std::string>> m_animation, m_transition;
++        // What one shows now in place of the style's own opacity and transform. held: it stays so, and is laid out
++        // (a transform in motion is only drawn).
++        struct motion
++        {
++            std::optional<float>         opacity;
++            std::optional<length_vector> transform;
++            size_t                       own  = 0; // where transform's own begin, as m_transform_own
++            bool                         held = false;
++        };
++        std::shared_ptr<motion> m_motion;
++        float                   m_own_opacity = 1.0f; // the style's
++        length_vector           m_own_transform;
++        bool                    m_computed = false;
+         vertical_align          m_vertical_align = va_baseline;
+         element_float           m_float          = float_none;
+         element_clear           m_clear          = clear_none;
+@@ -249,6 +265,48 @@
+         {
+             return m_transform_origin;
+         }
++        const std::vector<std::string>* animation() const
++        {
++            return m_animation.get();
++        }
++        const std::vector<std::string>* transition() const
++        {
++            return m_transition.get();
++        }
++        // The transform it is drawn with now; get_transform() is the one it is laid out with.
++        const length_vector& shown_transform() const
++        {
++            return m_motion && m_motion->transform ? *m_motion->transform : m_transform;
++        }
++        bool has_motion() const
++        {
++            return m_motion != nullptr;
++        }
++        bool held() const
++        {
++            return m_motion && m_motion->held;
++        }
++        bool in_motion() const
++        {
++            return m_motion && m_motion->transform && !m_motion->held;
++        }
++        float own_opacity() const
++        {
++            return m_own_opacity;
++        }
++        const length_vector& own_transform() const
++        {
++            return m_own_transform;
++        }
++        // Null values: as the style says. True when it has to be laid out again for it.
++        bool move(const std::optional<float>& opacity, const std::optional<length_vector>& transform, size_t own,
++                  bool held);
++        size_t shown_transform_own() const
++        {
++            return m_motion && m_motion->transform ? m_motion->own : m_transform_own;
++        }
++        // The steps of a transform property's text, for an element of this style.
++        length_vector transform_steps(const html_tag* el, const std::string& text) const;
+         bool backface_hidden() const
+         {
+             return !m_backface.empty();
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -129,7 +129,17 @@
+         // What is drawn between the two goes through a CSS filter (the text of the property's value).
+         // What is drawn until pop_transform is shaped by the matrix (a, b, c, d) about a point; the clippings are
+         // those around it, which are not.
+-        virtual void push_transform(litehtml::uint_ptr /*hdc*/, const std::array<float, 6>& /*matrix*/,
++        // An element in motion (css_properties::move): as push_transform, and with its opacity, which are what they
++        // are for now; nothing: it is not to be seen.
++        virtual void push_motion(litehtml::uint_ptr /*hdc*/, const litehtml::shared_ptr<element>& /*el*/,
++                                 const std::array<float, 8>& /*matrix*/, float /*opacity*/,
++                                 const std::array<const clipping*, 4>& /*outer*/)
++        {
++        }
++        virtual void pop_motion(litehtml::uint_ptr /*hdc*/)
++        {
++        }
++        virtual void push_transform(litehtml::uint_ptr /*hdc*/, const std::array<float, 8>& /*matrix*/,
+                                     const std::array<const clipping*, 4>& /*outer*/) {}
+         virtual void pop_transform(litehtml::uint_ptr /*hdc*/) {}
+         virtual void push_filter(litehtml::uint_ptr /*hdc*/, const std::string& /*filter*/) {}
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -327,6 +327,22 @@
+         std::unordered_map<string_id, std::vector<class_rule>> m_class_rules;
+         std::unordered_map<string_id, std::vector<class_rule>> m_attr_rules;
+         std::set<std::string>                                  m_content_attrs; // in content: attr(name)
++
++      public:
++        // Styled elements with animations, and those whose opacity or transform is another one now and that have
++        // transitions, with what they showed before: for whoever runs these, who takes them.
++        struct changed_look
++        {
++            litehtml::weak_ptr<element>  el;
++            std::optional<float>         opacity;
++            std::optional<length_vector> transform;
++        };
++        std::vector<litehtml::weak_ptr<element>> m_animated;
++        std::vector<changed_look>                m_transitions;
++        void note_animated(const html_tag* el);
++        void note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform);
++
++      private:
+         std::unordered_map<const css_selector*, size_t>        m_rule_ranks;
+         void                                                   index_class_rules();
+         bool         change_focus(const litehtml::shared_ptr<element>& el, bool focus_visible);
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -56,6 +56,11 @@
+         {
+             return m_classes;
+         }
++        // For whoever runs its animations
++        css_properties& css_now()
++        {
++            return *m_css;
++        }
+         const std::vector<string_id>* class_names() const override
+         {
+             return &m_classes;
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -320,7 +320,8 @@
+         bool has_transform() const;
+         // How a transform turns, scales and slants the box (a, b, c, d) and about which point, from the content box's
+         // corner; false when it only moves it, which is in pos(). back: it is seen from behind.
+-        bool shape_matrix(std::array<float, 6>& out, bool* back = nullptr) const;
++        // The last two: moved by how much, which only one in motion is (its transform is not the one laid out).
++        bool shape_matrix(std::array<float, 8>& out, bool* back = nullptr) const;
+         // A point (from the parent's content box) as it is in the box before it is shaped; false: nothing of it shows.
+         bool unshape(pixel_t& x, pixel_t& y) const;
+         bool is_viewport_fixed() const;
+@@ -919,6 +920,8 @@
+         // https://drafts.csswg.org/css-position-4/#stacking-contexts
+         bool creates_stacking_context() const;
+         // Whether this element is a stacked child of a stacking context.
++        // Which stacking context each box within is of, again: one began or ended without a layout.
++        void restack(const litehtml::shared_ptr<render_item>& stacking_parent);
+         bool is_stacked_member() const
+         {
+             return !m_stacking_context.expired();
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -155,7 +155,11 @@
+ 
+         // SVG properties are appended here for the same reason.
+         _fill_, _stroke_, _stop_color_, _stroke_width_, _stroke_dasharray_, _stroke_dashoffset_, _stroke_opacity_,
+-        _stroke_linecap_, _stroke_linejoin_, _stroke_miterlimit_, _fill_opacity_, _fill_rule_, _stop_opacity_, _text_anchor_, _dominant_baseline_, )
++        _stroke_linecap_, _stroke_linejoin_, _stroke_miterlimit_, _fill_opacity_, _fill_rule_, _stop_opacity_, _text_anchor_, _dominant_baseline_,
++
++        _animation_, _animation_name_, _animation_duration_, _animation_delay_, _animation_timing_function_,
++        _animation_iteration_count_, _animation_direction_, _animation_fill_mode_, _animation_play_state_,
++        _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -11,8 +11,100 @@
+ #define offset(member) offsetof(litehtml::css_properties, member)
+ // #define offset(func)	[](const css_properties& css) { return css.func; }
+ 
++namespace
++{
++    bool same_lengths(const litehtml::length_vector& a, const litehtml::length_vector& b)
++    {
++        return a.size() == b.size() &&
++               std::equal(a.begin(), a.end(), b.begin(), [](const litehtml::css_length& x, const litehtml::css_length& y) {
++                   return x.val() == y.val() && x.units() == y.units() && x.is_predefined() == y.is_predefined();
++               });
++    }
++
++    // The lists of animation-name or transition-property and those after them; null where there are none.
++    void read_moves(const litehtml::html_tag* el, litehtml::string_id first,
++                    std::shared_ptr<const std::vector<std::string>>& to)
++    {
++        using namespace litehtml;
++        const style& st   = el->own_style();
++        const bool   moves = first == _animation_name_;
++        const auto*  name  = st.find_property(first);
++        // (transition-duration alone is of all properties)
++        if((!name || !name->is<std::string>() || name->get<std::string>() == "none") &&
++           (moves || (name && name->is<std::string>()) || !st.find_property(_transition_duration_)))
++        {
++            to.reset();
++            return;
++        }
++        static const string_id animation[]  = {_animation_name_,       _animation_duration_,       _animation_delay_,
++                                               _animation_timing_function_, _animation_iteration_count_, _animation_direction_,
++                                               _animation_fill_mode_,  _animation_play_state_};
++        static const string_id transition[] = {_transition_property_, _transition_duration_, _transition_delay_,
++                                               _transition_timing_function_};
++        std::vector<std::string> lists;
++        for(size_t i = 0; i < (moves ? 8u : 4u); i++)
++        {
++            const auto* v = st.find_property(moves ? animation[i] : transition[i]);
++            lists.push_back(v && v->is<std::string>() ? v->get<std::string>() : "");
++        }
++        if(!to || *to != lists)
++        {
++            to = std::make_shared<const std::vector<std::string>>(std::move(lists));
++        }
++    }
++} // namespace
++
++bool litehtml::css_properties::move(const std::optional<float>& opacity,
++                                    const std::optional<length_vector>& transform, size_t own, bool held)
++{
++    const bool stays = transform && held;
++    m_opacity        = opacity.value_or(m_own_opacity);
++    if(!opacity && !transform)
++    {
++        m_motion.reset();
++    } else
++    {
++        if(!m_motion)
++        {
++            m_motion = std::make_shared<motion>();
++        }
++        m_motion->opacity   = opacity;
++        m_motion->transform = transform;
++        m_motion->own       = own;
++        m_motion->held      = held;
++    }
++    const length_vector& laid = stays ? *transform : m_own_transform;
++    if(same_lengths(laid, m_transform))
++    {
++        return false;
++    }
++    m_transform = laid;
++    return true;
++}
++
++litehtml::length_vector litehtml::css_properties::transform_steps(const html_tag* el, const std::string& text) const
++{
++    style own;
++    own.add("transform:" + text, "", nullptr);
++    own.subst_vars(el);
++    const auto* v = own.find_property(_transform_);
++    if(!v || !v->is<length_vector>())
++    {
++        return {};
++    }
++    length_vector steps = v->get<length_vector>();
++    const auto    doc   = el->get_document();
++    for(auto& length : steps)
++    {
++        doc->cvt_units(length, m_font_metrics, 0_px);
++    }
++    return steps;
++}
++
+ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& doc)
+ {
++    const bool  was_shown     = m_display != display_none;
++    const float shown_opacity = m_opacity;
+     m_direction =
+         static_cast<css_direction>(el->get_property<int>(_direction_, true, css_direction_ltr, offset(m_direction)));
+     m_color = el->get_property<web_color>(_color_, true, web_color::black, offset(m_color));
+@@ -374,6 +466,7 @@
+     {
+         m_filter.clear();
+     }
++    const length_vector shown         = shown_transform();
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+     // translate, rotate and scale come before what transform has.
+     m_transform.clear();
+@@ -396,6 +489,31 @@
+     {
+         doc->cvt_units(length, m_font_metrics, 0_px);
+     }
++    read_moves(el, _animation_name_, m_animation);
++    read_moves(el, _transition_property_, m_transition);
++    {
++        const bool other_opacity = m_opacity != m_own_opacity, other_transform = !same_lengths(m_transform, m_own_transform);
++        m_own_opacity   = m_opacity;
++        m_own_transform = m_transform;
++        if(m_computed && m_transition && was_shown && (other_opacity || other_transform))
++        {
++            doc->note_transition(el, other_opacity ? std::optional<float>(shown_opacity) : std::nullopt,
++                                 other_transform ? std::optional<length_vector>(shown) : std::nullopt);
++        }
++        if(m_animation)
++        {
++            doc->note_animated(el);
++        }
++        m_computed = true;
++    }
++    if(m_motion)
++    {
++        m_opacity = m_motion->opacity.value_or(m_opacity);
++        if(m_motion->transform && m_motion->held)
++        {
++            m_transform = *m_motion->transform;
++        }
++    }
+     m_content = el->get_property<std::string>(_content_, false, "", offset(m_content));
+     m_cursor  = el->get_property<std::string>(_cursor_, true, "auto", offset(m_cursor));
+ 
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1660,6 +1660,16 @@
+         m_fixed_boxes.push_back(pos);
+     }
+ 
++    void document::note_animated(const html_tag* el)
++    {
++        m_animated.push_back(const_cast<html_tag*>(el)->shared_from_this());
++    }
++
++    void document::note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform)
++    {
++        m_transitions.push_back({const_cast<html_tag*>(el)->shared_from_this(), opacity, std::move(transform)});
++    }
++
+     bool document::resolve_generated_quotes()
+     {
+         bool regenerated = false;
+@@ -2248,7 +2258,7 @@
+                 {
+                     continue;
+                 }
+-                if(name == "style")
++                if(name == "style" || name == "lwv-animated")
+                 {
+                     inline_styled.push_back(el);
+                     variables = variables || (had && std::strstr(had, "--")) || (value && value->find("--") != std::string::npos);
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -480,6 +480,14 @@
+             inline_style.add(style, "", doc->container());
+             m_style.combine(inline_style);
+         }
++        // What an animation gives it now, from whoever runs these
++        if(const char* animated = get_attr("lwv-animated"))
++        {
++            litehtml::style now;
++            now.m_cascade_scope = cascade_scope_inline;
++            now.add(animated, "", doc->container());
++            m_style.combine(now);
++        }
+ 
+         m_style.subst_vars(this);
+ 
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -50,20 +50,36 @@
+         const bool                    masked    = !mask.is_empty() && el->creates_stacking_context();
+ 
+         // Turned, scaled or slanted: what is drawn until pop_transform is, about a point.
+-        std::array<float, 6> shape{};
++        std::array<float, 8> shape{1, 0, 0, 1, 0, 0, 0, 0}; // a, b, c, d; about which point; and moved by
+         bool                 back   = false;
+         const bool           shaped = el->shape_matrix(shape, &back);
+         if(back && el->src_el()->css().backface_hidden())
+         {
+             return;
+         }
+-        if(shaped)
++        // In motion: drawn turned and moved from where it is laid out.
++        const bool moving = el->src_el()->css().has_motion() && el->creates_stacking_context();
++        if(moving)
++        {
++            if(opacity <= 0 && el->src_el()->css().held())
++            {
++                return;
++            }
++            clip = nullptr; // (that place may be out of sight)
++            if(!shaped)
++            {
++                shape = {1, 0, 0, 1, 0, 0, 0, 0};
++            }
++            shape[4] += static_cast<float>(x + el->pos().x);
++            shape[5] += static_cast<float>(y + el->pos().y);
++            container->push_motion(hdc, el->src_el(), shape, opacity, {draw_clipping, cur_clipping, abs_clipping, fixed_clipping});
++        } else if(shaped)
+         {
+             shape[4] += static_cast<float>(x + el->pos().x);
+             shape[5] += static_cast<float>(y + el->pos().y);
+             container->push_transform(hdc, shape, {draw_clipping, cur_clipping, abs_clipping, fixed_clipping});
+         }
+-        if(layer)
++        if(layer && !moving)
+         {
+             container->push_opacity(hdc, opacity);
+         }
+@@ -96,11 +112,14 @@
+         {
+             container->pop_mask(hdc);
+         }
+-        if(layer)
++        if(layer && !moving)
+         {
+             container->pop_opacity(hdc);
+         }
+-        if(shaped)
++        if(moving)
++        {
++            container->pop_motion(hdc);
++        } else if(shaped)
+         {
+             container->pop_transform(hdc);
+         }
+@@ -877,18 +896,31 @@
+            supports_atomic_painting(css());
+ }
+ 
+-bool litehtml::render_item::shape_matrix(std::array<float, 6>& out, bool* back) const
++bool litehtml::render_item::shape_matrix(std::array<float, 8>& out, bool* back) const
+ {
+     if(back)
+     {
+         *back = false;
+     }
+-    if(!has_transform())
++    const bool moving = css().in_motion() && supports_atomic_painting(css()) &&
++                        !is_one_of(css().get_display(), display_inline, display_inline_text, display_none, display_contents);
++    if(!moving && !has_transform())
+     {
+         return false;
+     }
+-    const auto& steps = css().get_transform();
+-    float       a = 1, b = 0, c = 0, d = 1, face = 1;
++    const auto& steps = moving ? css().shown_transform() : css().get_transform();
++    float       a = 1, b = 0, c = 0, d = 1, face = 1, tx = 0, ty = 0;
++    for(size_t i = 0; moving && i + css_properties::transform_step <= steps.size(); i += css_properties::transform_step)
++    {
++        const auto x  = static_cast<float>(steps[i].calc_percent(content_width()));
++        const auto y  = static_cast<float>(steps[i + 1].calc_percent(content_height()));
++        tx           += a * x + c * y;
++        ty           += b * x + d * y;
++        const float sa = steps[i + 2].val(), sb = steps[i + 3].val(), sc = steps[i + 4].val(), sd = steps[i + 5].val();
++        const float na = a * sa + c * sb, nb = b * sa + d * sb, nc = a * sc + c * sd, nd = b * sc + d * sd;
++        a = na, b = nb, c = nc, d = nd;
++    }
++    a = d = 1, b = c = 0;
+     for(size_t i = 0; i + css_properties::transform_step <= steps.size(); i += css_properties::transform_step)
+     {
+         const float sa = steps[i + 2].val(), sb = steps[i + 3].val(), sc = steps[i + 4].val(), sd = steps[i + 5].val();
+@@ -901,7 +933,7 @@
+         *back = face < 0;
+     }
+     const auto near = [](float v, float w) { return std::abs(v - w) < 1e-4f; };
+-    if(near(a, 1) && near(b, 0) && near(c, 0) && near(d, 1))
++    if(!moving && near(a, 1) && near(b, 0) && near(c, 0) && near(d, 1))
+     {
+         return false;
+     }
+@@ -910,7 +942,9 @@
+     const auto    x = static_cast<float>(origin.size() == 2 ? origin[0].calc_percent(w) : w / 2_px);
+     const auto    y = static_cast<float>(origin.size() == 2 ? origin[1].calc_percent(h) : h / 2_px);
+     out = {a, b, c, d, x - static_cast<float>(m_padding.left + m_borders.left),
+-           y - static_cast<float>(m_padding.top + m_borders.top)};
++           y - static_cast<float>(m_padding.top + m_borders.top),
++           moving ? tx - static_cast<float>(m_translation.width) : 0,
++           moving ? ty - static_cast<float>(m_translation.height) : 0};
+     return true;
+ }
+ 
+@@ -998,6 +1032,27 @@
+     }
+ }
+ 
++void litehtml::render_item::restack(const litehtml::shared_ptr<render_item>& stacking_parent)
++{
++    m_stacking_contexts.clear();
++    m_has_stacked_descendants = false;
++    for(auto& el : m_children)
++    {
++        const bool creates_context = el->creates_stacking_context();
++        const bool stacked         = el->src_el()->is_positioned() || creates_context;
++        if(stacked)
++        {
++            stacking_parent->m_stacking_contexts.push_back(el);
++            el->m_stacking_context = stacking_parent;
++        } else
++        {
++            el->m_stacking_context.reset();
++        }
++        el->restack(creates_context ? el : stacking_parent);
++        m_has_stacked_descendants |= stacked || el->m_has_stacked_descendants;
++    }
++}
++
+ void litehtml::render_item::render_positioned_children(render_item&                        containing_block,
+                                                        const litehtml::shared_ptr<render_item>& stacking_parent,
+                                                        const position& view_port, render_type rt)
+@@ -1664,6 +1719,12 @@
+     }
+ 
+     const auto& css = src_el()->css();
++    // (what may change its opacity or transform at any time without another layout)
++    if((css.animation() || css.has_motion()) && supports_atomic_painting(css) &&
++       !is_one_of(css.get_display(), display_inline, display_inline_text))
++    {
++        return true;
++    }
+     if(is_one_of(css.get_position(), element_position_fixed, element_position_sticky))
+     {
+         return true;
+@@ -2568,7 +2629,7 @@
+ 
+ bool litehtml::render_item::unshape(pixel_t& x, pixel_t& y) const
+ {
+-    std::array<float, 6> m{};
++    std::array<float, 8> m{};
+     if(!shape_matrix(m))
+     {
+         return true;
+@@ -2579,7 +2640,7 @@
+         return false;
+     }
+     const auto ox = static_cast<float>(m_pos.x) + m[4], oy = static_cast<float>(m_pos.y) + m[5];
+-    const auto dx = static_cast<float>(x) - ox, dy = static_cast<float>(y) - oy;
++    const auto dx = static_cast<float>(x) - ox - m[6], dy = static_cast<float>(y) - oy - m[7];
+     x = ox + (m[3] * dx - m[2] * dy) / det;
+     y = oy + (m[0] * dy - m[1] * dx) / det;
+     return true;
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -337,7 +337,8 @@
+             // still take and many pages use alone (icons drawn with -webkit-mask-image). Also -webkit-appearance.
+             if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask" ||
+                is_one_of(name, "-webkit-appearance", "-webkit-transform", "-webkit-transform-origin",
+-                         "-webkit-backface-visibility"))
++                         "-webkit-backface-visibility") ||
++               name.compare(0, 17, "-webkit-animation") == 0 || name.compare(0, 18, "-webkit-transition") == 0)
+             {
+                 name.erase(0, 8);
+             }
+@@ -1176,6 +1177,74 @@
+             }
+             break;
+ 
++        case _animation_:
++        case _transition_:
++            {
++                // Each longhand's list, from what each of the comma-separated ones says or its initial value.
++                const bool               moves = name == _animation_;
++                std::vector<std::string> lists[8];
++                for(const auto& part : split_string(get_repr(value, 0, -1, true), ",", "", "("))
++                {
++                    std::string own[8] = {moves ? "none" : "all", "0s", "0s", "ease", "1", "normal", "none", "running"};
++                    int         times  = 0;
++                    for(const auto& word : split_string(part, whitespace, "", "("))
++                    {
++                        if(word.empty())
++                        {
++                            continue;
++                        }
++                        const std::string low = lowcase(word);
++                        char*             end = nullptr;
++                        strtof(low.c_str(), &end);
++                        const bool number = end != low.c_str();
++                        if(number && is_one_of(std::string(end), "s", "ms"))
++                        {
++                            own[times++ == 0 ? 1 : 2] = low;
++                        } else if(is_one_of(low, "linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start",
++                                            "step-end") ||
++                                  low.compare(0, 13, "cubic-bezier(") == 0 || low.compare(0, 6, "steps(") == 0 ||
++                                  low.compare(0, 7, "linear(") == 0)
++                        {
++                            own[3] = low;
++                        } else if(moves && ((number && *end == 0) || low == "infinite"))
++                        {
++                            own[4] = low;
++                        } else if(moves && is_one_of(low, "normal", "reverse", "alternate", "alternate-reverse"))
++                        {
++                            own[5] = low;
++                        } else if(moves && is_one_of(low, "forwards", "backwards", "both"))
++                        {
++                            own[6] = low;
++                        } else if(moves && is_one_of(low, "running", "paused"))
++                        {
++                            own[7] = low;
++                        } else
++                        {
++                            own[0] = word;
++                        }
++                    }
++                    for(int i = 0; i < 8; i++)
++                    {
++                        lists[i].push_back(own[i]);
++                    }
++                }
++                static const string_id animation[8] = {
++                    _animation_name_,      _animation_duration_,        _animation_delay_,     _animation_timing_function_,
++                    _animation_iteration_count_, _animation_direction_, _animation_fill_mode_, _animation_play_state_};
++                static const string_id transition[4] = {_transition_property_, _transition_duration_, _transition_delay_,
++                                                        _transition_timing_function_};
++                for(int i = 0; i < (moves ? 8 : 4); i++)
++                {
++                    std::string all;
++                    for(const auto& one : lists[i])
++                    {
++                        all += (all.empty() ? "" : ",") + one;
++                    }
++                    add_parsed_property(moves ? animation[i] : transition[i], property_value(all, important));
++                }
++                break;
++            }
++
+         // Kept as written, for el_svg to hand to whoever draws the picture.
+         case _stroke_width_:
+         case _stroke_dasharray_:
+@@ -1189,6 +1258,18 @@
+         case _stop_opacity_:
+         case _text_anchor_:
+         case _dominant_baseline_:
++        case _animation_name_:
++        case _animation_duration_:
++        case _animation_delay_:
++        case _animation_timing_function_:
++        case _animation_iteration_count_:
++        case _animation_direction_:
++        case _animation_fill_mode_:
++        case _animation_play_state_:
++        case _transition_property_:
++        case _transition_duration_:
++        case _transition_delay_:
++        case _transition_timing_function_:
+             add_parsed_property(name, property_value(get_repr(value, 0, -1, true), important));
+             break;
+ 
