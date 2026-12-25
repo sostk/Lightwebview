@@ -1,0 +1,57 @@
+A first word or box without the room beside floats goes below them, also after spaces
+
+--- a/include/litehtml/line_box.h
++++ b/include/litehtml/line_box.h
+@@ -255,6 +255,7 @@
+         pixel_t top_margin() const;
+         pixel_t bottom_margin() const;
+         void    y_shift(pixel_t shift);
++        void    move_empty(pixel_t top, pixel_t left, pixel_t right); // with only spaces in it
+         // Moves the line and the inline boxes it added by (dx, dy).
+         void shift(pixel_t dx, pixel_t dy);
+ 
+--- a/src/line_box.cpp
++++ b/src/line_box.cpp
+@@ -887,6 +887,14 @@
+     return 0_px;
+ }
+ 
++void litehtml::line_box::move_empty(pixel_t top, pixel_t left, pixel_t right)
++{
++    shift(left - m_left, top - m_top);
++    m_top   = top;
++    m_left  = left;
++    m_right = right;
++}
++
+ void litehtml::line_box::y_shift(pixel_t shift)
+ {
+     m_top += shift;
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -490,6 +490,25 @@
+         if(m_line_boxes.back().can_hold(item, src_el()->css().get_white_space()))
+         {
+             add_box = false;
++            // Beside floats, with only spaces before it: a first word or box without the room goes below them.
++            line_box& line = m_line_boxes.back();
++            if(item.get_type() == line_box_item::type_text_part && line.is_empty() &&
++               !item.get_el()->src_el()->is_white_space() && !item.get_el()->src_el()->is_break() &&
++               item.width() > line.line_right() - line.left() - line.width() &&
++               line.line_right() - line.left() < self_size.render_width)
++            {
++                formatting_context::el_position el_pos;
++                el_pos.container_width = self_size.render_width;
++                el_pos.el_pos          = item.pos();
++                el_pos.el_pos.x        = 0;
++                el_pos.el_pos.y        = line.top();
++                el_pos.el_pos.width   += line.width();
++                const auto to          = fmt_ctx->place_to_left(el_pos);
++                if(to.top > line.top())
++                {
++                    line.move_empty(to.top, to.left, to.left + to.width);
++                }
++            }
+         }
+     }
+     if(add_box)

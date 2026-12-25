@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>What has no room beside floats goes below them</title>
+<style>body{margin:0;font:16px sans-serif}.c{width:300px;overflow:hidden;border-bottom:1px solid;clear:both}.f{float:left;width:200px;height:40px;background:#cde}.g{float:left;width:240px;height:70px;background:#edc}.i{display:inline-block;width:150px;height:20px;background:#c00}</style>
+<div class=c><div class=f></div> <span class=i id=a></span></div>
+<div class=c><div class=f></div><div class=g></div> <b id=b0> <span class=i id=b></span></b> after</div>
+<div class=c><div class=f></div> <span id=c>Averylongwordindeed</span> and more words</div>
+<div class=c><div class=f></div> <span id=d>short</span> words that wrap beside it</div>
+<div class=c><div class=f></div> <span class=i id=e style="width:400px"></span></div>
+<div class=c><div class=f></div>x <span class=i id=g></span></div>
+<script>for(const e of document.querySelectorAll('[id]')){const r=e.getBoundingClientRect(),p=e.closest('.c').getBoundingClientRect();if(e.id!='b0')console.log(e.id,Math.round(r.left),Math.round(r.top-p.top))}
+for(const c of document.querySelectorAll('.c'))console.log('h',Math.round(c.getBoundingClientRect().height))</script>
