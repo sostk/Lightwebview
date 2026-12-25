@@ -1,0 +1,15 @@
+z-index: 2147483647 is the largest, not the smallest
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -572,7 +572,9 @@
+ 
+     inline int css_properties::get_z_index() const
+     {
+-        return static_cast<int>(m_z_index.val());
++        // As large as numbers go (popups are to be above everything), where a float says one more than an int has
++        const float z = m_z_index.val();
++        return z >= 2147483647.0f ? 2147483647 : z <= -2147483648.0f ? -2147483647 - 1 : static_cast<int>(z);
+     }
+ 
+     inline void css_properties::set_z_index(int mZIndex)

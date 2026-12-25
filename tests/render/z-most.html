@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The largest z-index</title>
+<style>body{margin:0}div{position:fixed;left:0;top:0;width:100px;height:100px}</style>
+<div id="a" style="z-index:2147483647;background:#0a0"></div><div id="b" style="z-index:5;background:#c00"></div><div id="c" style="z-index:-2147483648;background:#00c"></div><div id="d" style="left:200px;z-index:99999999999;background:#0a0"></div><div id="e" style="left:200px;z-index:1000000;background:#c00"></div>
+<script>onload=()=>console.log(document.elementFromPoint(50,50).id,document.elementFromPoint(250,50).id)</script>
