@@ -1,0 +1,65 @@
+Floats and inline boxes: percentages are of the width within a border-box parent's paddings; one whose words wrap keeps the width there is; the least width wins over the largest
+
+--- a/src/render_block_context.cpp
++++ b/src/render_block_context.cpp
+@@ -68,7 +68,7 @@
+                 pixel_t child_width = self_size.render_width;
+                 pixel_t top_margin  = m_margins.top;
+ 
+-                el->calc_outlines(self_size.width);
++                el->calc_outlines(self_size.render_width);
+ 
+                 // Collapse top margin
+                 if(is_first && collapse_top_margin())
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -17,7 +17,8 @@
+     pixel_t line_top  = fmt_ctx->get_cleared_top(el, top);
+     pixel_t line_left = 0_px;
+ 
+-    auto ret_width = el->render(line_left, line_top, self_size, fmt_ctx);
++    // What percentages are of: the width within this box's paddings, which width is not for a border-box one.
++    auto ret_width = el->render(line_left, line_top, self_size.new_width(self_size.render_width), fmt_ctx);
+ 
+     formatting_context::new_position new_pos;
+     formatting_context::el_position  el_pos;
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -464,13 +464,8 @@
+     {
+         if(item.get_el()->src_el()->is_inline_box())
+         {
+-            auto min_rendered_width = item.get_el()->render(0_px, 0_px, self_size, fmt_ctx);
+-            if(min_rendered_width < item.get_el()->width() &&
+-               item.get_el()->src_el()->css().get_width().is_auto_or_none())
+-            {
+-                // Shrink an auto-width inline box to the width its wrapped content actually uses
+-                item.get_el()->render(0_px, 0_px, self_size.new_width(min_rendered_width), fmt_ctx);
+-            }
++            // (An auto width stays the available one when the content wraps in less, as in browsers.)
++            item.get_el()->render(0_px, 0_px, self_size.new_width(self_size.render_width), fmt_ctx);
+             // The line box needs the box's used width: width constraints such as min-width can keep the
+             // used width above the rendered content width, and the atomic box cannot shrink below it.
+             item.set_rendered_min_width(item.get_el()->width());
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -3024,16 +3024,9 @@
+                 std::min(ret.render_width.value, ret.max_width.value - auto_width_sizing);
+         }
+     };
+-    if(css().get_width().is_intrinsic_sizing() || css().get_min_width().is_intrinsic_sizing() ||
+-       css().get_max_width().is_intrinsic_sizing())
+-    {
+-        apply_max_width();
+-        apply_min_width();
+-    } else
+-    {
+-        apply_min_width();
+-        apply_max_width();
+-    }
++    // CSS 2.1 10.4: the least width wins over the largest.
++    apply_max_width();
++    apply_min_width();
+ 
+     // Fix box sizing
+     if(ret.width.type != containing_block_context::cbc_value_type_auto)
