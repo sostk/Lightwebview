@@ -1,0 +1,16 @@
+true running 1000 auto 1
+paused paused 0.3 300
+0.7
+cancelled idle 1 null 0
+eased matrix(1, 0, 0, 1, 32, 0) 0.66
+kept running true
+promise true onfinish finish 160  finished none
+round 0.5
+-1 0.5
+from its own 0.35
+[[0,"linear","0"],[0.8,"linear","0.5"],[1,"linear","1"]]
+awaited finished
+running
+finished
+TypeError
+end

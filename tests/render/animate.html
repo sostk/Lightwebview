@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><title>element.animate()</title><style>body{margin:0}div{width:50px;height:50px;background:#07c;float:left;margin:10px}</style>
+<div id=a></div><div id=b style="opacity:.5"></div><div id=c></div><div id=d></div><div id=e></div><div id=g></div>
+<script>
+const L=(...x)=>console.log(...x.map(String)),r=(v)=>String(Math.round(v*100)/100),o=(e)=>r(getComputedStyle(e).opacity),m=(e)=>getComputedStyle(e).transform,frame=()=>new Promise(q=>requestAnimationFrame(()=>requestAnimationFrame(q))),wait=(t)=>new Promise(q=>setTimeout(q,t));
+(async()=>{
+ await frame();
+ let x=a.animate([{opacity:0},{opacity:1}],1000);L(x instanceof Animation,x.playState,x.effect.getTiming().duration,x.effect.getTiming().fill,a.getAnimations().length);
+ x.pause();x.currentTime=300;await frame();L('paused',x.playState,o(a),x.currentTime);x.currentTime=700;await frame();L(o(a));
+ x.cancel();await frame();L('cancelled',x.playState,o(a),x.currentTime,a.getAnimations().length);
+ x=b.animate({transform:['translateX(0px)','translateX(100px)'],opacity:[.5,1]},{duration:1000,easing:'ease-in',fill:'both'});x.pause();x.currentTime=500;await frame();L('eased',m(b).replace(/\d+\.\d+/g,v=>Math.round(v)),o(b));
+ x.currentTime=5000;x.play();await wait(60);await frame();L('kept',x.playState,m(b).length>20);
+ let done='';x=c.animate([{transform:'rotate(0deg)'},{transform:'rotate(90deg)'}],{duration:120,delay:40});x.onfinish=(e)=>done+='onfinish '+e.type+' '+(e.currentTime)+' ';x.finished.then(y=>done+='promise '+(y===x)+' ');await wait(400);L(done,x.playState,m(c));
+ x=d.animate([{opacity:0},{opacity:1}],{duration:100000,iterations:Infinity,direction:'alternate'});x.currentTime=150000;x.pause();await frame();L('round',o(d));x.reverse();x.pause();await frame();L(x.playbackRate,o(d));
+ x=d.animate([{opacity:.2,offset:.5},{opacity:1}],1000);x.pause();x.currentTime=250;await frame();L('from its own',o(d));
+ x.cancel();x.finished.catch(()=>0);const k=e.animate({opacity:[0,.5,1],offset:[0,.8]},100).effect.getKeyframes();L(JSON.stringify(k.map(f=>[f.computedOffset,f.easing,f.opacity])));
+ x=g.animate([{opacity:0},{opacity:1}],50);const y=await x.finished;L('awaited',y.playState);x.play();L(x.playState);x.finish();L(x.playState);
+ try{a.animate([],-5)}catch(z){L(z.name)}
+ L('end');
+})();
+</script>
