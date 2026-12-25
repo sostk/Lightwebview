@@ -1,0 +1,261 @@
+Layouts and intrinsic sizes are kept across changes: only what changed and what it is in are laid out again
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -118,6 +118,8 @@
+         bool                          m_focus_visible     = false;
+         bool                          m_redraw_requested  = false;
+         uint64_t                      m_layout_generation = 0;
++        uint64_t                      m_layout_memory     = 0;
++        bool                          m_layout_kept       = false; // what is remembered is still good
+ 
+         // Cached state of the last render. The intrinsic sizes depend only on the computed styles,
+         // the text, the font metrics and the dimensions of the loaded images, not on the render
+@@ -159,6 +161,13 @@
+         {
+             return m_mode;
+         }
++        // Remembered layouts are of this number; another one: of none.
++        uint64_t layout_memory() const
++        {
++            return m_layout_memory;
++        }
++        // The layout is to be made again, but only these elements (and what is in them) are others now.
++        void invalidate_layout(const std::vector<litehtml::shared_ptr<element>>& changed);
+         uint64_t layout_generation() const
+         {
+             return m_layout_generation;
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -94,8 +94,8 @@
+         bool                     m_height_dependent             = false;
+         uint64_t                 m_height_dependency_generation = 0;
+ 
+-        // Results of recent layouts of a subtree with its own formatting context, valid during one
+-        // document render. A hit restores the item's own box; when the hit is not the layout the
++        // Results of recent layouts of a subtree with its own formatting context, valid until something
++        // in it changes (forget). A hit restores the item's own box; when the hit is not the layout the
+         // descendants currently hold, the item is marked stale and laid out again by ensure_layout()
+         // before anything reads its descendants.
+         struct layout_entry
+@@ -123,6 +123,8 @@
+         bool                          m_layout_stale = false;
+         // Set on stale items and their ancestors, so ensure_layout_tree() visits only those branches.
+         bool m_stale_subtree = false;
++        // document::layout_memory() when its intrinsic sizes were worked out, which are good until then or forget().
++        uint64_t m_intrinsic_known = 0;
+ 
+         void    update_height_dependency(uint64_t generation);
+         void    mark_stale_subtree();
+@@ -236,6 +238,15 @@
+             return m_height_dependent;
+         }
+ 
++        // What layouts and sizes are remembered from before of it (and of all within) and of all it is in: something in
++        // it is another now. The rest of the page keeps its own.
++        void forget(bool within);
++        void forget_layout()
++        {
++            m_layout_cache.reset();
++            m_layout_stale = false;
++        }
++
+         // Lays out the descendants again if they don't match the item's last render() result.
+         void ensure_layout();
+         void ensure_layout_tree();
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -863,11 +863,18 @@
+                 m_root_render->reset_translations();
+                 m_translations_applied = false;
+             }
++            if(!m_layout_kept)
++            {
++                ++m_layout_memory;
++            }
+             if(!m_intrinsic_sizes_valid)
+             {
+                 LITEHTML_PERF_SCOPE("render: intrinsic sizes");
+-                m_has_transforms  = false;
+-                m_has_fixed_boxes = false;
++                if(!m_layout_kept)
++                {
++                    m_has_transforms  = false;
++                    m_has_fixed_boxes = false;
++                }
+                 m_root_render->update_intrinsic_size();
+                 m_intrinsic_sizes_valid = true;
+             }
+@@ -914,6 +921,8 @@
+         m_last_render.viewport_height = viewport.height;
+         m_last_render.generation      = m_state_generation;
+         m_last_render.result          = ret;
++        // (a table can have asked for all of it again while it was laid out)
++        m_layout_kept = rt == render_all && m_intrinsic_sizes_valid && m_root_render;
+         return ret;
+     }
+ 
+@@ -937,11 +946,41 @@
+ 
+     void document::invalidate_layout_cache()
+     {
++        m_layout_kept           = false;
+         m_intrinsic_sizes_valid = false;
+         m_last_render.valid     = false;
+         ++m_state_generation;
+     }
+ 
++    void document::invalidate_layout(const std::vector<element::ptr>& changed)
++    {
++        m_intrinsic_sizes_valid = false;
++        m_last_render.valid     = false;
++        ++m_state_generation;
++        const auto forget = [](const auto& self, const element::ptr& el) -> void {
++            bool any = false;
++            for(const auto& weak : el->m_renders)
++            {
++                if(const auto item = weak.lock())
++                {
++                    any = true;
++                    item->forget(true);
++                }
++            }
++            if(!any) // (without a box of its own)
++            {
++                for(const auto& child : el->children())
++                {
++                    self(self, child);
++                }
++            }
++        };
++        for(const auto& el : changed)
++        {
++            forget(forget, el);
++        }
++    }
++
+     void document::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip)
+     {
+         if((clip && clip->empty()) || !m_root || !m_root_render)
+@@ -1988,9 +2027,10 @@
+             return false;
+         }), parts.end());
+         LITEHTML_PERF_COUNT("document: render tree rebuilds in part");
+-        invalidate_layout_cache();
++        invalidate_layout({});
+         for(const auto& p : parts)
+         {
++            p.parent->forget(false);
+             // Scroll positions stay with their elements, as in rebuild_render_tree().
+             std::map<element::ptr, litehtml::shared_ptr<scroll_view>> scroll_views;
+             const auto save = [&](const auto& self, const litehtml::shared_ptr<render_item>& item) -> void {
+@@ -2051,7 +2091,12 @@
+             }
+             if(item->src_el()->m_anonymous)
+             {
++                const std::string had = item->css().layout_signature();
+                 item->src_el()->compute_styles(false);
++                if(item->css().layout_signature() != had)
++                {
++                    item->forget(false);
++                }
+             }
+             for(const auto& child : item->children())
+             {
+@@ -2090,7 +2135,13 @@
+         if(update.render_tree_changed || update.layout_changed)
+         {
+             // The cached intrinsic sizes and the layout feature flags describe the old styles.
+-            invalidate_layout_cache();
++            if(update.changed_elements.empty())
++            {
++                invalidate_layout_cache();
++            } else
++            {
++                invalidate_layout(update.changed_elements);
++            }
+         }
+ 
+         const auto redraw_everything = [&]() {
+@@ -2551,6 +2602,7 @@
+         {
+             if(update.render_tree_changed || update.layout_changed)
+             {
++                invalidate_layout(update.changed_elements);
+                 restyle_anonymous(update); // (those outside what is built again)
+             }
+             if(update.render_tree_changed)
+@@ -2559,9 +2611,6 @@
+                 {
+                     rebuild_render_tree();
+                 }
+-            } else if(update.layout_changed)
+-            {
+-                invalidate_layout_cache();
+             }
+             return true;
+         }
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -263,8 +263,41 @@
+     }
+ }
+ 
++void litehtml::render_item::forget(bool within)
++{
++    for(render_item* item = this; item; item = item->m_parent.lock().get())
++    {
++        item->forget_layout();
++        item->m_intrinsic_known = 0;
++    }
++    if(within)
++    {
++        const auto all = [](const auto& self, render_item& item) -> void {
++            item.forget_layout();
++            item.m_intrinsic_known = 0;
++            for(const auto& child : item.m_children)
++            {
++                self(self, *child);
++            }
++        };
++        all(all, *this);
++    }
++}
++
+ void litehtml::render_item::update_intrinsic_size()
+ {
++    // Still known, and nothing of its paddings and margins (which its parent reads) depends on where it was laid out.
++    const uint64_t memory  = src_el()->get_document()->layout_memory();
++    const auto&    margin  = css().get_margins();
++    const auto&    padding = css().get_padding();
++    if(memory != 0 && m_intrinsic_known == memory && !margin.left.has_percentage() && !margin.right.has_percentage() &&
++       !margin.top.has_percentage() && !margin.bottom.has_percentage() && !padding.left.has_percentage() &&
++       !padding.right.has_percentage() && !padding.top.has_percentage() && !padding.bottom.has_percentage())
++    {
++        return;
++    }
++    m_intrinsic_known = memory;
++
+     m_intrinsic_max_size.width  = 0_px;
+     m_intrinsic_max_size.height = 0_px;
+     m_intrinsic_min_size.width  = 0_px;
+@@ -486,7 +519,7 @@
+ 
+     if(src_el()->is_block_formatting_context() || (fmt_ctx == nullptr))
+     {
+-        const uint64_t generation = src_el()->get_document()->layout_generation();
++        const uint64_t generation = src_el()->get_document()->layout_memory();
+         for(int i = 0; m_layout_cache && i < layout_entries_count && generation != 0; i++)
+         {
+             layout_entry& entry = m_layout_cache->entries[i];
+--- a/src/render_table.cpp
++++ b/src/render_table.cpp
+@@ -619,6 +619,8 @@
+                     box_bottom - box_top - cell->el->content_offset_top() - cell->el->content_offset_bottom();
+                 table_height = std::max(table_height, m_grid->row(span_row).bottom);
+                 cell->el->invalidate_layout();
++                cell->el->ensure_layout();
++                cell->el->forget_layout(); // (what is in it is moved: not how it was laid out)
+                 cell->el->apply_vertical_align(va, baseline_shift);
+             }
+         }
