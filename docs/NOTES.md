@@ -249,6 +249,7 @@ and after it. If one matches differently, the stylesheets changed, or the
 change covers more than a third of the page, everything is built again, as
 with `LWV_FULL_BUILDS=1` (to compare the two). `LWV_PROF=1` logs why.
 `LWV_JSPROF=1` logs which functions of the pages take the time, after every two seconds of script.
+`LWV_JSMEM=10` writes what the scripts' memory is made of, every ten seconds.
 
 The webOS package, with the kit's NDK (`WEBOS_NDK` or `~/webos-ndk`):
 

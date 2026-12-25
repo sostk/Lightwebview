@@ -3790,6 +3790,21 @@ int64_t Browser::Impl::next_due() {
 }
 
 Browser::Impl::Step Browser::Impl::step() {
+    // LWV_JSMEM=SECONDS: what the scripts' memory is made of, every so often (debugging).
+    static const int mem_every = std::getenv("LWV_JSMEM") != nullptr ? std::atoi(std::getenv("LWV_JSMEM")) * 1000 : 0;
+    if (mem_every > 0) {
+        static int64_t next = 0;
+        if (now_ms() >= next) {
+            next = now_ms() + mem_every;
+            JSMemoryUsage use;
+            JS_ComputeMemoryUsage(rt, &use);
+            const long long with = use.malloc_size;
+            JS_RunGC(rt);
+            JS_ComputeMemoryUsage(rt, &use);
+            std::fprintf(stderr, "script memory at %lld ms: %lld, without what nothing needs %lld\n", static_cast<long long>(now_ms()), with, static_cast<long long>(use.malloc_size));
+            JS_DumpMemoryUsage(stderr, &use, rt);
+        }
+    }
     if (interactive) {
         stop_requested = false;
         deadline_ms = now_ms() + opt.script_timeout_ms;
