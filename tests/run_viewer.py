@@ -532,7 +532,7 @@ CASES = [
       r"partial insert: l0 31 l1 50"]),
 ]
 
-RANDOM = ["random-changes.html?%d" % n for n in (1, 2, 3, 4)]
+RANDOM = ["random-%s.html?%d" % (k, n) for k in ("changes", "boxes") for n in (1, 2, 3, 4)]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
 PIXELS = {"borders.html": [(232, 20, (170, 0, 170)), (294, 20, (255, 0, 0)), (325, 20, (255, 0, 0)), (356, 20, (255, 0, 0)), (108, 37, (0, 102, 204)), (170, 37, (0, 136, 0)), (232, 37, (170, 0, 170)), (108, 54, (0, 102, 204)), (294, 71, (0, 0, 255)), (325, 71, (0, 0, 255)), (356, 71, (0, 0, 255)), (945, 105, (204, 0, 0)), (976, 105, (204, 0, 0)), (790, 122, (0, 102, 204)), (914, 122, (204, 204, 0)), (914, 139, (204, 204, 0))],

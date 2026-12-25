@@ -1,0 +1,53 @@
+An element that begins or ends to float or to be out of the flow puts those beside it into other boxes
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -278,6 +278,12 @@
+         {
+             return m_motion && m_motion->transform ? *m_motion->transform : m_transform;
+         }
++        // What of it decides how it and those beside it are put into boxes: another number, other boxes.
++        int box_kind() const
++        {
++            return static_cast<int>(m_display) | (m_float != float_none ? 1 << 8 : 0) | (is_out_of_flow() ? 1 << 9 : 0) |
++                   (is_static_inline() ? 1 << 10 : 0);
++        }
+         bool has_motion() const
+         {
+             return m_motion != nullptr;
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -2565,7 +2565,7 @@
+         std::vector<std::pair<int, element::ptr>> shape, shape_now;
+         const auto                                shapes = [&](std::vector<std::pair<int, element::ptr>>& to) {
+             const auto walk = [&](const auto& self, const element::ptr& el) -> void {
+-                to.emplace_back(el->css().get_display(), el);
++                to.emplace_back(el->css().box_kind(), el);
+                 for(const auto& child : el->children())
+                 {
+                     self(self, child);
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -316,11 +316,11 @@
+                 old_layout = css().layout_signature();
+             }
+ 
+-            std::vector<std::pair<element::ptr, style_display>> old_displays;
++            std::vector<std::pair<element::ptr, int>> old_displays;
+             if(!update.render_tree_changed)
+             {
+                 const auto save_displays = [&](const auto& self, const element::ptr& el) -> void {
+-                    old_displays.emplace_back(el, el->css().get_display());
++                    old_displays.emplace_back(el, el->css().box_kind());
+                     for(const auto& child : el->m_children)
+                     {
+                         self(self, child);
+@@ -333,7 +333,7 @@
+ 
+             for(const auto& old_display : old_displays)
+             {
+-                if(old_display.first->css().get_display() != old_display.second)
++                if(old_display.first->css().box_kind() != old_display.second)
+                 {
+                     update.render_tree_changed = true;
+                     break;
