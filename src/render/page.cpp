@@ -1103,7 +1103,7 @@ class View : public litehtml::document_container {
         origin_ = litehtml::position(x, y, 0, 0);
         anchors_ = {anchor};
         stick_of_.clear();
-        drawn_.clear(), again_.clear(), again_all_ = false;
+        drawn_.clear(), again_.clear(), again_all_ = other_changes_ = false;
         opacity_ = {opacity};
         const auto saved = frame_clip_;
         frame_clip_ = clip;
