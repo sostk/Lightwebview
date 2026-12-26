@@ -531,6 +531,10 @@ class View : public litehtml::document_container {
                 ++page_.stats.updates_partial;
                 page_.stats.partial_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             }
+            // LWV_WAITS=1: what the changes were that took long (debugging).
+            static const bool slow = std::getenv("LWV_WAITS") != nullptr;
+            if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); slow && ms >= 60)
+                std::fprintf(stderr, "a %s of %.0f ms for %zu %s\n", in_place_ ? "restyling" : whole ? "whole build" : "partial build", ms, frame_->changes.size(), changes_text().c_str());
             built_version_ = frame_->dom_version;
             frame_->changes.clear();
             frame_->changes_all = false;
