@@ -1,0 +1,14 @@
+An inline element that changed forgets the layouts of the blocks in it too.
+
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -970,7 +970,8 @@
+                     item->forget(true);
+                 }
+             }
+-            if(!any) // (without a box of its own)
++            // Without a box of its own; or an inline one, which blocks in it are not in the box of
++            if(!any || el->css().get_display() == display_inline)
+             {
+                 for(const auto& child : el->children())
+                 {
