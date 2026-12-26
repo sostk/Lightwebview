@@ -60,6 +60,7 @@ struct Timer {
     JSValue args;  // array
     int64_t due_ms;
     int interval_ms;  // < 0: one-shot
+    int depth = 0;    // how many timers, each set by the one before, led to it
 };
 
 struct Task {
@@ -261,6 +262,8 @@ struct Browser::Impl {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     int64_t deadline_ms = 0;
     int64_t last_activity_ms = 0;
+    double frame_ms = 1000.0 / 60;  // between two rounds of requestAnimationFrame
+    int timer_depth = 0;            // of the timer that runs
     int64_t turn_ms = 0;  // when the loop took up what it is at
     bool stop_requested = false;
     LoadResult *result = nullptr;

@@ -387,7 +387,7 @@ class Engine {
     void loop() {
         auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
         auto drawn = last;
-        std::chrono::milliseconds gap(30);
+        std::chrono::milliseconds gap(15);
         const bool prof = std::getenv("LWV_PROF") != nullptr;  // LWV_PROF=1: where the engine's time goes
         auto prof_at = std::chrono::steady_clock::now();
         double script_ms = 0, update_ms = 0;
@@ -441,8 +441,9 @@ class Engine {
                 // Pages that change their DOM all the time (players' time displays, animations) would
                 // otherwise have the engine rebuild nonstop: wait three times what the last update
                 // took, so updating uses at most about a quarter of a core.
-                gap = std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(spent * 3), std::chrono::milliseconds(30),
+                gap = std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(spent * 3), std::chrono::milliseconds(15),
                                  std::chrono::milliseconds(1000));
+                browser_->set_frame_ms(static_cast<double>(gap.count()));
             }
             if (prof && now - prof_at >= std::chrono::seconds(1)) {
                 report(seen, script_ms, update_ms);

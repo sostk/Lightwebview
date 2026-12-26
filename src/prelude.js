@@ -322,7 +322,7 @@
     if (reporting) return;
     reporting = true;
     try {
-      const message = String(e && e.message !== undefined ? `${e.name || 'Error'}: ${e.message}` : e);
+      const message = 'Uncaught ' + String(e && e.message !== undefined ? `${e.name || 'Error'}: ${e.message}` : e);
       const m = e && typeof e.stack === 'string' ? /\(?([^\s()]+):(\d+):(\d+)\)?/.exec(e.stack) : null;
       const ev = new ErrorEvent('error', { message, error: e, filename: m ? m[1] : '', lineno: m ? +m[2] : 0, colno: m ? +m[3] : 0, cancelable: true });
       of(ev).target = G;
@@ -2680,14 +2680,26 @@
   W('setInterval', (fn, ms, ...args) => native.setTimer(fn, +ms || 0, true, args));
   W('clearTimeout', (id) => native.clearTimer(id));
   W('clearInterval', (id) => native.clearTimer(id));
-  // Sixty frames a second, counted from when the last began, not from when its work was done.
-  let frameAt = 0;
+  // Sixty frames a second (fewer when the page cannot be drawn as often), counted from when the last began, not from when
+  // its work was done. All that was asked for since runs together, told the same time.
+  let frameAt = 0, frameAsked = new Map(), frameNow = null, frameId = 0, frameTimer = 0;
+  const runFrame = () => {
+    const now = native.now(), list = frameNow = frameAsked;
+    frameTimer = 0; frameAsked = new Map();
+    frameAt = Math.max(frameAt + native.frameMs(), now);
+    for (const [id, fn] of list) {
+      if (!list.delete(id)) continue;  // (cancelled by one before it)
+      try { fn(now); } catch (e) { reportError(e); }
+    }
+    frameNow = null;
+  };
   W('requestAnimationFrame', (fn) => {
-    const now = native.now();
-    if (now >= frameAt) frameAt = Math.max(frameAt + 1000 / 60, now);
-    return native.setTimer(() => fn(native.now()), Math.max(0, frameAt - now), false, []);
+    if (typeof fn !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
+    frameAsked.set(++frameId, fn);
+    if (!frameTimer) frameTimer = native.setTimer(runFrame, Math.max(0, frameAt - native.now()), false, []);
+    return frameId;
   });
-  W('cancelAnimationFrame', (id) => native.clearTimer(id));
+  W('cancelAnimationFrame', (id) => { frameAsked.delete(+id); if (frameNow) frameNow.delete(+id); });
   W('requestIdleCallback', (fn) => native.setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 1, false, []));
   W('cancelIdleCallback', (id) => native.clearTimer(id));
   if (typeof G.queueMicrotask !== 'function') W('queueMicrotask', (fn) => { Promise.resolve().then(fn); });

@@ -1,0 +1,23 @@
+<!DOCTYPE html><title>frames: once each, together, sixty a second; timers that set timers</title><script>
+const log = (s) => console.log(s);
+let n = 0, t0 = 0, last = 0, early = 0;
+const times = [], order = [];
+requestAnimationFrame((t) => { times.push(t); order.push('a'); cancelAnimationFrame(c); requestAnimationFrame((u) => { order.push('d'); log('order ' + order + ' same ' + (times[0] === times[1]) + ' later ' + (u > times[0])); }); });
+requestAnimationFrame((t) => { times.push(t); order.push('b'); });
+const c = requestAnimationFrame(() => order.push('c'));
+requestAnimationFrame(() => { throw new Error('one that fails'); });
+requestAnimationFrame(() => { order.push('e'); });
+window.onerror = (m) => { log('error ' + m); return true; };
+try { requestAnimationFrame(5); } catch (e) { log(e.name); }
+const go = (t) => {
+  if (!t0) t0 = t; else if (t <= last) early++;
+  last = t;
+  if (n++ < 60) return requestAnimationFrame(go);
+  const ms = t - t0;
+  log('sixty frames in about a second ' + (ms > 900 && ms < 1500) + ' each later ' + (early === 0));
+  let k = 0; const from = performance.now();
+  const again = () => { if (++k < 50) return setTimeout(again, 0); const d = performance.now() - from; log('fifty timers in turn ' + (d >= 150 && d < 700)); };
+  setTimeout(again, 0);
+};
+setTimeout(() => requestAnimationFrame(go), 300);
+</script>

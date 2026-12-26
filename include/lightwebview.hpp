@@ -194,6 +194,9 @@ class Browser {
     // Runs tasks, timers and finished requests for up to max_ms, sleeping while there is nothing to do
     // (post() wakes it). True if anything ran.
     bool run_for(int max_ms);
+    // How often the page is drawn at best: what scripts do for each frame (requestAnimationFrame) runs no more often. 60 a
+    // second unless told, and at most.
+    void set_frame_ms(double ms);
     // Any thread: fn runs on the engine thread during run_for().
     void post(std::function<void()> fn);
     // Any thread: what a MediaHost player reports; the element's events fire from it.

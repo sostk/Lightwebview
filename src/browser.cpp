@@ -251,7 +251,7 @@ namespace {
 
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
-    N_RANDOM, N_NOW, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
+    N_RANDOM, N_NOW, N_FRAME_MS, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER, N_ANIMATE,
@@ -774,10 +774,13 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             if (!(ms >= 0)) ms = 0;
             ms = std::min(ms, 2147483647.0);
             const bool repeat = argc > 2 && JS_ToBool(ctx, argv[2]);
+            // One that a timer sets whose own was set by one, and so on: four milliseconds at least, as browsers do it.
+            const int depth = b->timer_depth + 1;
+            if (depth > 5) ms = std::max(ms, 4.0);
             const int id = b->next_timer++;
             b->timers[id] = Timer{f, f->generation, JS_DupValue(ctx, argv[0]),
                                   argc > 3 ? JS_DupValue(ctx, argv[3]) : JS_NewArray(ctx),
-                                  b->now_ms() + static_cast<int64_t>(ms), repeat ? std::max(1, static_cast<int>(ms)) : -1};
+                                  b->now_ms() + static_cast<int64_t>(ms), repeat ? std::max(1, static_cast<int>(ms)) : -1, depth};
             return JS_NewInt32(ctx, id);
         }
         case N_CLEAR_TIMER: {
@@ -907,6 +910,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
         }
         case N_NOW:
             return JS_NewFloat64(ctx, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b->start).count());
+        case N_FRAME_MS: return JS_NewFloat64(ctx, b->frame_ms);
         case N_LOG:
             if (b->opt.on_console) b->opt.on_console(arg(0), arg(1));
             return JS_UNDEFINED;
@@ -1514,6 +1518,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("socketClose", 3, native, N_SOCKET_CLOSE),
     JS_CFUNC_MAGIC_DEF("socketBuffered", 1, native, N_SOCKET_BUFFERED),
     JS_CFUNC_MAGIC_DEF("now", 0, native, N_NOW),
+    JS_CFUNC_MAGIC_DEF("frameMs", 0, native, N_FRAME_MS),
     JS_CFUNC_MAGIC_DEF("log", 2, native, N_LOG),
     JS_CFUNC_MAGIC_DEF("getCookie", 0, native, N_GET_COOKIE),
     JS_CFUNC_MAGIC_DEF("setCookie", 1, native, N_SET_COOKIE),
@@ -3890,6 +3895,8 @@ Browser::Impl::Step Browser::Impl::step() {
     Frame *tf = next->second.frame;
     active = tf;
     const bool interval = next->second.interval_ms >= 0;
+    timer_depth = next->second.depth;
+    if (interval && ++next->second.depth > 5) next->second.interval_ms = std::max(next->second.interval_ms, 4);
     JSValue fn = JS_DupValue(tf->ctx, next->second.fn), args = JS_DupValue(tf->ctx, next->second.args);
     if (interval) {
         next->second.due_ms = now_ms() + next->second.interval_ms;
@@ -3915,6 +3922,7 @@ Browser::Impl::Step Browser::Impl::step() {
         JS_FreeValue(tf->ctx, args);
     }
     run_jobs();
+    timer_depth = 0;
     return interval ? Step::Interval : Step::Work;
 }
 
@@ -4029,6 +4037,8 @@ bool Browser::run_for(int max_ms) {
     if (b.main != nullptr) b.log.final_url = b.main->url;
     return any;
 }
+
+void Browser::set_frame_ms(double ms) { impl_->frame_ms = std::max(1000.0 / 60, ms); }
 
 void Browser::post(std::function<void()> fn) { impl_->enqueue(std::move(fn)); }
 

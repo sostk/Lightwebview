@@ -1,0 +1,5 @@
+TypeError
+error Uncaught Error: one that fails
+order a,b,e,d same true later true
+sixty frames in about a second true each later true
+fifty timers in turn true
