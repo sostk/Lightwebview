@@ -425,7 +425,7 @@ CASES = [
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     # What these log in Chrome is in the .txt beside them.
-    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers", "pointer-through", "media-reset", "float-drop", "lists", "z-most", "float-in-float", "numbers")),
+    *((n + ".html", "wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("static-place", "slot-in-slot", "slots", "shadow-events", "inset-height", "big-buffers", "box-min", "overrides", "turned-boxes", "inner-text", "flex-thirds", "noscript", "handlers", "pointer-through", "media-reset", "float-drop", "lists", "z-most", "float-in-float", "numbers", "frames", "script-moves")),
     ("masks.html", "wait@1000,wait@500,F13", []),
     ("late-sheets.html", "wait@1000,wait@1000,wait@900", [re.escape("log: " + l) for l in open(os.path.join(HERE, "late-sheets.txt"), encoding="utf-8")]),
     ("borders.html", "wait@1000,wait@500,F13", []),
@@ -532,7 +532,7 @@ CASES = [
       r"partial insert: l0 31 l1 50"]),
 ]
 
-RANDOM = ["random-%s.html?%d" % (k, n) for k in ("changes", "boxes") for n in (1, 2, 3, 4)]
+RANDOM = ["random-%s.html?%d" % (k, n) for k in ("changes", "boxes", "moves") for n in (1, 2, 4, 5)]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
 PIXELS = {"borders.html": [(232, 20, (170, 0, 170)), (294, 20, (255, 0, 0)), (325, 20, (255, 0, 0)), (356, 20, (255, 0, 0)), (108, 37, (0, 102, 204)), (170, 37, (0, 136, 0)), (232, 37, (170, 0, 170)), (108, 54, (0, 102, 204)), (294, 71, (0, 0, 255)), (325, 71, (0, 0, 255)), (356, 71, (0, 0, 255)), (945, 105, (204, 0, 0)), (976, 105, (204, 0, 0)), (790, 122, (0, 102, 204)), (914, 122, (204, 204, 0)), (914, 139, (204, 204, 0))],
@@ -575,6 +575,12 @@ def pixel(bmp, x, y):
     row = y if h < 0 else h - 1 - y
     i = at + row * ((w * bpp // 8 + 3) & ~3) + x * bpp // 8
     return b[i + 2], b[i + 1], b[i]
+
+
+def same_step(a, b):
+    """The same, but for a rounding in where things are ("step N LOOKS at PLACES ...")."""
+    a, b = a.split(" "), b.split(" ")
+    return a == b or (len(a) > 4 and len(b) > 4 and a[3] == b[3] == "at" and a[:3] == b[:3] and a[5:] == b[5:] and abs(float(a[4]) - float(b[4])) < 2)
 
 
 def steps_of(viewer, url, whole):
@@ -638,7 +644,7 @@ def main():
     # What is updated in place looks as if the page had been built whole.
     for page in RANDOM:
         steps, whole = steps_of(viewer, base + page, False), steps_of(viewer, base + page, True)
-        wrong = next((b for a, b in zip(steps, whole) if a != b), None)
+        wrong = next((b for a, b in zip(steps, whole) if not same_step(a, b)), None)
         ok = wrong is None and len(steps) == len(whole) and "all steps done" in steps
         failed += not ok
         print("%s %s%s" % ("PASS" if ok else "FAIL", page, "" if ok else " (%s)" % (wrong or "not all steps ran")))

@@ -1,0 +1,25 @@
+<!DOCTYPE html><meta charset="utf-8"><title>what scripts move for each frame: where it is, how it looks, and its style when it rests</title>
+<style>body{margin:0;font:16px sans-serif}.w{position:relative;width:600px;height:80px;overflow:hidden;background:#eee}.s{display:flex;width:max-content}.c{width:140px;height:60px;margin:5px;background:#07c;color:#fff}
+.t{width:50px;height:50px;background:#a0a;transition:transform 5s}.i{transform:translateX(9px)!important;width:40px;height:40px;background:#0a4}.p{color:#c00}</style>
+<div class=w><div class=s id=a style="transform:translateX(0px)"><div class=c>one</div><div class=c>two</div><div class=c id=three>three</div><div class=c>four</div><div class=c>five</div></div></div>
+<div class=t id=t></div><div class=i id=i style="transform:translateX(0)"></div><div id=o style="opacity:.2;width:90px">fades</div><p id=z>after</p>
+<script>
+const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10).join(' '); };
+const look = (e) => getComputedStyle(e).transform + ' ' + getComputedStyle(e).opacity;
+const steps = (n, each, then) => { let k = 0; const f = () => { each(++k); if (k < n) requestAnimationFrame(f); else then(); }; requestAnimationFrame(f); };
+let seen = 0; new MutationObserver((l) => { seen += l.length; }).observe(a, { attributes: true });
+steps(20, (k) => { a.style.transform = `translateX(${-10 * k}px)`; if (k === 10) console.log('on its way', box(three), look(a)); }, () => {
+  console.log('there', box(a), box(three), look(a), 'told', a.style.transform);
+  const at = document.elementFromPoint(100, 30); console.log('under the pointer', at.textContent);
+  setTimeout(() => { console.log('at rest', box(a), box(three), look(a), 'seen', seen);
+    // others change with it, and what is in it
+    steps(12, (k) => { a.style.transform = `translate(${k}px, 10%) scale(1.${k})`; if (k === 6) { three.textContent = 'other'; three.className = 'c p'; } if (k === 9) a.style.color = 'red'; }, () => {
+      console.log('scaled', box(a), box(three), look(a), getComputedStyle(three).color, getComputedStyle(a).color);
+      steps(8, (k) => { a.style.transform = k < 7 ? `rotate(${k * 10}deg)` : k < 8 ? 'none' : ''; o.style.opacity = k < 7 ? '.' + (k + 1) : 1; i.style.transform = `translateX(${k * 9}px)`; }, () => {
+        console.log('none', box(a), look(a), '|', look(o), '|', box(i), look(i));
+        steps(6, (k) => { a.style.cssText = `--x:${k}px;transform:translateX(var(--x))`; }, () => { console.log('by a variable', box(a), look(a));
+          steps(6, (k) => { a.style.transform = `translateX(${k}em)`; }, () => { console.log('in letter widths', box(a), look(a));
+            t.style.transform = 'translateX(0px)'; steps(5, (k) => { t.style.transform = `translateX(${k * 10}px)`; }, () => { console.log('a transition goes slower', t.getBoundingClientRect().left < 20);
+              steps(10, (k) => { a.style.transform = `translateX(${k * 3}px)`; if (k === 8) z.before(a.parentNode); }, () => { console.log('elsewhere', box(a), box(z)); a.parentNode.style.display = 'none'; console.log('hidden', box(a), look(a)); console.log('end'); }); }); }); }); }); }); }, 500);
+});
+</script>

@@ -1,0 +1,73 @@
+css_properties::slide(): an element's own transform and opacity as a script moves it, drawn but not laid out until its styles are computed again.
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -70,6 +70,8 @@
+             std::optional<length_vector> transform;
+             size_t                       own  = 0; // where transform's own begin, as m_transform_own
+             bool                         held = false;
++            bool                         slid = false; // the style's own, not laid out yet (slide)
++            float                        laid = 1.0f;  // the opacity before that
+         };
+         std::shared_ptr<motion> m_motion;
+         float                   m_own_opacity = 1.0f; // the style's
+@@ -307,6 +309,10 @@
+         // Null values: as the style says. True when it has to be laid out again for it.
+         bool move(const std::optional<float>& opacity, const std::optional<length_vector>& transform, size_t own,
+                   bool held);
++        // The style's own opacity (null: as it is) and transform (likewise) are these now, and only drawn so: until its
++        // styles are computed again it is laid out as it was.
++        void slide(const std::optional<float>& opacity, const std::optional<length_vector>& transform);
++        void slide_back(); // as it is laid out
+         size_t shown_transform_own() const
+         {
+             return m_motion && m_motion->transform ? m_motion->own : m_transform_own;
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -82,6 +82,35 @@
+     return true;
+ }
+ 
++void litehtml::css_properties::slide(const std::optional<float>& opacity, const std::optional<length_vector>& transform)
++{
++    if(!m_motion)
++    {
++        m_motion       = std::make_shared<motion>();
++        m_motion->slid = true;
++        m_motion->laid = m_own_opacity;
++    }
++    if(opacity)
++    {
++        m_opacity = m_own_opacity = *opacity;
++    }
++    if(transform)
++    {
++        m_own_transform     = *transform;
++        m_motion->transform = *transform;
++    }
++}
++
++void litehtml::css_properties::slide_back()
++{
++    if(m_motion && m_motion->slid)
++    {
++        m_opacity = m_own_opacity = m_motion->laid;
++        m_own_transform           = m_transform;
++        m_motion.reset();
++    }
++}
++
+ litehtml::length_vector litehtml::css_properties::transform_steps(const html_tag* el, const std::string& text) const
+ {
+     style own;
+@@ -488,6 +517,10 @@
+     {
+         m_filter.clear();
+     }
++    if(m_motion && m_motion->slid)
++    {
++        m_motion.reset();
++    }
+     const length_vector shown         = shown_transform();
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+     // translate, rotate and scale come before what transform has.

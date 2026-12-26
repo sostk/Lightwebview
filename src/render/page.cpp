@@ -518,7 +518,11 @@ class View : public litehtml::document_container {
             if (!whole && focus_node_ != frame_->focused && doc_->get_focused_element())
                 doc_->set_focus(nullptr, true, [](const litehtml::position &) {});
             in_place_ = restyled_ = false;
-            if (whole || !update()) {
+            if (!whole && slide()) {
+                in_place_ = restyled_ = true;
+                ++page_.stats.updates_partial;
+                page_.stats.partial_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            } else if (other_changes_ = true; whole || !update()) {
                 in_place_ = false;
                 build();
                 ++page_.stats.builds;
@@ -551,6 +555,172 @@ class View : public litehtml::document_container {
         if (move_all(page_.b.now_ms(), true)) redo = true;
         if (redo || looks) restore_scrolls();
         return redo || looks;
+    }
+
+    // --- what scripts move by and by ---
+    // An inline style without its transform and opacity, and those two.
+    struct Slide {
+        std::string rest, transform, opacity;
+        bool plain = true;  // false: something in it is not looked into here
+    };
+    static Slide slide_of(const std::string &style) {
+        Slide s;
+        for (size_t i = 0; i < style.size();) {
+            size_t end = i;
+            for (int depth = 0; end < style.size() && (depth > 0 || style[end] != ';'); ++end) {
+                const char c = style[end];
+                depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+                if (c == '"' || c == '\'' || c == '\\' || c == '/' || c == '!') s.plain = s.plain && c == '/' && depth > 0;
+            }
+            const std::string one = style.substr(i, end - i);
+            i = end + 1;
+            const size_t colon = one.find(':');
+            if (colon == std::string::npos) continue;
+            std::string name;
+            for (char c : one.substr(0, colon))
+                if (std::isspace(static_cast<unsigned char>(c)) == 0) name += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            size_t from = colon + 1, to = one.size();
+            while (from < to && std::isspace(static_cast<unsigned char>(one[from])) != 0) ++from;
+            while (to > from && std::isspace(static_cast<unsigned char>(one[to - 1])) != 0) --to;
+            const std::string v = one.substr(from, to - from);
+            if (name == "transform") s.transform = v;
+            else if (name == "opacity") s.opacity = v;
+            else if (name != "-webkit-transform" && name != "-moz-transform" && name != "-ms-transform" && name != "-o-transform") s.rest += name + ":" + v + ";";
+            else if (style.find(" transform") == std::string::npos && style.find(";transform") == std::string::npos && style.rfind("transform", 0) != 0) s.plain = false;
+        }
+        return s;
+    }
+    static bool a_number(const std::string &s, float *v) {
+        char *end = nullptr;
+        *v = std::strtof(s.c_str(), &end);
+        return !s.empty() && *end == '\0' && std::isfinite(*v);
+    }
+    struct Slid {
+        double at = 0;     // when its style last changed by these alone
+        std::string laid;  // the style it is laid out with; while it slides
+        bool slides = false;
+        uint64_t seen = 0;  // the document's version that was at
+        bool goes_on = false;  // it had changed shortly before
+    };
+    std::map<lxb_dom_node_t *, Slid> slid_;
+    bool other_changes_ = false;  // since the last recording there was more than what slid
+    static constexpr double kRest = 250;  // ms: one that did not move for so long is at rest
+
+    // Scripts that give an element another transform or opacity for each frame (sliders, marquees): from the second time on it
+    // is only drawn elsewhere, as what an animation moves is, and laid out when it rests (rest). True: all that changed is that.
+    bool slide() {
+        const double now = static_cast<double>(page_.b.now_ms());
+        struct One {
+            lxb_dom_node_t *node;
+            litehtml::html_tag *tag;
+            std::string style;
+            std::optional<float> opacity;
+            std::optional<litehtml::length_vector> transform;
+        };
+        std::vector<One> all;
+        const auto none = [&] {  // the usual way, for all: those that slide too, as others may be laid out by them
+            for (auto &[node, s] : slid_) {
+                if (!s.slides) continue;
+                lay_down(node, s);
+                auto &attrs = frame_->changes[node].attrs;
+                if (std::find(attrs.begin(), attrs.end(), "style") == attrs.end()) attrs.push_back("style");
+            }
+            return false;
+        };
+        if (!doc_ || selector_attrs_.count("style") || frame_->changes.empty()) return none();
+        bool ok = true;
+        for (const auto &[node, change] : frame_->changes) {
+            const auto it = el_of_.find(node);
+            if (change.subtree || change.children || change.attrs.size() != 1 || change.attrs[0] != "style" || it == el_of_.end() || !is_connected(node)) {
+                ok = false;
+                continue;
+            }
+            auto *tag = dynamic_cast<litehtml::html_tag *>(it->second.get());
+            const auto ri = it->second->get_render_item();
+            const char *had = tag != nullptr ? tag->get_attr("style") : nullptr;
+            if (had == nullptr || !ri || node->local_name == LXB_TAG_SVG) {
+                ok = false;
+                continue;
+            }
+            One one{node, tag, attr(node, "style"), {}, {}};
+            const Slide was = slide_of(had), is = slide_of(one.style);
+            const auto &css = tag->css();
+            if (!was.plain || !is.plain || was.rest != is.rest || was.transform.empty() != is.transform.empty() || was.opacity.empty() != is.opacity.empty() || css.transition() != nullptr ||
+                css.animation() != nullptr || moved_.count({node, 0}) != 0 || !ri->creates_stacking_context() || is.transform.find("var(") != std::string::npos) {
+                ok = false;
+                continue;
+            }
+            Slid &s = slid_[node];
+            if (s.seen != frame_->dom_version) s.goes_on = now - s.at < kRest, s.at = now, s.seen = frame_->dom_version;
+            if (!s.goes_on) {
+                ok = false;
+                continue;
+            }
+            const auto alike = [](const litehtml::length_vector &a, const litehtml::length_vector &b) {
+                return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto &x, const auto &y) { return x.val() == y.val() && x.units() == y.units(); });
+            };
+            if (is.transform != was.transform) {
+                // (what it had was its inline style's, not that of a rule that is !important)
+                one.transform = css.transform_steps(tag, is.transform);
+                if (one.transform->empty() || css.shown_transform_own() != 0 || !alike(css.transform_steps(tag, was.transform), css.own_transform()) || !ri->has_transform()) ok = false;
+            }
+            if (is.opacity != was.opacity) {
+                float a = 0, b = 0;
+                if (!a_number(was.opacity, &a) || !a_number(is.opacity, &b) || a != css.own_opacity() || a >= 1 || b >= 1 || a < 0 || b < 0) ok = false;
+                one.opacity = b;
+            }
+            all.push_back(std::move(one));
+        }
+        if (!ok) return none();
+        for (One &one : all) {
+            Slid &s = slid_[one.node];
+            if (!s.slides) {
+                s.slides = true;
+                s.laid = one.tag->get_attr("style");
+                again_all_ = true;  // (drawn apart from now on)
+            }
+            one.tag->set_attr("style", one.style.c_str());
+            one.tag->css_now().slide(one.opacity, one.transform);
+            const auto el = el_of_[one.node];
+            if (in_sight(el)) again_.insert(el);
+        }
+        return true;
+    }
+    // One that slid gets the style back it is laid out with, and is styled as others are from there.
+    void lay_down(lxb_dom_node_t *node, Slid &s) {
+        s.slides = false;
+        const auto it = el_of_.find(node);
+        auto *tag = it != el_of_.end() ? dynamic_cast<litehtml::html_tag *>(it->second.get()) : nullptr;
+        if (tag == nullptr || !tag->css().has_motion()) return;  // (its styles were computed since)
+        tag->set_attr("style", s.laid.c_str());
+        tag->css_now().slide_back();
+    }
+    // What has not moved for a while is laid out where it is: it changes once more.
+    void rest(double now) {
+        for (auto it = slid_.begin(); it != slid_.end();) {
+            if (now - it->second.at < kRest) {
+                ++it;
+                continue;
+            }
+            const auto [node, s] = *it;
+            it = slid_.erase(it);
+            if (!s.slides || !el_of_.count(node)) continue;
+            Slid laid = s;
+            lay_down(node, laid);
+            page_.b.attr_changed(frame_, node, "style");
+        }
+    }
+    bool current() const { return doc_ && built_version_ == frame_->dom_version && built_doc_ == frame_->doc && built_gen_ == frame_->generation; }
+    // Whether all that differs from the page as recorded is what slid.
+    bool only_slid() {
+        if (!doc_ || other_changes_ || built_doc_ != frame_->doc || built_gen_ != frame_->generation || frame_->changes_all || full_builds()) return false;
+        if (built_version_ == frame_->dom_version) return true;
+        if (!slide()) return false;
+        built_version_ = frame_->dom_version;
+        frame_->changes.clear();
+        ++looks_version_;
+        ++page_.stats.updates_partial;
+        return true;
     }
 
     // --- animations and transitions ---
@@ -976,6 +1146,7 @@ class View : public litehtml::document_container {
         return changed;
     }
     void node_gone(lxb_dom_node_t *n) {
+        slid_.erase(n);
         scrolls_.erase(n);
         scrollers_.erase(n);
         if (n == computed_node_) computed_node_ = nullptr;
@@ -1482,7 +1653,7 @@ class View : public litehtml::document_container {
             }
             std::string all;
             for (double v : m) all += (all.empty() ? "matrix(" : ", ") + number(std::abs(v) < 5e-7 ? 0 : v);
-            set("transform", steps.size() > c.shown_transform_own() ? all + ")" : "none");
+            set("transform", ri && steps.size() > c.shown_transform_own() ? all + ")" : "none");
             set("transform-origin", px(origin.size() == 2 ? static_cast<float>(origin[0].calc_percent(w)) : static_cast<float>(w) / 2) + " " +
                                         px(origin.size() == 2 ? static_cast<float>(origin[1].calc_percent(h)) : static_cast<float>(h) / 2));
         }
@@ -3355,6 +3526,7 @@ void View::build() {
     built_gen_ = frame_->generation;
     node_of_.clear();
     el_of_.clear();
+    slid_.clear();
     root_tree_.clear();
     styled_.clear();
     background_ = Color{255, 255, 255, 255};
@@ -5655,6 +5827,14 @@ bool Page::update() {
                 if (v->sync_focus()) p.rerecord = true;
     }
     bool moved = false;
+    if (!p.in_script)
+        for (auto &[f, v] : p.views) v->rest(static_cast<double>(p.b.now_ms()));
+    if (p.seen_dom != p.b.dom_version && !p.relayout && !p.rerecord && p.b.main != nullptr && p.b.main->doc != nullptr && p.views.count(p.b.main) != 0) {
+        bool still = true;
+        for (const auto &f : p.b.frames)
+            if (f->doc != nullptr && f.get() != p.b.main) still = still && p.views.count(f.get()) != 0 && p.views[f.get()]->current();
+        if (still && p.view(p.b.main)->only_slid()) moved = true, p.seen_dom = p.b.dom_version;
+    }
     if (p.seen_dom == p.b.dom_version && !p.relayout)
         for (auto &[f, v] : p.views)
             if ((!p.in_script || v->to_show()) && v->moves(static_cast<double>(p.b.now_ms()))) (f == p.b.main ? moved : p.rerecord) = true;

@@ -1,0 +1,12 @@
+on its way 205 5 140 60 matrix(1, 0, 0, 1, -100, 0) 1
+there -200 0 750 70 105 5 140 60 matrix(1, 0, 0, 1, -200, 0) 1 told translateX(-200px)
+under the pointer onetwothreefourfive
+at rest -200 0 750 70 105 5 140 60 matrix(1, 0, 0, 1, -200, 0) 1 seen 20
+scaled -33 2.8 840 78.4 308.6 8.4 156.8 67.2 matrix(1.12, 0, 0, 1.12, 12, 7) 1 rgb(204, 0, 0) rgb(255, 0, 0)
+none 0 0 750 70 none 1 | none 1 | 9 130 40 40 matrix(1, 0, 0, 1, 9, 0) 1
+by a variable 6 0 750 70 matrix(1, 0, 0, 1, 6, 0) 1
+in letter widths 96 0 750 70 matrix(1, 0, 0, 1, 96, 0) 1
+a transition goes slower true
+elsewhere 30 108 750 70 0 204 1280 18
+hidden 0 0 0 0 none 1
+end
