@@ -255,6 +255,24 @@ moving elements' part of the display list is made again (`draw_again`). Other pr
 `@keyframes` are styled and laid out at every step. Transitions run for opacity and transform; other
 properties change at once and send `transitionend` when their time is over.
 
+What scripts move for each frame (another `transform` or `opacity` in the inline style, a second time within 250 ms:
+`View::slide`) is likewise only drawn elsewhere, and styled and laid out when it rests or anything else changes.
+`random-moves.html` compares that with whole builds. `requestAnimationFrame` runs once per drawn frame, 60 a second at
+most (`Browser::set_frame_ms`).
+
+`:has()` is looked up in an index of the tree (`document::find_in`) that lives as long as nothing in the tree changes
+(`document::still`): make one around anything that matches many rules.
+
+A module script runs once all it imports is there (`Browser::Impl::script_ready`), as far as `imports_of` can tell from
+the beginning of the files; what that misses is waited for, and the page stands still meanwhile.
+
+`Intl` speaks English only: numbers, plurals, times ago and lists as written in the US, the UK, Australia, Canada, India,
+New Zealand, Ireland, South Africa and others. Pages rendered on a server compare theirs with ours (React builds the page
+again when one differs), so `numbers.html` holds Chrome's output.
+
+`LWV_WAITS=1` tells what the page stood still for: files, turns of over three seconds (where the script is), and changes
+that took over 60 ms.
+
 `LWV_JSPROF=1` logs which functions of the pages take the time, after every two seconds of script.
 `LWV_JSMEM=10` writes what the scripts' memory is made of, every ten seconds.
 
