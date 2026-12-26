@@ -11,6 +11,8 @@ html[data-theme="dark"]{--bg:#222;--gap:6px} html[data-theme="light"] .c2{letter
 :not([on]) > li{font-weight:bold} [on] li:first-child{color:#0aa} div:has([deep]){outline:3px solid #0f0} ul:has(>[on]) li{color:#c60} p:has(+[pos])::before{content:"H"} .c1:not(:has([q])){letter-spacing:2px} html:has([data-s="2"]) span{padding-left:4px} [deep]{width:55px}
 [flex]{display:flex;gap:5px} [flex]>*{flex-grow:1} [tab~="b"]{text-transform:uppercase} [pos]{position:relative;left:4px} [q^="ab"]:nth-child(2n){background:#fee}
 ul:is([on],[flex]) li + li{margin-left:3px}
+[class*="c1 "]{border-left:3px solid #a00} [class$="c3"] b{text-transform:lowercase} [data-s^="1"] span:not([class~="c3"]){padding-top:3px} div:has(.c2 .c1){border-top:2px solid #0a0} div:has(> [active] b){margin-top:6px} span:has(+ .c2){letter-spacing:3px} :has(> :nth-child(2 of [class*="c2"])){line-height:1.6}
+p:has(.c1):not(:has(.c3)){text-indent:9px} [class*="c3"]:has([label-x]) > *{padding-right:5px} li:has(:hover){color:#f0f} :is(div,p):has(ul > .c1 ~ .c2){padding-bottom:8px}
 </style></head><body><script>
 let seed=+(location.search.slice(1)||1);const R=(n)=>{seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n};
 const T=['div','p','span','ul','li','b'];function mk(d){const e=document.createElement(T[R(T.length)]);if(d>0)for(let i=0;i<1+R(4);i++){e.append(mk(d-1));if(R(2))e.append('word '+R(99)+' ')}else e.append('leaf'+R(99));return e}

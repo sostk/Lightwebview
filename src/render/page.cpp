@@ -3462,7 +3462,9 @@ class View : public litehtml::document_container {
         std::set<std::string> subject, inner;
     };
     std::vector<HasCompound> has_;
-    std::set<std::string> has_inner_all_;  // every HasCompound::inner key
+    // Which of them: by the keys of what their arguments match, and by their own; [name] keys apart.
+    std::unordered_map<std::string, std::vector<size_t>> has_inner_, has_subject_;
+    std::vector<std::string> has_attrs_;
     struct SiblingSelector {
         litehtml::sibling_selector s;
         std::set<std::string> subject;
@@ -3582,15 +3584,19 @@ void View::build() {
     sibling_sel_.clear();
     for (auto &x : sibs) sibling_sel_.push_back({x, {x.subject}});
     has_.clear();
-    has_inner_all_.clear();
+    has_inner_.clear(), has_subject_.clear(), has_attrs_.clear();
     for (auto &h : has) {
         HasCompound c;
         c.subject.insert(h.subject);
         c.inner.insert(h.inner.begin(), h.inner.end());
-        has_inner_all_.insert(h.inner.begin(), h.inner.end());
+        for (const auto &k : c.inner) has_inner_[k].push_back(has_.size());
+        for (const auto &k : c.subject) has_subject_[k].push_back(has_.size());
         c.h = std::move(h);
         has_.push_back(std::move(c));
     }
+    for (const auto *keys : {&has_inner_, &has_subject_})
+        for (const auto &[k, unused] : *keys)
+            if (k[0] == '[' && std::find(has_attrs_.begin(), has_attrs_.end(), k) == has_attrs_.end()) has_attrs_.push_back(k);
     // Pseudo-classes that read attributes.
     for (const char *a : {"disabled", "checked", "selected", "href", "open", "readonly", "required", "placeholder", "type", "value", "dir", "lwv-layer"}) {
         selector_attrs_.insert(a);
@@ -3759,6 +3765,23 @@ bool key_matches(const std::set<std::string> &keys, const litehtml::element &el)
         i = j;
     }
     return false;
+}
+
+// The keys an element has: "*", its tag, "#id", ".class"es, and those of attrs ("[name") that it has.
+template <class Fn>
+void keys_of(const litehtml::element &el, const std::vector<std::string> &attrs, const Fn &fn) {
+    fn("*");
+    fn(litehtml::_s(el.tag()));
+    if (const char *id = el.get_attr("id")) fn(std::string("#") + id);
+    for (const auto &a : attrs)
+        if (el.get_attr(a.c_str() + 1) != nullptr) fn(a);
+    const char *c = el.get_attr("class");
+    while (c != nullptr && *c != '\0') {
+        while (std::isspace(static_cast<unsigned char>(*c)) != 0) ++c;
+        const char *from = c;
+        while (*c != '\0' && std::isspace(static_cast<unsigned char>(*c)) == 0) ++c;
+        if (c > from) fn("." + std::string(from, c));
+    }
 }
 
 }  // namespace
@@ -4042,19 +4065,19 @@ bool View::update() {
     // the kept siblings of children that came or went. The selector parts that could are tested on them
     // before and after; a different result builds everything.
     std::vector<const HasCompound *> touched;
+    std::vector<char> touched_has;
     if (!has_.empty()) {
         std::vector<char> is_touched(has_.size(), 0);
+        const auto each_key = [this](const litehtml::element &e, const auto &fn) { keys_of(e, has_attrs_, fn); };
         size_t left = has_.size();
         std::function<void(const litehtml::element::ptr &)> scan = [&](const litehtml::element::ptr &e) {
             if (left == 0 || e->is_text()) return;
-            if (key_matches(has_inner_all_, *e)) {
-                for (size_t i = 0; i < has_.size(); ++i) {
-                    if (!is_touched[i] && key_matches(has_[i].inner, *e)) {
-                        is_touched[i] = 1;
-                        --left;
-                    }
-                }
-            }
+            each_key(*e, [&](const std::string &k) {
+                const auto it = has_inner_.find(k);
+                if (it == has_inner_.end()) return;
+                for (const size_t i : it->second)
+                    if (!is_touched[i]) is_touched[i] = 1, --left;
+            });
             for (const auto &c : e->children()) scan(c);
         };
         for (const auto &sw : swaps) {
@@ -4068,6 +4091,7 @@ bool View::update() {
         for (size_t i = 0; i < has_.size(); ++i) {
             if (is_touched[i]) touched.push_back(&has_[i]);
         }
+        touched_has = std::move(is_touched);
     }
     struct Probe {
         litehtml::element::ptr el;
@@ -4088,9 +4112,16 @@ bool View::update() {
         std::set<litehtml::element *> added;
         auto add = [&](const litehtml::element::ptr &e) {
             if (e->is_text() || replaced.count(e.get()) || !added.insert(e.get()).second) return;
-            for (const HasCompound *h : touched) {
-                if (key_matches(h->subject, *e)) probes.push_back({e, h->h.compound, nullptr, false});
-            }
+            const size_t first = probes.size();
+            keys_of(*e, has_attrs_, [&](const std::string &k) {
+                const auto it = has_subject_.find(k);
+                if (it == has_subject_.end()) return;
+                for (const size_t i : it->second) {
+                    const auto *compound = has_[i].h.compound;
+                    if (touched_has[i] && std::none_of(probes.begin() + static_cast<std::ptrdiff_t>(first), probes.end(), [&](const Probe &p) { return p.compound == compound; }))
+                        probes.push_back({e, compound, nullptr, false});
+                }
+            });
         };
         auto up_from = [&](const litehtml::element::ptr &from, bool self) {
             for (auto q = from; q; q = q->parent()) {
@@ -4122,7 +4153,10 @@ bool View::update() {
         }
     }
     std::vector<litehtml::element::ptr> places;  // whose children are others now
-    for (auto &pr : probes) pr.before = pr.test();
+    {
+        const litehtml::document::still here(*doc_, doc_->root());
+        for (auto &pr : probes) pr.before = pr.test();
+    }
     for (auto &l : lists) {
         places.push_back(l.el);
         for (const auto &r : l.removed) forget(r);
@@ -4139,6 +4173,7 @@ bool View::update() {
     // Those that match differently now are made again, with what is in them; for :has() also what follows them,
     // which a rule may reach from there.
     std::set<lxb_dom_node_t *> again;
+    std::optional<litehtml::document::still> here(std::in_place, *doc_, doc_->root());
     for (const auto &pr : probes) {
         if (pr.test() == pr.before) continue;
         const Why why = pr.compound != nullptr ? Why::Has : Why::Siblings;
@@ -4151,6 +4186,7 @@ bool View::update() {
         for (lxb_dom_node_t *s = it->second->next; s != nullptr; s = s->next)
             if (el_of_.count(s)) again.insert(s);
     }
+    here.reset();
     for (auto it = again.begin(); it != again.end();) {
         bool inside = false;
         for (lxb_dom_node_t *p = flat_parent(*it); p != nullptr && !inside; p = flat_parent(p)) inside = again.count(p) != 0;

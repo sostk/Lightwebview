@@ -1,0 +1,449 @@
+What :has() looks for is looked up while the tree stands still (document::still); rules with [name=value] parts matter to a change only when those say something else of the new value.
+
+--- a/include/litehtml/css_selector.h
++++ b/include/litehtml/css_selector.h
+@@ -169,6 +169,9 @@
+         }
+     };
+ 
++    // Whether an attribute of this value (null: there is none) is as the selector says.
++    bool attribute_matches(const css_attribute_selector& sel, const char* value);
++
+     //////////////////////////////////////////////////////////////////////////
+ 
+     class css_element_selector // compound selector: div.class:hover
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -307,6 +307,23 @@
+                                std::vector<litehtml::shared_ptr<element>>& remake);
+         // Other fonts are there (the container's create_font answers differently): all takes its font again.
+         void fonts_changed();
++        // While one of these lives nothing is put into or taken out of what is in `top`, and no class or id changes there:
++        // what :has() looks for in an element is then looked up, not looked for.
++        class still
++        {
++            document&      m_doc;
++            const element* m_was;
++
++          public:
++            still(document& doc, const litehtml::shared_ptr<element>& top);
++            ~still();
++            still(const still&)            = delete;
++            still& operator=(const still&) = delete;
++        };
++        // The elements in `el` that have what `compound` asks for (a class, a tag or that it is pressed, focused...), in tree
++        // order; false:
++        // that is not known. They are to be tested still.
++        bool find_in(const element* el, const css_element_selector& compound, std::vector<element*>& found) const;
+         // The attribute names any selector tests (class and id included), the compounds :has() is in, and
+         // the parts of selectors whose match on an element depends on its siblings or children
+         // (:first-child, :nth-child() and the like, + and ~).
+@@ -331,11 +348,24 @@
+             bool                          siblings = false; // has + or ~
+             bool                          has      = false; // has :has()
+             bool                          pseudo   = false; // styles a pseudo-element
++            std::vector<const css_attribute_selector*> tests = {}; // all its [name] parts, those of a class too
++            // Whether any of those of this name says something else of the other value.
++            bool minds(string_id name, const char* had, const char* now) const;
+         };
+         // Rules by each class and each attribute they test anywhere, and where each rule is in the cascade.
+         std::unordered_map<string_id, std::vector<class_rule>> m_class_rules;
+         std::unordered_map<string_id, std::vector<class_rule>> m_attr_rules;
+         std::set<std::string>                                  m_content_attrs; // in content: attr(name)
++        // Of what is in m_still (see still), made when first asked for: the elements in tree order, from where to
++        // where those in each are, and where those of a class or a tag are.
++        struct tree_index
++        {
++            std::vector<element*>                                order;
++            std::unordered_map<const element*, std::pair<int, int>> inside;
++            std::unordered_map<string_id, std::vector<int>>      by_class, by_tag, by_state;
++        };
++        const element*                      m_still = nullptr;
++        mutable std::shared_ptr<tree_index> m_tree;
+ 
+       public:
+         // Styled elements with animations, and those whose opacity or transform is another one now and that have
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -260,6 +260,10 @@
+             return false;
+         }
+         // Its classes; null for what can have none.
++        virtual const std::vector<string_id>* state_names() const // :hover, :focus and others it has now
++        {
++            return nullptr;
++        }
+         virtual const std::vector<string_id>* class_names() const
+         {
+             return nullptr;
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -61,6 +61,10 @@
+         {
+             return *m_css;
+         }
++        const std::vector<string_id>* state_names() const override
++        {
++            return &m_pseudo_classes;
++        }
+         const std::vector<string_id>* class_names() const override
+         {
+             return &m_classes;
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -434,11 +434,14 @@
+             // Apply media features.
+             update_media_lists(m_media);
+ 
+-            // Apply parsed styles.
+-            m_root->apply_stylesheet(m_styles);
++            {
++                const still here(*this, m_root);
++                // Apply parsed styles.
++                m_root->apply_stylesheet(m_styles);
+ 
+-            // Apply user styles if any
+-            m_root->apply_stylesheet(m_user_css);
++                // Apply user styles if any
++                m_root->apply_stylesheet(m_user_css);
++            }
+ 
+             // Initialize element::m_css
+             m_root->compute_styles();
+@@ -1743,8 +1746,104 @@
+         }
+     }
+ 
++    document::still::still(document& doc, const litehtml::shared_ptr<element>& top) :
++        m_doc(doc),
++        m_was(doc.m_still)
++    {
++        if(!m_was)
++        {
++            doc.m_still = top.get();
++            doc.m_tree.reset();
++        }
++    }
++
++    document::still::~still()
++    {
++        if(!m_was)
++        {
++            m_doc.m_still = nullptr;
++            m_doc.m_tree.reset();
++        }
++    }
++
++    bool document::find_in(const element* el, const css_element_selector& compound, std::vector<element*>& found) const
++    {
++        if(!m_still)
++        {
++            return false;
++        }
++        const auto cls = std::find_if(compound.m_attrs.begin(), compound.m_attrs.end(),
++                                      [](const css_attribute_selector& a) { return a.type == select_class; });
++        const auto state = std::find_if(compound.m_attrs.begin(), compound.m_attrs.end(), [](const css_attribute_selector& a) {
++            return a.type == select_pseudo_class &&
++                   is_one_of(a.name, _active_, _hover_, _focus_, _focus_visible_, _focus_within_);
++        });
++        const bool by_state = state != compound.m_attrs.end();
++        if(cls == compound.m_attrs.end() && compound.m_tag == star_id && !by_state)
++        {
++            return false;
++        }
++        if(!m_tree)
++        {
++            m_tree          = std::make_shared<tree_index>();
++            const auto walk = [&](const auto& self, element* e) -> void {
++                const int at = static_cast<int>(m_tree->order.size());
++                m_tree->order.push_back(e);
++                if(const auto* classes = e->class_names())
++                {
++                    for(const auto name : *classes)
++                    {
++                        auto& list = m_tree->by_class[name];
++                        if(list.empty() || list.back() != at)
++                        {
++                            list.push_back(at);
++                        }
++                    }
++                }
++                m_tree->by_tag[e->tag()].push_back(at);
++                if(const auto* states = e->state_names())
++                {
++                    for(const auto name : *states)
++                    {
++                        m_tree->by_state[name].push_back(at);
++                    }
++                }
++                for(const auto& child : e->children())
++                {
++                    if(!child->is_text())
++                    {
++                        self(self, child.get());
++                    }
++                }
++                m_tree->inside[e] = {at + 1, static_cast<int>(m_tree->order.size())};
++            };
++            walk(walk, const_cast<element*>(m_still));
++        }
++        const auto range = m_tree->inside.find(el);
++        if(range == m_tree->inside.end())
++        {
++            return false;
++        }
++        const auto& lists = by_state                        ? m_tree->by_state
++                            : cls != compound.m_attrs.end() ? m_tree->by_class
++                                                            : m_tree->by_tag;
++        const auto  list  = lists.find(by_state                        ? state->name
++                                       : cls != compound.m_attrs.end() ? cls->name
++                                                                       : compound.m_tag);
++        if(list != lists.end())
++        {
++            for(auto at = std::lower_bound(list->second.begin(), list->second.end(), range->second.first);
++                at != list->second.end() && *at < range->second.second; ++at)
++            {
++                found.push_back(m_tree->order[*at]);
++            }
++        }
++        return true;
++    }
++
+     void document::style_subtree(const litehtml::shared_ptr<element>& el)
+     {
++        const still here(*this, el);
+         el->apply_stylesheet(m_master_css);
+         el->parse_attributes();
+         el->apply_stylesheet(m_styles);
+@@ -2199,9 +2298,11 @@
+                             } else if(attr.type == select_attr && attr.name == class_attr)
+                             {
+                                 classes.insert(empty_id); // [class*=x]: any
++                                rule.tests.push_back(&attr);
+                             } else if(attr.type == select_attr)
+                             {
+                                 attrs.insert(attr.name);
++                                rule.tests.push_back(&attr);
+                             }
+                             rule.pseudo   |= attr.type == select_pseudo_element;
+                             rule.has      |= attr.type == select_pseudo_class && attr.name == _has_;
+@@ -2247,6 +2348,13 @@
+         }
+     }
+ 
++    bool document::class_rule::minds(string_id name, const char* had, const char* now) const
++    {
++        return std::any_of(tests.begin(), tests.end(), [&](const css_attribute_selector* test) {
++            return test->name == name && attribute_matches(*test, had) != attribute_matches(*test, now);
++        });
++    }
++
+     static bool is_universal(const css_element_selector& s)
+     {
+         return s.m_tag == star_id && std::none_of(s.m_attrs.begin(), s.m_attrs.end(), [](const css_attribute_selector& a) {
+@@ -2269,9 +2377,15 @@
+         bool                                      siblings  = false;
+         bool                                      variables = false; // custom properties, which any descendant may use
+         std::vector<element::ptr>                 inline_styled;
+-        const auto                                add = [&](const std::vector<class_rule>& list) {
++        // Only those of the list that mind the other value of the attribute, when one is named
++        const auto                                add = [&](const std::vector<class_rule>& list, string_id name = empty_id,
++                                   const char* had = nullptr, const char* now = nullptr) {
+             for(const auto& rule : list)
+             {
++                if(name != empty_id && !rule.minds(name, had, now))
++                {
++                    continue;
++                }
+                 if(rule.has)
+                 {
+                     if(is_universal(rule.selector->m_right))
+@@ -2320,7 +2434,7 @@
+                     remake.push_back(el);
+                 }
+                 const auto it = m_attr_rules.find(_id(name));
+-                if(it != m_attr_rules.end() && !add(it->second))
++                if(it != m_attr_rules.end() && !add(it->second, _id(name), had, value ? value->c_str() : nullptr))
+                 {
+                     return false;
+                 }
+@@ -2337,7 +2451,8 @@
+             for(string_id id : diff)
+             {
+                 const auto it = m_class_rules.find(id);
+-                if(it != m_class_rules.end() && !add(it->second))
++                if(it != m_class_rules.end() &&
++                   !(id == empty_id ? add(it->second, _id("class"), had, value ? value->c_str() : nullptr) : add(it->second)))
+                 {
+                     return false;
+                 }
+@@ -2471,9 +2586,13 @@
+             }
+             return out;
+         };
+-        const auto before = matches();
++        const auto look = [&]() {
++            const still here(*this, m_root);
++            return matches();
++        };
++        const auto before = look();
+         set_all();
+-        const auto after = matches();
++        const auto after = look();
+ 
+         std::vector<element::ptr> touched;
+         std::set<const element*>  touched_set;
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -902,24 +902,60 @@
+                     };
+                     append_selector_chain(*relative_selector);
+ 
+-                    std::vector<element::ptr> candidates =
+-                        related_elements(shared_from_this(), selector_chain.front()->m_combinator);
+-                    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+-                                                    [&](const element::ptr& el) {
+-                                                        return el->select(selector_chain.front()->m_right) ==
+-                                                               select_no_match;
+-                                                    }),
+-                                     candidates.end());
++                    // Nothing in it that the last part could be: no. Only one part: is one of those it?
++                    const auto down = [](const css_selector* s) {
++                        return s->m_combinator == combinator_descendant || s->m_combinator == combinator_child;
++                    };
++                    if(std::all_of(selector_chain.begin(), selector_chain.end(), down))
++                    {
++                        const auto&           last = *selector_chain.back();
++                        std::vector<element*> found;
++                        if(get_document()->find_in(this, last.m_right, found))
++                        {
++                            if(found.empty())
++                            {
++                                continue;
++                            }
++                            if(selector_chain.size() == 1)
++                            {
++                                matches = std::any_of(found.begin(), found.end(), [&](element* el) {
++                                    return (last.m_combinator == combinator_descendant || el->parent().get() == this) &&
++                                           el->css().get_display() != display_inline_text &&
++                                           el->select(last.m_right) != select_no_match;
++                                });
++                                if(matches)
++                                {
++                                    break;
++                                }
++                                continue;
++                            }
++                        }
++                    }
+ 
+-                    for(size_t i = 1; i < selector_chain.size() && !candidates.empty(); i++)
++                    std::vector<element::ptr> candidates{shared_from_this()};
++                    for(size_t i = 0; i < selector_chain.size() && !candidates.empty(); i++)
+                     {
++                        const auto&               step = *selector_chain[i];
+                         std::vector<element::ptr> next_candidates;
+                         for(const auto& candidate : candidates)
+                         {
+-                            auto related = related_elements(candidate, selector_chain[i]->m_combinator);
+-                            for(const auto& related_candidate : related)
++                            std::vector<element*> there;
++                            if(down(&step) && get_document()->find_in(candidate.get(), step.m_right, there))
++                            {
++                                for(auto* el : there)
++                                {
++                                    if((step.m_combinator == combinator_descendant || el->parent() == candidate) &&
++                                       el->css().get_display() != display_inline_text &&
++                                       el->select(step.m_right) != select_no_match)
++                                    {
++                                        next_candidates.push_back(el->shared_from_this());
++                                    }
++                                }
++                                continue;
++                            }
++                            for(const auto& related_candidate : related_elements(candidate, step.m_combinator))
+                             {
+-                                if(related_candidate->select(selector_chain[i]->m_right) != select_no_match)
++                                if(related_candidate->select(step.m_right) != select_no_match)
+                                 {
+                                     next_candidates.push_back(related_candidate);
+                                 }
+@@ -991,11 +1027,14 @@
+     // https://www.w3.org/TR/selectors-4/#attribute-selectors
+     int html_tag::select_attribute(const css_attribute_selector& sel) const
+     {
+-        const char* sz_attr_value = get_attr(_s(sel.name).c_str());
++        return attribute_matches(sel, get_attr(_s(sel.name).c_str())) ? select_match : select_no_match;
++    }
+ 
++    bool attribute_matches(const css_attribute_selector& sel, const char* sz_attr_value)
++    {
+         if(!sz_attr_value)
+         {
+-            return select_no_match;
++            return false;
+         }
+ 
+         std::string attr_value = sel.caseless_match ? lowcase(sz_attr_value) : sz_attr_value;
+@@ -1003,19 +1042,19 @@
+         switch(sel.matcher)
+         {
+         case attribute_exists:
+-            return select_match;
++            return true;
+ 
+         case attribute_equals:
+             if(attr_value == sel.value)
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+ 
+         case attribute_contains_string: // *=
+             if(sel.value != "" && contains(attr_value, sel.value))
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+ 
+@@ -1023,14 +1062,14 @@
+         case attribute_contains_word: // ~=
+             if(sel.value != "" && contains(split_string(attr_value), sel.value))
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+ 
+         case attribute_starts_with_string: // ^=
+             if(sel.value != "" && match(attr_value, 0, sel.value))
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+ 
+@@ -1039,18 +1078,18 @@
+             // Note: no special treatment for sel.value == ""
+             if(attr_value == sel.value || match(attr_value, 0, sel.value + '-'))
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+ 
+         case attribute_ends_with_string: // $=
+             if(sel.value != "" && match(attr_value, -static_cast<int>(sel.value.size()), sel.value))
+             {
+-                return select_match;
++                return true;
+             }
+             break;
+         }
+-        return select_no_match;
++        return false;
+     }
+ 
+     element::ptr html_tag::find_ancestor(const css_selector& selector, bool apply_pseudo, bool* is_pseudo)
