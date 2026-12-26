@@ -3095,7 +3095,9 @@ class View : public litehtml::document_container {
         if (clipped) {
             if (c.w <= 0 || c.h <= 0) return;
             Box visible = op.box;
-            if (op.kind != Op::Kind::Text && !intersect(visible, c)) return;
+            // (letters lean out of theirs, which begins at their line)
+            if (op.kind == Op::Kind::Text) visible = Box{visible.x - visible.h, visible.y - 2 * visible.h, visible.w + 2 * visible.h, 3 * visible.h};
+            if ((op.kind != Op::Kind::Text || visible.h > 0) && !intersect(visible, c)) return;
             op.clipped = true;
             op.clip = c;
         }
