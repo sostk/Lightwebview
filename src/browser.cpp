@@ -1905,6 +1905,16 @@ int interrupt(JSContext *ctx, void *opaque) {
         static ScriptProfile profile;
         profile.sample(b, ctx);
     }
+    // LWV_WAITS=1: where a turn that takes very long is, every three seconds.
+    static const bool waits = std::getenv("LWV_WAITS") != nullptr;
+    if (waits && b->turn_ms > 0 && b->now_ms() - b->turn_ms > 3000) {
+        b->turn_ms = b->now_ms();
+        JS_ThrowInternalError(ctx, "long turn");
+        JSValue e = JS_GetException(ctx), s = JS_GetPropertyStr(ctx, e, "stack");
+        std::fprintf(stderr, "a turn of over 3 s is in:\n%s", js_string(ctx, s).c_str());
+        JS_FreeValue(ctx, s);
+        JS_FreeValue(ctx, e);
+    }
     return b->out_of_time() ? 1 : 0;
 }
 
@@ -3843,6 +3853,7 @@ Browser::Impl::Step Browser::Impl::step() {
         stop_requested = false;
         deadline_ms = now_ms() + opt.script_timeout_ms;
     }
+    turn_ms = now_ms();
     std::function<void()> in;
     {
         std::lock_guard<std::mutex> lock(inbox_mutex);

@@ -261,6 +261,7 @@ struct Browser::Impl {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     int64_t deadline_ms = 0;
     int64_t last_activity_ms = 0;
+    int64_t turn_ms = 0;  // when the loop took up what it is at
     bool stop_requested = false;
     LoadResult *result = nullptr;
     Frame *active = nullptr;  // the frame whose code runs now (postMessage's sender)
