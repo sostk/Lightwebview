@@ -1709,6 +1709,12 @@ bool set_import_meta(JSContext *ctx, JSValueConst module, const std::string &url
     return true;
 }
 
+// LWV_WAITS=1: what the pages stood still for (debugging), and the requests that took long.
+void waited(const char *what, const std::string &url, int64_t ms) {
+    static const bool on = std::getenv("LWV_WAITS") != nullptr;
+    if (on && ms >= 100) std::fprintf(stderr, "waited %lld ms: %s %s\n", static_cast<long long>(ms), what, url.substr(0, 150).c_str());
+}
+
 JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
     Frame *f = frame_of_ctx(ctx);
     Browser::Impl *b = f->browser;
@@ -1730,6 +1736,7 @@ JSModuleDef *module_load(JSContext *ctx, const char *name, void *) {
             all->came.wait_for(lock, std::chrono::milliseconds(20), [&] { return !all->found.empty(); });
         }
         if (b->interactive) b->deadline_ms += b->now_ms() - from;  // it limits scripts, not the network
+        waited("module", name, b->now_ms() - from);
         if (b->now_ms() > from) b->last_activity_ms = b->now_ms();
         all->loads.erase(name);  // it is made a module now, or asked for again
         std::lock_guard<std::mutex> lock(load->mutex);
@@ -2055,7 +2062,9 @@ HttpResponse Browser::Impl::fetch(Frame *frame, RequestKind kind, HttpRequest re
     }
     const size_t index = result != nullptr ? result->requests.size() - 1 : 0;
     request.timeout_ms = std::max<int64_t>(1000, std::min<int64_t>(request.timeout_ms, deadline_ms - now_ms()));
+    const int64_t from = now_ms();
     r = Http::perform(request, &jar, opt.user_agent, cache.get());
+    waited("fetch", request.url, now_ms() - from);
     if (result != nullptr && index < result->requests.size()) result->requests[index].status = r.status;
     last_activity_ms = now_ms();
     return r;
@@ -3038,6 +3047,7 @@ void Browser::Impl::wait_script(Frame *f, ScriptLoad &load) {
         load.arrived.wait_for(lock, std::chrono::milliseconds(20), [&load] { return load.done; });
     }
     if (now_ms() - from - busy > 0) last_activity_ms = now_ms();
+    waited("script", load.url, now_ms() - from - busy);
     if (interactive) deadline_ms = now_ms() + opt.script_timeout_ms;
 }
 
@@ -3390,7 +3400,9 @@ void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest re
     ++pending_requests;
     request.cancel = &quitting;
     auto job = [this, ep, request, arrived, done, index, log_to, ua = opt.user_agent] {
+        const int64_t from = now_ms();
         auto r = std::make_shared<HttpResponse>(Http::perform(request, &jar, ua, cache.get()));
+        waited("(in the background)", request.url, now_ms() - from);
         const long status = r->status;
         if (arrived) arrived(r);
         enqueue([this, ep, r, status, done, index, log_to, asked = request.url] {
