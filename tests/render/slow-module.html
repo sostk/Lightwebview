@@ -1,0 +1,9 @@
+<!DOCTYPE html><title>the page goes on while what a module imports is on its way (?slow: three seconds)</title><p id=p>.</p><script>
+let ticks = 0, slow = 0; setInterval(() => { ticks++; p.textContent = ticks; }, 50);
+const from = performance.now();
+window.ran = (who) => console.log(who + ' ran, the page went on meanwhile: ' + (ticks > 30) + ', late: ' + (performance.now() - from > 2500));
+window.quick = () => console.log('a script does not wait behind ' + (slow === 0 ? 'twelve slow answers' : 'nothing'));
+addEventListener('load', () => console.log('load ' + (performance.now() - from > 2500)));
+for (let i = 0; i < 12; i++) fetch('modules/later.mjs?' + i + '&?slow').then(() => slow++);
+setTimeout(() => { const s = document.createElement('script'); s.src = 'modules/quick.js'; document.head.append(s); }, 200);
+</script><script type=module async src="modules/late.mjs"></script><script type=module async>import { said } from './modules/later.mjs?slow'; said('one in the page');</script>

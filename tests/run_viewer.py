@@ -422,6 +422,8 @@ CASES = [
     ("pictures.html", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"sizes 200 1615 320 200\n", r"still 200 200\n", r"scrolled\n"]),
     ("pictures.html?end", "wait@1000,wait@1000,wait@1000,wait@900,F13", [r"scrolled\n"]),
     ("streams.html", ",".join(["wait@1000"] * 11), [re.escape("log: " + l + "\n") for l in STREAMS]),
+    ("slow-module.html", ",".join(["wait@1000"] * 5), [r"log: a script does not wait behind twelve slow answers\n", r"late.mjs ran, the page went on meanwhile: true, late: true\n",
+                                                       r"one in the page ran, the page went on meanwhile: true, late: true\n", r"load true\n"]),
     ("dates.html", "wait@1000,wait@600", [re.escape("log: " + l) for l in open(os.path.join(HERE, "dates.txt"), encoding="utf-8")]),
     ("picture.html", "wait@1000,wait@1000", [re.escape("log: " + l + "\n") for l in PICTURE]),
     # What these log in Chrome is in the .txt beside them.

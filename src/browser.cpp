@@ -1797,7 +1797,20 @@ std::vector<std::string> imports_of(const std::string &s) {
         }
         if (quoted(&name)) continue;  // "use strict"
         const bool imports = word("import"), exports = !imports && word("export");
-        if (!imports && !exports) return out;
+        if (!imports && !exports) {
+            // Bundlers put a little of their own before them: the next that looks like one, if it is near. (One in a string
+            // would be a file fetched for nothing.)
+            const size_t end = std::min(s.size(), i + 8192);
+            size_t at = i;
+            for (;;) {
+                at = s.find("import", at + 1);
+                if (at == std::string::npos || at + 7 >= end) return out;
+                const char before = s[at - 1], after = s[at + 6];
+                if ((before == ';' || before == '\n' || before == '}') && (after == '{' || after == '"' || after == '\'' || after == '*' || after == ' ')) break;
+            }
+            i = at;
+            continue;
+        }
         i += 6;
         space();
         if (imports && i < s.size() && (s[i] == '(' || s[i] == '.')) return out;  // import() and import.meta are code
@@ -2955,7 +2968,9 @@ std::shared_ptr<ScriptLoad> Browser::Impl::want_module(Frame *f, const std::stri
                       if (f->ctx == nullptr || f->generation != gen) return;
                       active = f;
                       follow_modules(f);
+                      const auto all = f->modules;
                       finish_imports(f);
+                      if (f->ctx != nullptr && f->modules == all) run_arrived(f);
                   });
     return keep;
 }
@@ -2981,21 +2996,24 @@ void Browser::Impl::follow_modules(Frame *f) {
     }
 }
 
+// Whether a module and all it imports, as far as their beginnings tell, has come.
+static bool module_here(const ModuleLoads &all, const std::string &root) {
+    std::set<std::string> seen{root};
+    std::vector<std::string> left{root};
+    while (!left.empty()) {
+        const std::string url = std::move(left.back());
+        left.pop_back();
+        if (all.missing.count(url)) return false;
+        if (const auto it = all.imports.find(url); it != all.imports.end())
+            for (const auto &next : it->second)
+                if (seen.insert(next).second) left.push_back(next);
+    }
+    return true;
+}
+
 void Browser::Impl::finish_imports(Frame *f) {
     const auto all = f->modules;
-    const auto here = [&](const std::string &root) {
-        std::set<std::string> seen{root};
-        std::vector<std::string> left{root};
-        while (!left.empty()) {
-            const std::string url = std::move(left.back());
-            left.pop_back();
-            if (all->missing.count(url)) return false;
-            if (const auto it = all->imports.find(url); it != all->imports.end())
-                for (const auto &next : it->second)
-                    if (seen.insert(next).second) left.push_back(next);
-        }
-        return true;
-    };
+    const auto here = [&](const std::string &root) { return module_here(*all, root); };
     for (size_t i = 0; i < all->waiting.size();) {
         if (!here(all->waiting[i].url)) {
             ++i;
@@ -3023,6 +3041,37 @@ void Browser::Impl::script_done(Frame *f) {
     f->on_complete = nullptr;
 }
 
+// Whether a script can run now: its file is there and, for a module, all it imports. (What was missed of those, and only
+// that, is waited for as it runs.)
+bool Browser::Impl::script_ready(Frame *f, lxb_dom_node_t *n) {
+    bool module = false;
+    const bool external = has_attr(n, "src"), runs = runnable_type(n, &module);
+    std::string name = f->url + "#" + std::to_string(reinterpret_cast<uintptr_t>(n)), code;
+    if (external) {
+        const auto load = load_script(f, n);
+        std::lock_guard<std::mutex> lock(load->mutex);
+        if (!load->done) return false;
+        if (!runs || !module) return true;
+        name = load->url;
+        if (!f->modules->looked.count(name)) code = load->response.body;
+    } else if (!runs || !module) {
+        return true;
+    } else if (!f->modules->looked.count(name)) {
+        code = text_content(n);
+    }
+    if (f->modules->looked.insert(name).second) {
+        const std::vector<std::string> names = imports_of(code);
+        for (const auto &one : names) {
+            std::string url;
+            if (!resolve_module(f, one, external ? name : f->base_url, &url) || url.rfind("http", 0) != 0) continue;
+            f->modules->imports[name].push_back(url);
+            if (!f->modules->known.count(url)) want_module(f, url);
+        }
+    }
+    follow_modules(f);
+    return module_here(*f->modules, name);
+}
+
 // The scripts that need not wait for others, as they arrive, and the ordered ones up to the first on its way.
 void Browser::Impl::run_arrived(Frame *f) {
     auto run = [this, f](lxb_dom_node_t *n) {
@@ -3033,7 +3082,7 @@ void Browser::Impl::run_arrived(Frame *f) {
         ran = false;
         for (size_t i = 0; i < f->async_scripts.size(); ++i) {
             lxb_dom_node_t *n = f->async_scripts[i];
-            if (has_attr(n, "src") && !has_arrived(*load_script(f, n))) continue;
+            if (!script_ready(f, n)) continue;
             f->async_scripts.erase(f->async_scripts.begin() + static_cast<std::ptrdiff_t>(i));
             run(n);
             ran = true;
@@ -3041,7 +3090,7 @@ void Browser::Impl::run_arrived(Frame *f) {
         }
         if (ran || f->ctx == nullptr || f->ordered_scripts.empty()) continue;
         lxb_dom_node_t *n = f->ordered_scripts.front();
-        if (has_attr(n, "src") && !has_arrived(*load_script(f, n))) continue;
+        if (!script_ready(f, n)) continue;
         f->ordered_scripts.pop_front();
         run(n);
         ran = true;
@@ -3433,6 +3482,7 @@ void Browser::Impl::start_request(Frame *frame, RequestKind kind, HttpRequest re
         std::lock_guard<std::mutex> lock(jobs_mutex);
         const bool urgent = kind != RequestKind::Image && kind != RequestKind::Media && kind != RequestKind::Other;
         (urgent ? urgent_jobs : jobs).push_back(std::move(job));
+        if (urgent) enough_workers();
     }
     jobs_cv.notify_one();
 }
@@ -3536,6 +3586,7 @@ int Browser::Impl::start_stream(Frame *f, RequestKind kind, HttpRequest request,
     {
         std::lock_guard<std::mutex> lock(jobs_mutex);
         urgent_jobs.push_back(std::move(job));
+        enough_workers();
     }
     jobs_cv.notify_one();
     return id;
@@ -3635,13 +3686,20 @@ void Browser::Impl::ensure_workers() {
     for (int i = 0; i < 8; ++i) add_worker();
 }
 
+// Some servers take their time: what the page needs to go on does not wait behind them. jobs_mutex is held.
+void Browser::Impl::enough_workers() {
+    for (size_t need = urgent_jobs.size(), have = static_cast<size_t>(idle_workers); have < need && workers.size() < 20; ++have) add_worker();
+}
+
 void Browser::Impl::add_worker() {
     workers.emplace_back([this] {
         for (;;) {
             std::function<void()> job;
             {
                 std::unique_lock<std::mutex> lock(jobs_mutex);
+                ++idle_workers;
                 jobs_cv.wait(lock, [this] { return quitting || !jobs.empty() || !urgent_jobs.empty(); });
+                --idle_workers;
                 if (quitting) return;
                 auto &from = urgent_jobs.empty() ? jobs : urgent_jobs;
                 job = std::move(from.front());

@@ -85,6 +85,7 @@ struct ModuleLoads {
     // By address; the engine's thread: those asked for, those not here yet, and what each imports.
     std::map<std::string, std::shared_ptr<ScriptLoad>> loads;
     std::set<std::string> known, missing;
+    std::set<std::string> looked;  // the module scripts whose imports were asked for
     std::map<std::string, std::vector<std::string>> imports;
     // import()s that wait for their modules
     struct Waiting {
@@ -334,6 +335,7 @@ struct Browser::Impl {
     std::condition_variable jobs_cv;
     std::deque<std::function<void()>> jobs, urgent_jobs;  // urgent: what the page waits for, not its pictures
     std::vector<std::thread> workers;
+    int idle_workers = 0;  // (jobs_mutex)
     std::vector<std::shared_ptr<WebSocket>> ended_sockets;  // stopped; their threads end soon
     int next_socket = 0;
     std::atomic<bool> quitting{false};
@@ -348,6 +350,7 @@ struct Browser::Impl {
     void work(std::function<void()> fn);  // runs fn on a worker thread
     void ensure_workers();
     void add_worker();
+    void enough_workers();
     int start_stream(Frame *frame, RequestKind kind, HttpRequest request, std::shared_ptr<Held> callback);
     void give_stream(Frame *frame, int id);  // what has come of it, to its callback
     int next_stream = 0;
@@ -485,6 +488,7 @@ struct Browser::Impl {
     void start_worker(Frame *worker, const std::string &url, const std::string &code);
     void end_worker(Frame *parent, int id);
     void run_parser_scripts(Frame *frame);
+    bool script_ready(Frame *f, lxb_dom_node_t *script);
     void run_script(Frame *frame, lxb_dom_node_t *script);
     std::shared_ptr<ScriptLoad> want_module(Frame *f, const std::string &url);
     void want_imports(Frame *f, const std::string &base, const std::vector<std::string> &names);
