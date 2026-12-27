@@ -1,0 +1,43 @@
+What is hidden counts for what there is to scroll, as in browsers.
+
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -2034,6 +2034,8 @@
+ {
+     // (of what is in it: added as it is walked through)
+     uint8_t holds = 0;
++    // (what is hidden takes up its room all the same)
++    const bool takes_room = !m_skip && css().get_display() != display_none;
+     // The post-layout work of apply_translations() and calc_bounds() is folded into this traversal:
+     // the transforms must be applied before the bounds use m_pos, and the fixed boxes are registered
+     // exactly where apply_translations() used to do it.
+@@ -2076,7 +2078,7 @@
+     {
+         holds |= holds_apart;
+     }
+-    if(clips_overflow_x() != clips_overflow_y() || (!is_visible() && !m_children.empty()))
++    if(clips_overflow_x() != clips_overflow_y() || (!takes_room && !m_children.empty()))
+     {
+         holds |= holds_other;
+     }
+@@ -2107,9 +2109,9 @@
+ 
+     if(!inline_processed)
+     {
+-        if(is_visible() || scroll_container)
++        if(takes_room || scroll_container)
+         {
+-            if(is_visible() && !is_viewport_fixed())
++            if(takes_room && !is_viewport_fixed())
+             {
+                 // Negative margins cannot exclude the border box from an element's scrollable overflow.
+                 const pixel_t overflow_left  = std::min(left(), content_left());
+@@ -2214,7 +2216,7 @@
+         }
+     }
+     // What was not looked into may hold anything.
+-    if(!inline_processed && !is_visible() && !scroll_container && !m_children.empty())
++    if(!inline_processed && !takes_room && !scroll_container && !m_children.empty())
+     {
+         holds = holds_any;
+     }
