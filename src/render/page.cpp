@@ -744,12 +744,16 @@ class View : public litehtml::document_container {
         Timing timing;
         float opacity = 1;                 // from
         litehtml::length_vector transform;
+        int look = -1;                     // another property: its number (css_properties::look_names)
+        litehtml::css_properties::look from, to, back;  // back: what it would turn round to
+        double share = 1;                  // how much of its time it takes: less if it turned round on its way
+        bool jumps = false;                // shown at its end from the start; those who wait for that are told in time
         bool told = false;
     };
     struct Moved {
         litehtml::element::ptr el;
         std::vector<Moving> moving;
-        std::map<std::string, Changing> changing;  // by property; only opacity and transform go there by and by
+        std::map<std::string, Changing> changing;  // by property
         std::string others;                        // the other properties the animations give it now
         bool set = false;                          // its style has something of these
     };
@@ -849,7 +853,10 @@ class View : public litehtml::document_container {
         for (const Moving &old : m.moving)
             if (!old.name.empty() && old.name[0] != 1 && old.iteration >= 0 && !old.over) tell_motion(k, "animationcancel", old.name, 0);
         m.moving = std::move(next);
-        if (!displayed(m.el)) m.changing.clear();
+        if (!displayed(m.el)) {
+            for (const auto &c : m.changing) tell_motion(k, "transitioncancel", c.first, 0);
+            m.changing.clear();
+        }
     }
 
     // One step's matrix to another's: by what it turns and scales, so that half a turn does not shrink it.
@@ -916,6 +923,8 @@ class View : public litehtml::document_container {
     bool move_all(double now, bool fresh) {
         if (!doc_) return false;
         bool lay_out = false, differs = false, restack = false;
+        std::vector<litehtml::element::ptr> resized, recoloured;  // other lengths; what those in them take from them
+        const bool wait = !fresh && now < glide_next_;
         std::vector<litehtml::document::attr_change> attrs;
         if (scripted_seen_ != frame_->scripted_version) {
             scripted_seen_ = frame_->scripted_version;
@@ -932,6 +941,7 @@ class View : public litehtml::document_container {
                 const MovedKey k = moved_key(el);
                 if (k.first != nullptr && element_of(k) == el) moved_[k].el = el;
             }
+            size_t started = 0;
             const auto changes = std::move(doc_->m_transitions);
             doc_->m_transitions.clear();
             for (const auto &c : changes) {
@@ -940,19 +950,21 @@ class View : public litehtml::document_container {
                 const MovedKey k = moved_key(el);
                 if (k.first == nullptr || element_of(k) != el) continue;
                 const auto &lists = *el->css().transition();
-                std::vector<const char *> props = c.others;
+                std::vector<const char *> props;
+                for (const auto &o : c.others) props.push_back(litehtml::css_properties::look_names[o.first]);
                 if (c.opacity) props.push_back("opacity");
                 if (c.transform) props.push_back("transform");
+                size_t which = 0;
                 for (const char *prop : props) {
+                    const auto *look = which < c.others.size() ? &c.others[which] : nullptr;
+                    ++which;
                     const bool see = std::strcmp(prop, "opacity") == 0, moves = std::strcmp(prop, "transform") == 0;
                     std::optional<Timing> t;
                     const size_t n = static_cast<size_t>(std::count(lists[0].begin(), lists[0].end(), ',')) + 1;
                     for (size_t i = 0; i < n; ++i) {
                         std::string of = nth(lists[0], i);
                         if (of.rfind("-webkit-", 0) == 0) of.erase(0, 8);
-                        const size_t side = std::strcspn(prop, "-");  // margin: of all its sides
-                        if (of != prop && of != "all" && !of.empty() && !((of == "margin" || of == "padding") && of.size() == side && of.compare(0, side, prop, side) == 0) &&
-                            !(of == "background" && std::strcmp(prop, "background-color") == 0)) continue;
+                        if (of != prop && of != "all" && !of.empty() && !part_of(prop, of)) continue;
                         t.emplace();
                         t->duration = std::max(0.0, milliseconds(nth(lists[1], i)));
                         t->delay = milliseconds(nth(lists[2], i));
@@ -961,9 +973,34 @@ class View : public litehtml::document_container {
                     }
                     Moved &m = moved_[k];
                     m.el = el;
-                    if (const auto was = m.changing.find(prop); was != m.changing.end()) tell_motion(k, "transitioncancel", prop, 0), m.changing.erase(was);
+                    std::optional<Changing> old;
+                    if (const auto was = m.changing.find(prop); was != m.changing.end()) {
+                        old = std::move(was->second);
+                        tell_motion(k, "transitioncancel", prop, 0), m.changing.erase(was);
+                    }
                     if (!t || t->duration + t->delay <= 0) continue;
+                    double share = 1;
+                    if (look != nullptr) {
+                        const auto own = el->css().own_look(look->first);
+                        if (!litehtml::css_properties::look_between(look->first, look->second, own, 0.5) || look->second == own ||
+                            std::abs(look->second.length.val() - own.length.val()) + (look->first < litehtml::css_properties::look_colours ? 0 : 1) < 0.02) continue;
+                        // Turned round on its way it takes as long as it took to get there.
+                        if (old && old->look >= 0 && !old->jumps && old->back == own) {
+                            const Moment at = moment(old->timing, now - old->began);
+                            share = std::clamp(std::abs((at.applies ? eased(old->timing.easing, at.part) : 0) * old->share + 1 - old->share), 0.0, 1.0);
+                            t->duration *= share;
+                            if (t->delay < 0) t->delay *= share;
+                        }
+                    }
                     Changing &s = m.changing[prop];
+                    s.share = share;
+                    if (look != nullptr) {
+                        s.look = static_cast<int>(look->first);
+                        s.from = look->second, s.to = el->css().own_look(look->first);
+                        s.back = old && old->look >= 0 && old->back == el->css().own_look(look->first) ? old->to : look->second;
+                        s.jumps = ++started > kGlides || (look->first == litehtml::css_properties::look_color && !few_in(el)) ||
+                                  (look->first < litehtml::css_properties::look_colours && el->css().get_display() == litehtml::display_table_cell);
+                    }
                     s.began = now;
                     s.timing = *t;
                     if (see) s.opacity = *c.opacity;
@@ -981,6 +1018,15 @@ class View : public litehtml::document_container {
                 continue;
             }
             if (el != m.el) m.el = el, m.set = false, m.others.clear();
+            if (fresh)
+                for (auto c = m.changing.begin(); c != m.changing.end();) {  // those the style has a transition for no more
+                    if (names(el->css().transition(), c->first)) {
+                        ++c;
+                        continue;
+                    }
+                    tell_motion(k, "transitioncancel", c->first, 0);
+                    c = m.changing.erase(c);
+                }
             if (fresh) take_animations(k, m, now);
             auto *tag = dynamic_cast<litehtml::html_tag *>(el.get());
             if (tag == nullptr || (m.moving.empty() && m.changing.empty() && !m.set)) {
@@ -993,8 +1039,13 @@ class View : public litehtml::document_container {
             std::map<std::string, litehtml::length_vector> apart;  // translate, rotate and scale
             std::map<std::string, std::string> others;
             bool active = false;
+            litehtml::css_properties::looks looks;
             for (auto c = m.changing.begin(); c != m.changing.end();) {
                 Changing &s = c->second;
+                if (s.look >= 0 && wait) {
+                    active = true, ++c;
+                    continue;
+                }
                 const Moment at = moment(s.timing, now - s.began);
                 if (!s.told && now - s.began >= s.timing.delay) s.told = true, tell_motion(k, "transitionstart", c->first, 0);
                 if (at.over) {
@@ -1006,6 +1057,9 @@ class View : public litehtml::document_container {
                 const double part = at.applies ? eased(s.timing.easing, at.part) : 0;
                 if (c->first == "opacity") opacity = static_cast<float>(s.opacity + (css.own_opacity() - s.opacity) * part);
                 else if (c->first == "transform") transform = mixed_steps(s.transform, css.own_transform(), part);
+                else if (s.look >= 0 && !s.jumps)
+                    if (const auto on = litehtml::css_properties::look_between(static_cast<size_t>(s.look), s.from, css.own_look(static_cast<size_t>(s.look)), part))
+                        looks.emplace_back(static_cast<size_t>(s.look), *on);
                 ++c;
             }
             for (Moving &a : m.moving) {
@@ -1076,6 +1130,22 @@ class View : public litehtml::document_container {
                 all.insert(all.end(), rest.begin(), rest.end());
                 transform = std::move(all);
             }
+            if (!wait && (css.glides() || !looks.empty())) {
+                using litehtml::css_properties;
+                std::array<css_properties::look, css_properties::look_count> before;
+                for (size_t i = 0; i < before.size(); ++i) before[i] = css.look_at(i);
+                if (css.glide(std::move(looks))) {
+                    bool sizes = false, colours = false;
+                    for (size_t i = 0; i < before.size(); ++i) {
+                        if (before[i] == css.look_at(i)) continue;
+                        if (i < css_properties::look_colours) sizes = true;
+                        else colours = colours || i == css_properties::look_color || i == css_properties::look_visibility;
+                    }
+                    if (sizes) resized.push_back(el);
+                    if (colours) recoloured.push_back(el);
+                    if (sizes || colours || fresh || !active || in_sight(el)) differs = again_all_ = glided_ = true;
+                }
+            }
             const float was = css.get_opacity();
             const auto had = css.shown_transform();
             const bool moves = css.in_motion(), had_motion = css.has_motion(), was_held = css.held();
@@ -1096,7 +1166,7 @@ class View : public litehtml::document_container {
                 m.others = all;
                 attrs.push_back({el, "lwv-animated", all.empty() ? std::nullopt : std::optional<std::string>(all)});
             }
-            m.set = opacity || transform || !all.empty();
+            m.set = opacity || transform || !all.empty() || css.glides();
             ++it;
         }
         if (!attrs.empty()) {
@@ -1107,8 +1177,13 @@ class View : public litehtml::document_container {
             if (!noted) doc_->m_transitions.clear();
             differs = differs || changed;
         }
-        if (lay_out) {
-            doc_->invalidate_layout_cache();
+        if (!resized.empty() || !recoloured.empty()) {
+            const bool noted = !doc_->m_transitions.empty();
+            doc_->glided(resized, recoloured);
+            if (!noted) doc_->m_transitions.clear();
+        }
+        if (lay_out || !resized.empty()) {
+            if (lay_out) doc_->invalidate_layout_cache();
             doc_->render(width_);
             ++page_.stats.layouts;
             differs = again_all_ = true;
@@ -1128,6 +1203,43 @@ class View : public litehtml::document_container {
     }
     bool resting_ = true;
     uint64_t scripted_seen_ = 0;
+    // Transitions of lengths and colours cost a layout or a recording for each step: they take a third of the time at most.
+    static constexpr size_t kGlides = 100;  // so many start at once, the others jump
+    bool glided_ = false;
+    double glide_next_ = 0;
+    void step_took(double ms, double now) {
+        if (glided_) glide_next_ = now + 2 * ms;
+        glided_ = false;
+    }
+    static bool names(const std::vector<std::string> *lists, const std::string &prop) {
+        if (lists == nullptr) return false;
+        const size_t n = static_cast<size_t>(std::count((*lists)[0].begin(), (*lists)[0].end(), ',')) + 1;
+        for (size_t i = 0; i < n; ++i) {
+            std::string of = nth((*lists)[0], i);
+            if (of.rfind("-webkit-", 0) == 0) of.erase(0, 8);
+            if (of == prop || of == "all" || of.empty() || part_of(prop.c_str(), of)) return true;
+        }
+        return false;
+    }
+    // Whether a property is one of those a shorthand names.
+    static bool part_of(const char *prop, const std::string &of) {
+        const std::string p = prop;
+        const bool begins = p.size() > of.size() && p.compare(0, of.size(), of) == 0 && p[of.size()] == '-';
+        if (of == "margin" || of == "padding" || of == "background" || of == "border" || of == "border-left" || of == "border-right" || of == "border-top" || of == "border-bottom") return begins;
+        if (of == "border-color") return p.rfind("border-", 0) == 0;
+        if (of == "inset") return p == "left" || p == "right" || p == "top" || p == "bottom";
+        return false;
+    }
+    // (another colour is one for all in it that has none of its own)
+    static bool few_in(const litehtml::element::ptr &el) {
+        size_t left = 400;
+        const std::function<bool(const litehtml::element &)> count = [&](const litehtml::element &e) {
+            for (const auto &c : e.children())
+                if (left == 0 || (--left, !count(*c))) return false;
+            return true;
+        };
+        return count(*el);
+    }
 
     // Every element takes its font again; its page is then to be laid out.
     void fonts_changed() {
@@ -5840,6 +5952,7 @@ void Page::Impl::begin_document() {
 
 bool Page::update() {
     Impl &p = *impl_;
+    const double began = p.b.now_ms();
     if (!p.in_script) p.asked_boxes.clear();
     if (p.made_for_script && !p.in_script) {
         p.made_for_script = false;
@@ -5951,6 +6064,8 @@ bool Page::update() {
     if (p.first_by == std::chrono::steady_clock::time_point{}) p.publish(std::move(dl));
     ++p.stats.updates;
     if (!slides) p.tell_laid_out();
+    const double now = p.b.now_ms();
+    for (auto &[f, v] : p.views) v->step_took(now - began, now);
     return true;
 }
 

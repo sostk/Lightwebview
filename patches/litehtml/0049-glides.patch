@@ -1,0 +1,409 @@
+Lengths, colours and visibility with a transition go to their new value by and by: css_properties shows one on the way and knows the style's own (glide), and says what was shown when a style changes.
+
+--- a/include/litehtml/css_length.h
++++ b/include/litehtml/css_length.h
+@@ -100,6 +100,15 @@
+         css_length& operator=(float val);
+ 
+         bool              is_predefined() const;
++        bool              computed() const // calc() and the like
++        {
++            return m_extra != nullptr;
++        }
++        bool same(const css_length& other) const
++        {
++            return is_predefined() == other.is_predefined() && m_extra == other.m_extra &&
++                   (is_predefined() ? predef() == other.predef() : val() == other.val() && units() == other.units());
++        }
+         void              predef(int val);
+         int               predef() const;
+         static css_length predef_value(int val = 0);
+diff --git a/include/litehtml/css_look.h b/include/litehtml/css_look.h
+new file mode 100644
+--- /dev/null
++++ b/include/litehtml/css_look.h
+@@ -0,0 +1,27 @@
++#ifndef LITEHTML_CSS_LOOK_H
++#define LITEHTML_CSS_LOOK_H
++
++#include "css_length.h"
++#include "web_color.h"
++#include <cstddef>
++#include <utility>
++#include <vector>
++
++namespace litehtml
++{
++    // The value of a property that can go to another by and by (css_properties::look_names).
++    struct css_look
++    {
++        css_length length;
++        web_color  colour;
++        int        word = 0; // visibility
++
++        bool operator==(const css_look& other) const
++        {
++            return length.same(other.length) && colour == other.colour && word == other.word;
++        }
++    };
++    using css_looks = std::vector<std::pair<size_t, css_look>>;
++} // namespace litehtml
++
++#endif // LITEHTML_CSS_LOOK_H
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -1,6 +1,7 @@
+ #ifndef LITEHTML_CSS_PROPERTIES_H
+ #define LITEHTML_CSS_PROPERTIES_H
+ 
++#include "css_look.h"
+ #include "pointers.h"
+ #include "string_id.h"
+ #include "background.h"
+@@ -74,6 +75,46 @@
+             float                        laid = 1.0f;  // the opacity before that
+         };
+         std::shared_ptr<motion> m_motion;
++
++      public:
++        // Properties that go to another value by and by in a transition, by number: their names are look_names.
++        using look  = css_look;
++        using looks = css_looks;
++        static constexpr const char* look_names[] = {
++            "width", "height", "min-width", "min-height", "max-width", "max-height", "left", "right", "top", "bottom",
++            "margin-left", "margin-right", "margin-top", "margin-bottom",
++            "padding-left", "padding-right", "padding-top", "padding-bottom",
++            "background-color", "border-left-color", "border-right-color", "border-top-color", "border-bottom-color",
++            "color", "visibility"};
++        static constexpr size_t look_colours    = 18; // the first that is one; those before are lengths
++        static constexpr size_t look_color      = 23;
++        static constexpr size_t look_visibility = 24;
++        static constexpr size_t look_count      = 25;
++        look own_look(size_t i) const // the style's, whatever is shown
++        {
++            return m_gliding ? m_gliding->own[i] : look_at(i);
++        }
++        look look_at(size_t i) const;
++        // Shows these in place of the style's own, until others are given or none. True if anything is another now.
++        bool glide(looks shown);
++        bool glides() const
++        {
++            return m_gliding != nullptr;
++        }
++        // On the way from one to the other; none if there is no way between them.
++        static std::optional<look> look_between(size_t i, const look& from, const look& to, double part);
++
++      private:
++        struct gliding
++        {
++            looks             shown;
++            std::vector<look> own;
++        };
++        std::shared_ptr<gliding> m_gliding;
++        void                     set_look(size_t i, const look& to);
++        void                     show_looks();
++        const css_length*        look_length(size_t i) const;
++        const web_color*         look_colour(size_t i) const;
+         float                   m_own_opacity = 1.0f; // the style's
+         length_vector           m_own_transform;
+         bool                    m_computed = false;
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -4,6 +4,7 @@
+ #include "pointers.h"
+ #include <set>
+ #include "stylesheet.h"
++#include "css_look.h"
+ #include "encodings.h"
+ #include "font_description.h"
+ #include "master_css.h"
+@@ -375,13 +376,17 @@
+             litehtml::weak_ptr<element>  el;
+             std::optional<float>         opacity;
+             std::optional<length_vector> transform;
+-            std::vector<const char*>     others; // properties that are others already
++            css_looks        others; // properties with another value, and what they showed
+         };
+         std::vector<litehtml::weak_ptr<element>> m_animated;
+         std::vector<changed_look>                m_transitions;
+         void note_animated(const html_tag* el);
+         void note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform,
+-                             std::vector<const char*> others = {});
++                             css_looks others = {});
++        // These elements show other values on their way (css_properties::glide): of what is laid out; of what those in
++        // them take from them.
++        void glided(const std::vector<litehtml::shared_ptr<element>>& laid_out,
++                    const std::vector<litehtml::shared_ptr<element>>& inherited);
+ 
+       private:
+         std::unordered_map<const css_selector*, size_t>        m_rule_ranks;
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -133,28 +133,14 @@
+ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& doc)
+ {
+     const bool  was_shown     = m_display != display_none;
+-    // What else has a transition changes at once; whoever waits for its end is told in time.
+-    const auto others = [this]() {
+-        const auto text = [](const css_length& l) {
+-            return l.is_predefined() ? "p" + std::to_string(l.predef()) : std::to_string(l.val()) + std::to_string(l.units());
+-        };
+-        const auto colour = [](const web_color& c) {
+-            return std::to_string(c.red) + ' ' + std::to_string(c.green) + ' ' + std::to_string(c.blue) + ' ' + std::to_string(c.alpha);
+-        };
+-        return std::vector<std::pair<const char*, std::string>>{
+-            {"width", text(m_css_width)},           {"height", text(m_css_height)},
+-            {"max-width", text(m_css_max_width)},   {"max-height", text(m_css_max_height)},
+-            {"left", text(m_css_offsets.left)},     {"right", text(m_css_offsets.right)},
+-            {"top", text(m_css_offsets.top)},       {"bottom", text(m_css_offsets.bottom)},
+-            {"margin-left", text(m_css_margins.left)}, {"margin-right", text(m_css_margins.right)},
+-            {"margin-top", text(m_css_margins.top)}, {"margin-bottom", text(m_css_margins.bottom)},
+-            {"padding-left", text(m_css_padding.left)}, {"padding-right", text(m_css_padding.right)},
+-            {"padding-top", text(m_css_padding.top)}, {"padding-bottom", text(m_css_padding.bottom)},
+-            {"visibility", std::to_string(m_visibility)}, {"color", colour(m_color)},
+-            {"background-color", colour(m_bg.m_color)}};
+-    };
+-    const bool had_transition = m_computed && m_transition && was_shown;
+-    const auto had            = had_transition ? others() : std::vector<std::pair<const char*, std::string>>{};
++    // What else has a transition goes there from what is shown now (whoever runs these is told).
++    const bool        had_transition = m_computed && m_transition && was_shown;
++    std::vector<look> had, showed;
++    for(size_t i = 0; had_transition && i < look_count; i++)
++    {
++        had.push_back(own_look(i));
++        showed.push_back(look_at(i));
++    }
+     const float shown_opacity = m_opacity;
+     m_direction =
+         static_cast<css_direction>(el->get_property<int>(_direction_, true, css_direction_ltr, offset(m_direction)));
+@@ -627,13 +613,15 @@
+ 
+     if(had_transition && m_transition)
+     {
+-        const auto               now = others();
+-        std::vector<const char*> changed;
+-        for(size_t i = 0; i < had.size(); i++)
++        looks changed;
++        for(size_t i = 0; i < look_count; i++)
+         {
+-            if(had[i].second != now[i].second)
++            // (a border without a colour of its own has that of the text, and goes with it)
++            const bool follows = i > look_colours && i < look_color && had[i].colour == had[look_color].colour &&
++                                 look_at(i).colour == m_color;
++            if(!follows && !(had[i] == look_at(i)))
+             {
+-                changed.push_back(had[i].first);
++                changed.emplace_back(i, showed[i]);
+             }
+         }
+         if(!changed.empty())
+@@ -641,6 +629,165 @@
+             doc->note_transition(el, {}, {}, std::move(changed));
+         }
+     }
++    if(m_gliding)
++    {
++        for(size_t i = 0; i < look_count; i++)
++        {
++            m_gliding->own[i] = look_at(i);
++        }
++        show_looks();
++    }
++}
++
++const litehtml::css_length* litehtml::css_properties::look_length(size_t i) const
++{
++    const css_length* all[] = {&m_css_width, &m_css_height, &m_css_min_width, &m_css_min_height, &m_css_max_width,
++                               &m_css_max_height, &m_css_offsets.left, &m_css_offsets.right, &m_css_offsets.top,
++                               &m_css_offsets.bottom, &m_css_margins.left, &m_css_margins.right, &m_css_margins.top,
++                               &m_css_margins.bottom, &m_css_padding.left, &m_css_padding.right, &m_css_padding.top,
++                               &m_css_padding.bottom};
++    static_assert(std::size(all) == look_colours);
++    return i < look_colours ? all[i] : nullptr;
++}
++
++const litehtml::web_color* litehtml::css_properties::look_colour(size_t i) const
++{
++    const web_color* all[] = {&m_bg.m_color, &m_css_borders.left.color, &m_css_borders.right.color,
++                              &m_css_borders.top.color, &m_css_borders.bottom.color, &m_color};
++    static_assert(look_colours + std::size(all) == look_visibility);
++    return i >= look_colours && i < look_visibility ? all[i - look_colours] : nullptr;
++}
++
++litehtml::css_properties::look litehtml::css_properties::look_at(size_t i) const
++{
++    look out;
++    if(const auto* length = look_length(i))
++    {
++        out.length = *length;
++    } else if(const auto* colour = look_colour(i))
++    {
++        out.colour = *colour;
++    } else
++    {
++        out.word = m_visibility;
++    }
++    return out;
++}
++
++void litehtml::css_properties::set_look(size_t i, const look& to)
++{
++    if(const auto* length = look_length(i))
++    {
++        *const_cast<css_length*>(length) = to.length;
++    } else if(const auto* colour = look_colour(i))
++    {
++        *const_cast<web_color*>(colour) = to.colour;
++    } else
++    {
++        m_visibility = static_cast<visibility>(to.word);
++    }
++}
++
++void litehtml::css_properties::show_looks()
++{
++    const auto& own = m_gliding->own;
++    for(const auto& [i, now] : m_gliding->shown)
++    {
++        for(size_t side = look_colours + 1; i == look_color && side < look_color; side++)
++        {
++            if(own[side].colour == own[look_color].colour)
++            {
++                set_look(side, now);
++            }
++        }
++    }
++    for(const auto& [i, now] : m_gliding->shown)
++    {
++        set_look(i, now);
++    }
++}
++
++bool litehtml::css_properties::glide(looks shown)
++{
++    if(!m_gliding && shown.empty())
++    {
++        return false;
++    }
++    std::vector<look> had;
++    for(size_t i = 0; i < look_count; i++)
++    {
++        had.push_back(look_at(i));
++    }
++    if(!m_gliding)
++    {
++        m_gliding      = std::make_shared<gliding>();
++        m_gliding->own = had;
++    }
++    for(size_t i = 0; i < look_count; i++)
++    {
++        set_look(i, m_gliding->own[i]);
++    }
++    if(shown.empty())
++    {
++        m_gliding.reset();
++    } else
++    {
++        m_gliding->shown = std::move(shown);
++        show_looks();
++    }
++    for(size_t i = 0; i < look_count; i++)
++    {
++        if(!(had[i] == look_at(i)))
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
++std::optional<litehtml::css_properties::look>
++litehtml::css_properties::look_between(size_t i, const look& from, const look& to, double part)
++{
++    look out = to;
++    if(i < look_colours)
++    {
++        const css_length &a = from.length, &b = to.length;
++        if(a.is_predefined() || b.is_predefined() || a.computed() || b.computed() ||
++           (a.units() != b.units() && a.val() != 0 && b.val() != 0))
++        {
++            return std::nullopt;
++        }
++        const css_units units = a.val() != 0 ? a.units() : b.units();
++        auto            value = static_cast<float>(a.val() + (b.val() - a.val()) * part);
++        if(i < 6 || i >= 14) // (no such thing as less than nothing)
++        {
++            value = std::max(value, 0.0f);
++        }
++        out.length.set_value(value, units);
++    } else if(i < look_visibility)
++    {
++        const web_color &a = from.colour, &b = to.colour;
++        if(a.is_current_color || b.is_current_color)
++        {
++            return std::nullopt;
++        }
++        // (mixed as much as they are seen)
++        const double alpha = std::clamp(a.alpha + (b.alpha - a.alpha) * part, 0.0, 255.0);
++        const auto   mixed = [&](byte x, byte y) {
++            const double v = x * double(a.alpha) + (y * double(b.alpha) - x * double(a.alpha)) * part;
++            return static_cast<byte>(std::lround(alpha <= 0 ? 0.0 : std::clamp(v / alpha, 0.0, 255.0)));
++        };
++        out.colour = web_color(mixed(a.red, b.red), mixed(a.green, b.green), mixed(a.blue, b.blue),
++                               static_cast<byte>(std::lround(alpha)));
++    } else
++    {
++        if(from.word != visibility_visible && to.word != visibility_visible)
++        {
++            return std::nullopt;
++        }
++        out.word = part <= 0 ? from.word : part >= 1 ? to.word : static_cast<int>(visibility_visible);
++    }
++    return out;
+ }
+ 
+ void litehtml::css_properties::compute_box_shadow(const html_tag* el, const document::ptr& doc)
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1709,11 +1709,40 @@
+     }
+ 
+     void document::note_transition(const html_tag* el, std::optional<float> opacity, std::optional<length_vector> transform,
+-                                   std::vector<const char*> others)
++                                   css_properties::looks others)
+     {
+         m_transitions.push_back({const_cast<html_tag*>(el)->shared_from_this(), opacity, std::move(transform), std::move(others)});
+     }
+ 
++    void document::glided(const std::vector<element::ptr>& laid_out, const std::vector<element::ptr>& inherited)
++    {
++        styles_update update;
++        for(const auto& el : inherited)
++        {
++            for(const auto& weak : el->m_renders)
++            {
++                if(auto item = weak.lock())
++                {
++                    item->unsettle();
++                    update.changed_renders.push_back(item);
++                }
++            }
++            for(const auto& child : el->children())
++            {
++                child->compute_styles();
++            }
++        }
++        if(!update.changed_renders.empty())
++        {
++            restyle_anonymous(update);
++            m_visibility_changed = false;
++        }
++        if(!laid_out.empty())
++        {
++            invalidate_layout(laid_out);
++        }
++    }
++
+     void document::uses_quotes(const element::ptr& el)
+     {
+         if(!el->m_quotes)

@@ -1,0 +1,77 @@
+h 0 0 1280 60
+under 0 60 1280 10
+w 0 70 960 18
+auto 0 88 1280 80
+mh 0 168 1280 60
+m -10 228 50 16
+pos 160.5 380.2 20 20
+c 0 244 1280 20
+v 0 264 1280 18
+s 0 282 10 5
+d 0 287 10 5
+k 0 292 1280 30
+jump 0 322 70 5
+q 0 327 35 5
+computed 60px 100px -10px 7px 30px
+colours rgb(100, 50, 25) rgba(0, 100, 200, 0.5) rgb(128, 128, 128)
+in it rgb(100, 50, 25) rgb(1, 2, 3)
+visibility visible visible
+changed meanwhile 60
+elsewhere 60
+another delay 33.8
+stopped true
+hidden and shown rgb(200, 100, 50)
+c cancel background-color
+c cancel border-bottom-color
+c cancel border-left-color
+c cancel border-right-color
+c cancel border-top-color
+c cancel color
+c run background-color
+c run border-bottom-color
+c run border-left-color
+c run border-right-color
+c run border-top-color
+c run color
+c start background-color
+c start border-bottom-color
+c start border-left-color
+c start border-right-color
+c start border-top-color
+c start color
+d run width
+h cancel height
+h run height
+h start height
+k run min-height
+k start min-height
+m run margin-left
+m run padding-top
+m start margin-left
+m start padding-top
+mh run max-height
+mh start max-height
+pos run left
+pos run top
+pos start left
+pos start top
+q cancel width
+q run width
+q run width
+q start width
+q start width
+s run width
+s start width
+v run visibility
+v start visibility
+w cancel width
+w run width
+w start width
+steps true half way true
+back 10 sooner true true
+s cancel width
+s run width
+s start width
+s cancel width
+s run width
+s start width

@@ -1,0 +1,42 @@
+<!DOCTYPE html><meta charset="utf-8"><title>transitions of lengths, colours and visibility on their way</title>
+<!-- So long that nothing moves while it is measured, and begun half way: the numbers are Chrome's. -->
+<style>body{margin:0;font:16px serif}
+div,p,span{transition:none 1000s linear -500s}
+#h{height:0;overflow:hidden;background:#fff;transition-property:height}#h.x{height:120px}#under{height:10px}
+#w{width:50%;transition-property:width}#w.x{width:100%}
+#auto{transition-property:height}#auto.x{height:80px}
+#mh{max-height:0;overflow:hidden;transition-property:max-height}#mh.x{max-height:200px}#mh p{height:60px;margin:0}
+#m{transition-property:margin,padding;margin-left:10px;padding-top:2px;width:50px;height:9px}#m.x{margin-left:-30px;padding-top:12px}
+#pos{position:absolute;left:0;top:300px;width:20px;height:20px;transition-property:left,top;transition-timing-function:ease}#pos.x{left:200px;top:400px}
+#c{color:rgb(0,0,0);background-color:transparent;border:1px solid #000;transition-property:color,background-color,border-color}#c.x{color:rgb(200,100,50);background-color:rgb(0,100,200);border-color:#fff}
+#v{transition-property:visibility}#v.x{visibility:hidden}
+#s{width:10px;height:5px;transition-property:all;transition-delay:0s}#s.x{width:90px}
+#d{width:10px;height:5px;transition-property:width;transition-delay:500s}#d.x{width:90px}
+#k{min-height:10px;transition-property:min-height;transition-timing-function:steps(4)}#k.x{min-height:50px}
+#jump{width:10px;height:5px;transition-duration:0s;transition-delay:0s;transition-property:width}#jump.x{width:70px}
+#q{width:30px;height:5px;transition-property:width}#q.x{width:40px}</style>
+<div id=h><p>in it</p></div><div id=under></div><div id=w>half</div><div id=auto>auto</div><div id=mh><p>max</p></div><div id=m></div><div id=pos></div>
+<div id=c>own <b>child</b> <span id=o style="color:rgb(1,2,3)">other</span></div><div id=v><i>seen</i></div><div id=s></div><div id=d></div><div id=k></div><div id=jump></div><div id=q></div>
+<script>
+const $=(i)=>document.getElementById(i),seen=[],cs=(e,p)=>getComputedStyle(e)[p],r=(x)=>+x.toFixed(1);
+for(const t of ['run','start','end','cancel'])document.addEventListener('transition'+t,e=>seen.push(e.target.id+' '+t+' '+e.propertyName));
+const all=()=>[...document.querySelectorAll('body>div')],line=(e)=>{const b=e.getBoundingClientRect();return e.id+' '+[b.left,b.top,b.width,b.height].map(r).join(' ')};
+requestAnimationFrame(()=>requestAnimationFrame(()=>{
+ for(const e of all())e.className='x';
+ for(const e of all())console.log(line(e));
+ console.log('computed',cs($('h'),'height'),cs($('mh'),'maxHeight'),cs($('m'),'marginLeft'),cs($('m'),'paddingTop'),cs($('k'),'minHeight'));
+ console.log('colours',cs($('c'),'color'),cs($('c'),'backgroundColor'),cs($('c'),'borderTopColor'));
+ console.log('in it',cs($('c').querySelector('b'),'color'),cs($('o'),'color'));
+ console.log('visibility',cs($('v'),'visibility'),cs($('v').firstChild,'visibility'));
+ $('h').append('more');console.log('changed meanwhile',$('h').offsetHeight);
+ $('h').style.height='60px';console.log('elsewhere',$('h').offsetHeight);
+ $('q').style.transitionDelay='-250s';$('q').className='';console.log('another delay',r($('q').getBoundingClientRect().width));
+ $('w').style.transition='none';console.log('stopped',$('w').offsetWidth===innerWidth||$('w').offsetWidth);
+ $('c').style.display='none';$('c').offsetWidth;$('c').style.display='';console.log('hidden and shown',cs($('c'),'color'));
+ setTimeout(()=>{for(const l of seen.sort())console.log(l);
+  // Short ones, to their end; and turned round on the way.
+  seen.length=0;const a=$('s');a.className='';a.style.cssText='transition:none';a.offsetWidth;a.style.cssText='transition:width .4s linear';a.offsetWidth;a.className='x';a.offsetWidth;
+  const t0=performance.now();let grew=0,last=0;const f=()=>{const w=a.getBoundingClientRect().width;if(w>last)grew++;last=w;if(performance.now()-t0<200)requestAnimationFrame(f);
+   else{a.className='';const mid=a.getBoundingClientRect().width;console.log('steps',grew>3,'half way',mid>25&&mid<75);const t1=performance.now();
+    a.addEventListener('transitionend',e=>{const ms=performance.now()-t1;console.log('back',a.offsetWidth,'sooner',ms<330&&ms>100,e.elapsedTime<.33);for(const l of seen)console.log(l)},{once:true})}};f()},100)}));
+</script>
