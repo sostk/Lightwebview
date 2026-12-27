@@ -1,0 +1,1539 @@
+text-overflow, -webkit-line-clamp, word-break, overflow-wrap, background-clip: text, text-shadow, flow-root, place-* and a few values more
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -46,6 +46,15 @@
+         overflow         m_overflow_x  = overflow_visible;
+         overflow         m_overflow_y  = overflow_visible;
+         white_space      m_white_space = white_space_normal;
++        int              m_text_overflow = 0; // text_overflow_strings
++        int              m_overflow_wrap = overflow_wrap_normal;
++        int              m_word_break    = word_break_normal;
++        int              m_box_orient    = 0;
++        std::string      m_text_shadow;           // as written
++        box_shadow_vector m_text_shadows;
++        web_color        m_text_fill = web_color::current_color;
++        int              m_line_clamp    = 0;     // -webkit-line-clamp; 0: none
++        bool             m_flow_root     = false; // display: flow-root, or a -webkit-box that is a block
+         style_display    m_display     = display_inline;
+         visibility       m_visibility  = visibility_visible;
+         int              m_pointer_events = pointer_events_auto;
+@@ -260,6 +269,56 @@
+         overflow get_overflow_y() const;
+ 
+         white_space get_white_space() const;
++        bool        ellipsis() const
++        {
++            return m_text_overflow != 0 && m_overflow_x != overflow_visible;
++        }
++        // Whether a line may break within a word: anywhere, or only in one longer than a line.
++        bool breaks_all() const
++        {
++            return m_word_break == word_break_break_all && wraps();
++        }
++        bool breaks_words() const
++        {
++            return (m_overflow_wrap != overflow_wrap_normal || m_word_break == word_break_break_word) && wraps();
++        }
++        bool breaks_narrow() const // these count for how narrow it can be
++        {
++            return wraps() && (m_overflow_wrap == overflow_wrap_anywhere ||
++                               m_word_break == word_break_break_all || m_word_break == word_break_break_word);
++        }
++        int overflow_wrap() const
++        {
++            return m_overflow_wrap;
++        }
++        int word_break() const
++        {
++            return m_word_break;
++        }
++        bool wraps() const
++        {
++            return m_white_space != white_space_nowrap && m_white_space != white_space_pre;
++        }
++        const box_shadow_vector& text_shadows() const
++        {
++            return m_text_shadows;
++        }
++        web_color text_fill() const // what its letters are filled with
++        {
++            return m_text_fill.resolved(m_color);
++        }
++        bool ground_of_text() const // it has a background that is seen through its text
++        {
++            return std::find(m_bg.m_clip.begin(), m_bg.m_clip.end(), background_box_text) != m_bg.m_clip.end();
++        }
++        int line_clamp() const // so many lines are shown
++        {
++            return m_flow_root ? m_line_clamp : 0;
++        }
++        bool is_flow_root() const
++        {
++            return m_flow_root;
++        }
+         void        set_white_space(white_space mWhiteSpace);
+ 
+         style_display get_display() const;
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -69,10 +69,10 @@
+     // ==========================================================
+     // CSS Property: display
+     // ==========================================================
+-    inline constexpr auto style_display_strings = split_css_values<21>(
++    inline constexpr auto style_display_strings = split_css_values<25>(
+         "none;block;inline;inline-block;inline-table;list-item;table;table-caption;table-cell;table-column;"
+         "table-column-group;table-footer-group;table-header-group;table-row;table-row-group;inline-text;flex;"
+-        "inline-flex;grid;inline-grid;contents");
++        "inline-flex;grid;inline-grid;contents;flow-root;-webkit-box;-webkit-inline-box;-webkit-flex");
+ 
+     enum style_display
+     {
+@@ -97,13 +97,18 @@
+         display_grid,
+         display_inline_grid,
+         display_contents,
++        // (of these there are only the values: what they come to is one of those above, see css_properties::compute)
++        display_flow_root,
++        display_webkit_box,
++        display_webkit_inline_box,
++        display_webkit_flex,
+     };
+ 
+     // ==========================================================
+     // CSS Property: font-size
+     // ==========================================================
+     inline constexpr auto font_size_strings =
+-        split_css_values<9>("xx-small;x-small;small;medium;large;x-large;xx-large;smaller;larger");
++        split_css_values<10>("xx-small;x-small;small;medium;large;x-large;xx-large;smaller;larger;xxx-large");
+ 
+     enum font_size
+     {
+@@ -116,6 +121,7 @@
+         font_size_xx_large,
+         font_size_smaller,
+         font_size_larger,
++        font_size_xxx_large,
+     };
+ 
+     // ==========================================================
+@@ -273,7 +279,7 @@
+     // ==========================================================
+     // CSS Property: float
+     // ==========================================================
+-    inline constexpr auto element_float_strings = split_css_values<3>("none;left;right");
++    inline constexpr auto element_float_strings = split_css_values<5>("none;left;right;inline-start;inline-end");
+ 
+     enum element_float
+     {
+@@ -351,13 +357,14 @@
+     // CSS Property: background-attachment
+     // https://drafts.csswg.org/css-box-4/#typedef-visual-box
+     // ==========================================================
+-    inline constexpr auto background_box_strings = split_css_values<3>("border-box;padding-box;content-box");
++    inline constexpr auto background_box_strings = split_css_values<4>("border-box;padding-box;content-box;text");
+ 
+     enum background_box
+     {
+         background_box_border,
+         background_box_padding,
+-        background_box_content
++        background_box_content,
++        background_box_text // (background-clip alone)
+     };
+ 
+     // ==========================================================
+@@ -400,14 +407,20 @@
+     // ==========================================================
+     // CSS Property: align
+     // ==========================================================
+-    inline constexpr auto text_align_strings = split_css_values<4>("left;right;center;justify");
++    inline constexpr auto text_align_strings = split_css_values<9>("left;right;center;justify;start;end;-webkit-left;-webkit-right;-webkit-center");
+ 
+     enum text_align
+     {
+         text_align_left,
+         text_align_right,
+         text_align_center,
+-        text_align_justify
++        text_align_justify,
++        // (only as values, see css_properties::compute)
++        text_align_start,
++        text_align_end,
++        text_align_webkit_left,
++        text_align_webkit_right,
++        text_align_webkit_center
+     };
+ 
+     // ==========================================================
+@@ -426,7 +439,7 @@
+     // ==========================================================
+     // CSS Property: white-space
+     // ==========================================================
+-    inline constexpr auto white_space_strings = split_css_values<5>("normal;nowrap;pre;pre-line;pre-wrap");
++    inline constexpr auto white_space_strings = split_css_values<6>("normal;nowrap;pre;pre-line;pre-wrap;break-spaces");
+ 
+     enum white_space
+     {
+@@ -434,10 +447,33 @@
+         white_space_nowrap,
+         white_space_pre,
+         white_space_pre_line,
+-        white_space_pre_wrap
++        white_space_pre_wrap,
++        white_space_break_spaces // (only as a value)
+     };
+ 
+     // ==========================================================
++    // CSS Properties: text-overflow, overflow-wrap, word-break, -webkit-box-orient
++    // ==========================================================
++    inline constexpr auto text_overflow_strings = split_css_values<2>("clip;ellipsis");
++    inline constexpr auto overflow_wrap_strings = split_css_values<3>("normal;break-word;anywhere");
++    enum overflow_wrap
++    {
++        overflow_wrap_normal,
++        overflow_wrap_break_word,
++        overflow_wrap_anywhere
++    };
++    inline constexpr auto word_break_strings = split_css_values<5>("normal;break-all;keep-all;break-word;auto-phrase");
++    enum word_break
++    {
++        word_break_normal,
++        word_break_break_all,
++        word_break_keep_all,
++        word_break_break_word,
++        word_break_auto_phrase
++    };
++    inline constexpr auto box_orient_strings = split_css_values<4>("horizontal;vertical;inline-axis;block-axis");
++
++    // ==========================================================
+     // CSS Property: overflow
+     // ==========================================================
+     inline constexpr auto overflow_strings = split_css_values<5>("visible;hidden;scroll;auto;clip");
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -38,6 +38,7 @@
+     // call back interface to draw text, images and other elements
+     class render_item;
+ 
++    class element;
+     class document_container
+     {
+       public:
+@@ -48,6 +49,11 @@
+         virtual void               draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
+                                              litehtml::web_color color, const litehtml::position& pos,
+                                              const litehtml::clipping* clip)                                     = 0;
++        // Between these the layers of a background come that is seen through this element's text (background-clip: text).
++        virtual void begin_text_ground(const element* /*el*/) {}
++        virtual void end_text_ground() {}
++        // Text drawn from now on is seen on the ground of this element; null: no more.
++        virtual void on_text_ground(const element* /*el*/) {}
+         virtual pixel_t            pt_to_px(float pt) const                                                      = 0;
+         virtual pixel_t            get_default_font_size() const                                                 = 0;
+         virtual const char*        get_default_font_name() const                                                 = 0;
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -85,6 +85,10 @@
+         bool     is_positioned() const;
+         bool     is_float() const;
+         bool     is_block_formatting_context() const;
++        bool     is_anonymous() const
++        {
++            return m_anonymous;
++        }
+         bool     is_flex_item() const;
+         bool     is_grid_item() const;
+ 
+--- a/include/litehtml/el_text.h
++++ b/include/litehtml/el_text.h
+@@ -4,6 +4,7 @@
+ #include "pointers.h"
+ #include "element.h"
+ #include "document.h"
++#include "render_item.h"
+ #include <optional>
+ 
+ namespace litehtml
+@@ -17,12 +18,12 @@
+         size                       m_size;
+         bool                       m_draw_spaces;
+ 
++      public:
+         const std::string& display_text() const
+         {
+             return m_transformed_text ? *m_transformed_text : m_text;
+         }
+ 
+-      public:
+         el_text(const char* text, const document::ptr& doc);
+ 
+         void get_text(std::string& text) const override;
+@@ -38,6 +39,12 @@
+ 
+         std::vector<std::tuple<std::string, std::string>> dump_get_attrs() override;
+ 
++      private:
++        void draw_shown(uint_ptr hdc, const position& pos, pixel_t x, pixel_t y, uint_ptr font, web_color color,
++                        const clipping* clip_chain, const render_item::shown_text* shown);
++        void draw_shadow(uint_ptr hdc, const box_shadow& shadow, const position& pos, pixel_t x, pixel_t y, uint_ptr font,
++                         const clipping* clip_chain, const render_item::shown_text* shown);
++
+       protected:
+         void get_content_size(size& sz, pixel_t max_width) override;
+     };
+--- a/include/litehtml/line_box.h
++++ b/include/litehtml/line_box.h
+@@ -53,6 +53,7 @@
+ 
+         struct text_part
+         {
++            int piece = -1; // of the element's shown_text, if it is one
+         };
+ 
+         struct inline_box
+@@ -72,6 +73,16 @@
+       public:
+         explicit line_box_item(const litehtml::shared_ptr<render_item>& element);
+         line_box_item(const litehtml::shared_ptr<render_item>& element, element_type type);
++        static line_box_item of_piece(const litehtml::shared_ptr<render_item>& element, int piece)
++        {
++            line_box_item item(element);
++            item.m_state = text_part{piece};
++            return item;
++        }
++        int piece() const
++        {
++            return is_inline_part() ? -1 : m_state.get<text_part>().piece;
++        }
+ 
+         const litehtml::shared_ptr<render_item>& get_el() const
+         {
+--- a/include/litehtml/render_inline_context.h
++++ b/include/litehtml/render_inline_context.h
+@@ -66,6 +66,9 @@
+         void    fix_line_width(element_float flt, const containing_block_context& self_size,
+                                formatting_context* fmt_ctx) override;
+ 
++        // A word that may be broken, in as many pieces as it takes; false if it is to be placed whole.
++        bool place_pieces(line_box_item& item, const containing_block_context& self_size, formatting_context* fmt_ctx);
++
+         std::vector<line_box_item> finish_last_box(bool end_of_render, const containing_block_context& self_size);
+         void place_inline(line_box_item item, const containing_block_context& self_size, formatting_context* fmt_ctx);
+         pixel_t new_box(const line_box_item& el, const containing_block_context& self_size,
+@@ -73,6 +76,10 @@
+         void    apply_vertical_align(vertical_align va, pixel_t baseline_shift = -1_px) override;
+ 
+       public:
++        void find_clamp(line_clamp& found, pixel_t top) override;
++        void cut_line(size_t index, bool always) override;
++        void cut_lines() override;
++
+         bool fragments_into_lines() const override
+         {
+             return true;
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -90,6 +90,27 @@
+         pixel_t                  m_intrinsic_content_max_width = 0_px;
+         pixel_t                  m_intrinsic_content_height    = 0_px;
+         position                 m_bounds; // bounding box of the element
++        // What of a text is drawn, and where, if it is not all of it in its own place.
++      public:
++        struct shown_text
++        {
++            struct piece // of a word that lines break within
++            {
++                std::string text;
++                position    pos;
++                size_t      show = std::string::npos; // so many bytes of it, before an ellipsis
++            };
++            std::vector<piece>         pieces;
++            std::optional<std::string> cut;            // no more than this
++            bool                       hidden = false; // nothing, behind an ellipsis
++            // An ellipsis: from the box's left, and how much further down its baseline is
++            std::optional<pixel_t> dots;
++            pixel_t                dots_down = 0_px;
++        };
++
++      protected:
++        std::unique_ptr<shown_text> m_shown;
++        bool                     m_was_clamped                  = false;
+         bool                     m_skip                         = false;
+         bool                     m_height_dependent             = false;
+         uint64_t                 m_height_dependency_generation = 0;
+@@ -395,8 +416,64 @@
+             return m_skip;
+         }
+ 
++        const shown_text* shown() const
++        {
++            return m_shown.get();
++        }
++        shown_text& shown_now()
++        {
++            if(!m_shown)
++            {
++                m_shown = std::make_unique<shown_text>();
++            }
++            m_settled = 0;
++            return *m_shown;
++        }
++        void show_whole()
++        {
++            if(m_shown)
++            {
++                m_settled = 0; // (it is as large as its text again)
++            }
++            m_shown.reset();
++        }
++        void uncut() // (its pieces stay)
++        {
++            if(m_shown && m_shown->pieces.empty())
++            {
++                m_shown.reset();
++            } else if(m_shown)
++            {
++                m_shown->cut.reset();
++                m_shown->dots.reset();
++                m_shown->hidden = false;
++                for(auto& piece : m_shown->pieces)
++                {
++                    piece.show = std::string::npos;
++                }
++            }
++        }
++        // The line a box's content is cut after (-webkit-line-clamp), as it is looked for
++        struct line_clamp
++        {
++            int          left  = 0;
++            render_item* owner = nullptr; // whose line the last so far is
++            size_t       line  = 0;
++            pixel_t      below = 0_px; // where it ends, in the box
++            bool         over  = false;
++        };
++        virtual void find_clamp(line_clamp& found, pixel_t top);
++        virtual void cut_line(size_t /*index*/, bool /*always*/) {}
++        virtual void cut_lines() {} // as text-overflow has it, and nothing else
++        void         uncut_lines();
++        void         clamp_lines();
++
+         void skip(bool val)
+         {
++            if(m_skip != val)
++            {
++                m_settled = 0;
++            }
+             m_skip = val;
+         }
+ 
+@@ -833,7 +910,7 @@
+ 
+         bool is_visible() const
+         {
+-            return !m_skip && src_el()->css().get_display() != display_none &&
++            return !m_skip && !(m_shown && m_shown->hidden) && src_el()->css().get_display() != display_none &&
+                    src_el()->css().get_visibility() == visibility_visible;
+         }
+ 
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -159,7 +159,10 @@
+ 
+         _animation_, _animation_name_, _animation_duration_, _animation_delay_, _animation_timing_function_,
+         _animation_iteration_count_, _animation_direction_, _animation_fill_mode_, _animation_play_state_,
+-        _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_, )
++        _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
++
++        _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
++        _place_self_, _text_shadow_, _text_fill_color_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -178,6 +178,53 @@
+         el->get_property<int>(_text_transform_, true, text_transform_none, offset(m_text_transform)));
+     m_white_space =
+         static_cast<white_space>(el->get_property<int>(_white_space_, true, white_space_normal, offset(m_white_space)));
++    if(m_white_space == white_space_break_spaces)
++    {
++        m_white_space = white_space_pre_wrap;
++    }
++    switch(static_cast<int>(m_text_align))
++    {
++    case text_align_start:
++    case text_align_end:
++        m_text_align = (m_text_align == text_align_start) == (m_direction == css_direction_ltr) ? text_align_left : text_align_right;
++        break;
++    case text_align_webkit_left:
++        m_text_align = text_align_left;
++        break;
++    case text_align_webkit_right:
++        m_text_align = text_align_right;
++        break;
++    case text_align_webkit_center:
++        m_text_align = text_align_center;
++        break;
++    default:
++        break;
++    }
++    if(static_cast<int>(m_float) > float_right) // inline-start, inline-end
++    {
++        m_float = (static_cast<int>(m_float) == float_right + 1) == (m_direction == css_direction_ltr) ? float_left : float_right;
++    }
++    m_text_overflow = el->get_property<int>(_text_overflow_, false, 0, offset(m_text_overflow));
++    m_overflow_wrap = el->get_property<int>(_overflow_wrap_, true, overflow_wrap_normal, offset(m_overflow_wrap));
++    m_word_break    = el->get_property<int>(_word_break_, true, word_break_normal, offset(m_word_break));
++    m_box_orient    = el->get_property<int>(_box_orient_, false, 0, offset(m_box_orient));
++    m_line_clamp    = el->get_property<int>(_line_clamp_, false, 0, offset(m_line_clamp));
++    m_flow_root = false;
++    if(m_display == display_flow_root)
++    {
++        m_display    = display_block;
++        m_flow_root  = true;
++        m_line_clamp = 0;
++    } else if(m_display == display_webkit_flex)
++    {
++        m_display = display_flex;
++    } else if(is_one_of(m_display, display_webkit_box, display_webkit_inline_box))
++    {
++        // The box of before flex, which is still how lines are clamped: going down it is as good as a block.
++        const bool alone = m_display == display_webkit_box;
++        m_flow_root      = (m_box_orient & 1) != 0;
++        m_display        = m_flow_root ? (alone ? display_block : display_inline_block) : alone ? display_flex : display_inline_flex;
++    }
+     m_caption_side = static_cast<caption_side>(
+         el->get_property<int>(_caption_side_, true, caption_side_top, offset(m_caption_side)));
+     m_container_type = static_cast<container_type>(
+@@ -603,6 +650,37 @@
+     }
+     snap_border_width(m_column_rule.width, doc);
+ 
++    m_text_fill   = el->get_property<web_color>(_text_fill_color_, true, web_color::current_color, offset(m_text_fill));
++    m_text_shadow = el->get_property<std::string>(_text_shadow_, true, "", offset(m_text_shadow));
++    m_text_shadows.clear();
++    if(!m_text_shadow.empty())
++    {
++        // (as the shadows of a box, which have more)
++        style as_box;
++        as_box.add("box-shadow:" + m_text_shadow, "", doc->container());
++        const auto offsets = as_box.get_property(_box_shadow_offset_), blurs = as_box.get_property(_box_shadow_blur_),
++                   colors = as_box.get_property(_box_shadow_color_);
++        for(size_t i = 0; offsets.is<size_vector>() && i < offsets.get<size_vector>().size(); i++)
++        {
++            box_shadow shadow;
++            shadow.x = offsets.get<size_vector>()[i].width;
++            shadow.y = offsets.get<size_vector>()[i].height;
++            if(blurs.is<length_vector>() && i < blurs.get<length_vector>().size())
++            {
++                shadow.blur = blurs.get<length_vector>()[i];
++            }
++            if(colors.is<color_vector>() && i < colors.get<color_vector>().size())
++            {
++                shadow.color = colors.get<color_vector>()[i];
++            }
++            doc->cvt_units(shadow.x, m_font_metrics, 0_px);
++            doc->cvt_units(shadow.y, m_font_metrics, 0_px);
++            doc->cvt_units(shadow.blur, m_font_metrics, 0_px);
++            shadow.color = shadow.color.resolved(m_color);
++            m_text_shadows.push_back(shadow);
++        }
++    }
++
+     m_box_decoration_break = static_cast<box_decoration_break>(el->get_property<int>(
+         _box_decoration_break_, false, box_decoration_break_slice, offset(m_box_decoration_break)));
+     compute_background(el, doc);
+@@ -955,7 +1033,10 @@
+         int idx_in_table = round_f(doc_font_size.value() - 9);
+         if(idx_in_table >= 0 && idx_in_table <= 7)
+         {
+-            if(sz.predef() >= font_size_xx_small && sz.predef() <= font_size_xx_large)
++            if(sz.predef() == font_size_xxx_large)
++            {
++                font_size = doc_font_size * 3_px;
++            } else if(sz.predef() >= font_size_xx_small && sz.predef() <= font_size_xx_large)
+             {
+                 font_size = font_size_table[idx_in_table][sz.predef()];
+             } else if(sz.predef() == font_size_smaller)
+@@ -1531,6 +1612,10 @@
+     }
+ 
+     add_int("white_space", static_cast<int>(m_white_space));
++    add_int("ellipsis", ellipsis());
++    add_int("breaks", breaks_all() + 2 * breaks_words() + 4 * breaks_narrow());
++    add_int("line_clamp", line_clamp());
++    add_int("flow_root", m_flow_root);
+     add_int("text_align", static_cast<int>(m_text_align));
+     add_int("text_transform", static_cast<int>(m_text_transform));
+     add_int("vertical_align", static_cast<int>(m_vertical_align));
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -407,8 +407,8 @@
+                 return true;
+             }
+         }
+-        if(m_css->get_display() == display_inline_block || m_css->get_display() == display_table_cell ||
+-           m_css->get_display() == display_inline_flex || m_css->get_display() == display_flex ||
++        if(m_css->is_flow_root() || m_css->get_display() == display_inline_block ||
++           m_css->get_display() == display_table_cell || m_css->get_display() == display_inline_flex || m_css->get_display() == display_flex ||
+            m_css->get_display() == display_grid || m_css->get_display() == display_inline_grid ||
+            m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
+            m_css->get_position() == element_position_absolute || m_css->get_position() == element_position_fixed ||
+--- a/src/el_text.cpp
++++ b/src/el_text.cpp
+@@ -4,6 +4,7 @@
+ #include "document_container.h"
+ #include "utf8_strings.h"
+ #include <algorithm>
++#include <cmath>
+ 
+ namespace
+ {
+@@ -239,7 +240,7 @@
+ void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                              const litehtml::shared_ptr<render_item>& ri)
+ {
+-    if(is_white_space() && !m_draw_spaces)
++    if(is_white_space() && !m_draw_spaces && !(ri->shown() && ri->shown()->dots))
+     {
+         return;
+     }
+@@ -259,12 +260,142 @@
+             uint_ptr font = el_parent->css().get_font();
+             if(font)
+             {
+-                web_color color = el_parent->css().get_color();
+-                doc->container()->draw_text(hdc, display_text().c_str(), font, color, pos, clip_chain);
++                const web_color color = el_parent->css().text_fill();
++                const auto*     shown = ri->shown();
++                const auto&     shadows = el_parent->css().text_shadows();
++                for(auto shadow = shadows.rbegin(); shadow != shadows.rend(); ++shadow)
++                {
++                    draw_shadow(hdc, *shadow, pos, x, y, font, clip_chain, shown);
++                }
++                // One that lets see through it may do so to a background that is only there.
++                const element* ground = nullptr;
++                for(auto up = el_parent; color.alpha < 255 && up && !ground; up = up->parent())
++                {
++                    ground = up->css().ground_of_text() ? up.get() : nullptr;
++                }
++                if(ground)
++                {
++                    doc->container()->on_text_ground(ground);
++                }
++                draw_shown(hdc, pos, x, y, font, color, clip_chain, shown);
++                if(ground)
++                {
++                    doc->container()->on_text_ground(nullptr);
++                }
++                if(shown && shown->dots)
++                {
++                    // It is the block's.
++                    auto block = el_parent;
++                    while(block->css().get_display() == display_inline && block->parent())
++                    {
++                        block = block->parent();
++                    }
++                    const auto& fm  = el_parent->css().get_font_metrics();
++                    const auto& own = block->css().get_font_metrics();
++                    const char* dots = "\xE2\x80\xA6";
++                    position    at   = ri->pos();
++                    at.x        += x + *shown->dots;
++                    at.y        += y + shown->dots_down + fm.ascent - own.ascent;
++                    at.width     = doc->container()->text_width(dots, block->css().get_font());
++                    at.height    = own.height;
++                    at.round();
++                    doc->container()->draw_text(hdc, dots, block->css().get_font(), block->css().text_fill(), at, clip_chain);
++                }
+             }
+         }
+     }
+ }
++
++void litehtml::el_text::draw_shown(uint_ptr hdc, const position& pos, pixel_t x, pixel_t y, uint_ptr font, web_color color,
++                                   const clipping* clip_chain, const render_item::shown_text* shown)
++{
++    auto* container = get_document()->container();
++    if(!shown)
++    {
++        if(!is_white_space() || m_draw_spaces)
++        {
++            container->draw_text(hdc, display_text().c_str(), font, color, pos, clip_chain);
++        }
++        return;
++    }
++    for(const auto& piece : shown->pieces)
++    {
++        position at  = piece.pos;
++        at.x        += x;
++        at.y        += y;
++        at.round();
++        if(const std::string some = piece.text.substr(0, piece.show); !some.empty())
++        {
++            if(some.size() < piece.text.size())
++            {
++                at.width = container->text_width(some.c_str(), font);
++            }
++            container->draw_text(hdc, some.c_str(), font, color, at, clip_chain);
++        }
++    }
++    const std::string& some = shown->cut ? *shown->cut : display_text();
++    if(shown->pieces.empty() && !some.empty() && (!is_white_space() || m_draw_spaces))
++    {
++        position at = pos;
++        if(shown->cut)
++        {
++            at.width = container->text_width(some.c_str(), font);
++        }
++        container->draw_text(hdc, some.c_str(), font, color, at, clip_chain);
++    }
++}
++
++// The letters again, moved; a blurred one is many faint ones around where it is.
++void litehtml::el_text::draw_shadow(uint_ptr hdc, const box_shadow& shadow, const position& pos, pixel_t x, pixel_t y,
++                                    uint_ptr font, const clipping* clip_chain, const render_item::shown_text* shown)
++{
++    const float blur = std::max(0.0f, shadow.blur.val());
++    const auto  draw = [&](float dx, float dy, float share) {
++        web_color color = shadow.color;
++        color.alpha     = static_cast<byte>(std::min(255.0f, static_cast<float>(color.alpha) * share + 0.5f));
++        if(color.alpha == 0)
++        {
++            return;
++        }
++        const pixel_t right = pixel_t(shadow.x.val() + dx), down = pixel_t(shadow.y.val() + dy);
++        position      at     = pos;
++        at.x                += right;
++        at.y                += down;
++        draw_shown(hdc, at, x + right, y + down, font, color, clip_chain, shown);
++    };
++    if(shadow.color.alpha < 8)
++    {
++        return;
++    }
++    if(blur < 0.8f)
++    {
++        draw(0, 0, 1);
++        return;
++    }
++    // Rings of them, more for a wider one, that get fainter outwards
++    const int   rings = blur <= 2 ? 1 : blur <= 6 ? 2 : 4;
++    float       all   = 1;
++    const float wide  = blur * 0.95f / static_cast<float>(rings);
++    const auto  share = [&](int ring) {
++        const float at = static_cast<float>(ring) / static_cast<float>(rings) * 1.9f;
++        return std::exp(-at * at / 2);
++    };
++    for(int ring = 1; ring <= rings; ring++)
++    {
++        all += static_cast<float>(4 + 2 * ring) * share(ring);
++    }
++    draw(0, 0, 1 / all);
++    for(int ring = 1; ring <= rings; ring++)
++    {
++        const int many = 4 + 2 * ring;
++        for(int i = 0; i < many; i++)
++        {
++            const float turn = (static_cast<float>(i) + static_cast<float>(ring % 2) / 2) * 6.2831853f / static_cast<float>(many);
++            const float away = wide * static_cast<float>(ring);
++            draw(away * std::cos(turn), away * std::sin(turn), share(ring) / all);
++        }
++    }
++}
+ 
+ std::string litehtml::el_text::dump_get_name()
+ {
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -1571,6 +1571,14 @@
+                 layer.clip_box.round();
+                 layer.origin_box.round();
+ 
++                const auto& clips = bg->m_clip;
++                if(!clips.empty() && clips[static_cast<size_t>(std::min(i, std::max(0, num_layers - 2))) % clips.size()] == background_box_text)
++                {
++                    get_document()->container()->begin_text_ground(this);
++                    bg->draw_layer(hdc, i, layer, get_document()->container(), clip_chain);
++                    get_document()->container()->end_text_ground();
++                    continue;
++                }
+                 bg->draw_layer(hdc, i, layer, get_document()->container(), clip_chain);
+             }
+         }
+--- a/src/line_box.cpp
++++ b/src/line_box.cpp
+@@ -62,6 +62,15 @@
+         box.pos.y = y;
+         return;
+     }
++    if(piece() >= 0)
++    {
++        pos().x = x;
++        pos().y = y;
++        if(piece() > 0)
++        {
++            return;
++        }
++    }
+     m_element->pos().x = x + m_element->content_offset_left();
+     m_element->pos().y = y + m_element->content_offset_top();
+ }
+@@ -72,6 +81,10 @@
+     {
+         return m_state.get<inline_box>().pos;
+     }
++    if(piece() >= 0)
++    {
++        return m_element->shown_now().pieces[static_cast<size_t>(piece())].pos;
++    }
+     return m_element->pos();
+ }
+ 
+@@ -81,6 +94,10 @@
+     {
+         return m_state.get<inline_box>().pos;
+     }
++    if(piece() >= 0)
++    {
++        return m_element->shown_now().pieces[static_cast<size_t>(piece())].pos;
++    }
+     return m_element->pos();
+ }
+ 
+@@ -90,7 +107,7 @@
+     {
+         return m_state.get<inline_box>().pos.width;
+     }
+-    return m_element->width();
++    return piece() >= 0 ? pos().width : m_element->width();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::top() const
+@@ -99,7 +116,7 @@
+     {
+         return m_state.get<inline_box>().pos.y;
+     }
+-    return m_element->top();
++    return piece() >= 0 ? pos().y : m_element->top();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::bottom() const
+@@ -109,7 +126,7 @@
+         const position& box = m_state.get<inline_box>().pos;
+         return box.y + box.height;
+     }
+-    return m_element->bottom();
++    return piece() >= 0 ? pos().y + pos().height : m_element->bottom();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::right() const
+@@ -119,7 +136,7 @@
+         const auto& box = m_state.get<inline_box>();
+         return box.type == type_inline_end ? box.pos.x + box.pos.width : box.pos.x;
+     }
+-    return m_element->right();
++    return piece() >= 0 ? pos().x + pos().width : m_element->right();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::left() const
+@@ -137,7 +154,7 @@
+             return box.pos.x - m_element->content_offset_left();
+         }
+     }
+-    return m_element->left();
++    return piece() >= 0 ? pos().x : m_element->left();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::height() const
+@@ -146,7 +163,7 @@
+     {
+         return m_state.get<inline_box>().pos.height;
+     }
+-    return m_element->height();
++    return piece() >= 0 ? pos().height : m_element->height();
+ }
+ 
+ litehtml::pixel_t litehtml::line_box_item::get_rendered_min_width() const
+@@ -161,6 +178,14 @@
+     {
+         return;
+     }
++    if(piece() >= 0)
++    {
++        pos().y += shift;
++        if(piece() > 0)
++        {
++            return;
++        }
++    }
+     m_element->y_shift(shift);
+ }
+ 
+@@ -169,6 +194,11 @@
+     position& p  = pos();
+     p.x         += dx;
+     p.y         += dy;
++    if(piece() == 0)
++    {
++        m_element->pos().x += dx;
++        m_element->pos().y += dy;
++    }
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -278,6 +278,11 @@
+     }
+     //*****************************************
+ 
++    if(css().line_clamp() > 0 || m_was_clamped)
++    {
++        clamp_lines();
++    }
++
+     if(src_el()->css().get_display() == display_list_item)
+     {
+         if(m_pos.height == 0_px)
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -1,6 +1,8 @@
+ #include "render_inline_context.h"
+ #include "css_values.h"
+ #include "document.h"
++#include "document_container.h"
++#include "el_text.h"
+ #include "iterators.h"
+ #include "types.h"
+ #include <algorithm>
+@@ -182,6 +184,27 @@
+     finish_last_box(true, self_size);
+ 
+     m_pos.width = self_size.render_width;
++    // A word in pieces has the box around them.
++    for(auto& line : m_line_boxes)
++    {
++        for(const auto& item : line.items())
++        {
++            if(item.piece() == 0)
++            {
++                position all = item.pos();
++                for(const auto& piece : item.get_el()->shown()->pieces)
++                {
++                    const pixel_t right = std::max(all.right(), piece.pos.right()), bottom = std::max(all.bottom(), piece.pos.bottom());
++                    all.x      = std::min(all.x, piece.pos.x);
++                    all.y      = std::min(all.y, piece.pos.y);
++                    all.width  = right - all.x;
++                    all.height = bottom - all.y;
++                }
++                item.get_el()->pos() = all;
++            }
++        }
++    }
++    cut_lines();
+     if(!m_line_boxes.empty())
+     {
+         if(collapse_top_margin())
+@@ -378,6 +401,225 @@
+     return ret;
+ }
+ 
++namespace
++{
++    // How many bytes of a text go into so much room; whole letters.
++    size_t letters_that_fit(const std::string& text, litehtml::uint_ptr font, litehtml::pixel_t room,
++                            litehtml::document_container* container)
++    {
++        std::vector<size_t> ends;
++        for(size_t i = 1; i <= text.size(); i++)
++        {
++            if(i == text.size() || (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
++            {
++                ends.push_back(i);
++            }
++        }
++        const auto end = std::partition_point(ends.begin(), ends.end(), [&](size_t n) {
++            return container->text_width(text.substr(0, n).c_str(), font) <= room;
++        });
++        return end == ends.begin() ? 0 : *std::prev(end);
++    }
++
++    size_t first_letter(const std::string& text)
++    {
++        size_t n = 1;
++        while(n < text.size() && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80)
++        {
++            n++;
++        }
++        return n;
++    }
++} // namespace
++
++bool litehtml::render_item_inline_context::place_pieces(line_box_item& item, const containing_block_context& self_size,
++                                                        formatting_context* fmt_ctx)
++{
++    const auto  el     = item.get_el();
++    const auto* text   = dynamic_cast<const el_text*>(el->src_el().get());
++    const auto  parent = el->src_el()->parent();
++    if(!text || !parent || !(parent->css().breaks_all() || parent->css().breaks_words()) || text->is_space() ||
++       text->is_break() || text->display_text().empty())
++    {
++        return false;
++    }
++    const auto  font      = parent->css().get_font();
++    auto*       container = el->src_el()->get_document()->container();
++    const bool  all       = parent->css().breaks_all();
++    std::string rest;
++    size_t      done = 0;
++    if(item.piece() >= 0) // (placed again, beside a float that came after it)
++    {
++        auto& pieces = el->shown_now().pieces;
++        done         = static_cast<size_t>(item.piece());
++        for(size_t i = done; i < pieces.size(); i++)
++        {
++            rest += pieces[i].text;
++        }
++        pieces.resize(done);
++    } else
++    {
++        rest = text->display_text();
++        litehtml::size sz;
++        el->src_el()->get_content_size(sz, self_size.render_width);
++        const bool    line = !m_line_boxes.empty() && !m_line_boxes.back().is_empty();
++        const pixel_t room = line ? m_line_boxes.back().line_right() - m_line_boxes.back().right() : self_size.render_width;
++        if(sz.width <= room || (!all && sz.width <= self_size.render_width))
++        {
++            return false;
++        }
++        el->show_whole();
++        el->pos() = sz;
++    }
++    const pixel_t height = parent->css().get_font_metrics().height;
++    for(bool first = true; !rest.empty(); first = false)
++    {
++        auto& pieces = el->shown_now().pieces;
++        size_t count = first_letter(rest);
++        pieces.push_back({rest.substr(0, count), position(0, 0, container->text_width(rest.substr(0, count).c_str(), font), height)});
++        auto       piece = line_box_item::of_piece(el, static_cast<int>(done++));
++        const bool begun = !m_line_boxes.empty() && !m_line_boxes.back().is_empty();
++        if(m_line_boxes.empty() || !first || (begun && !all) ||
++           !m_line_boxes.back().can_hold(piece, src_el()->css().get_white_space()))
++        {
++            new_box(piece, self_size, fmt_ctx);
++        }
++        auto&         line = m_line_boxes.back();
++        const pixel_t room = line.line_right() - line.right();
++        count              = std::max(count, letters_that_fit(rest, font, room, container));
++        auto& now          = el->shown_now().pieces.back();
++        now.text           = rest.substr(0, count);
++        now.pos.width      = container->text_width(now.text.c_str(), font);
++        rest.erase(0, count);
++        piece.set_rendered_min_width(now.pos.width);
++        line.add_item(std::move(piece));
++    }
++    return true;
++}
++
++void litehtml::render_item_inline_context::cut_lines()
++{
++    const auto up   = parent();
++    const bool dots = css().ellipsis() || (src_el()->is_anonymous() && up && up->css().ellipsis());
++    for(size_t i = 0; dots && i < m_line_boxes.size(); i++)
++    {
++        cut_line(i, false);
++    }
++}
++
++void litehtml::render_item_inline_context::cut_line(size_t index, bool always)
++{
++    if(index >= m_line_boxes.size() || css().get_direction() == css_direction_rtl)
++    {
++        return;
++    }
++    auto&          items = m_line_boxes[index].items();
++    line_box_item* last  = nullptr;
++    for(auto& item : items)
++    {
++        if(item.get_type() == line_box_item::type_text_part && !item.get_el()->src_el()->is_white_space() &&
++           !item.get_el()->src_el()->is_break())
++        {
++            last = &item;
++        }
++    }
++    if(!last || (!always && last->right() <= m_pos.width + 0.5_px))
++    {
++        return;
++    }
++    auto*         container = src_el()->get_document()->container();
++    const pixel_t room      = m_pos.width - container->text_width("\xE2\x80\xA6", css().get_font());
++    const auto    text_of   = [](const line_box_item& item) -> const el_text* {
++        return dynamic_cast<const el_text*>(item.get_el()->src_el().get());
++    };
++    line_box_item* carries = nullptr; // the text the ellipsis is drawn with
++    bool           cut     = false;
++    for(auto& item : items)
++    {
++        if(item.get_type() != line_box_item::type_text_part || item.get_el()->src_el()->is_break())
++        {
++            continue;
++        }
++        const auto* text = text_of(item);
++        if(cut)
++        {
++            if(item.piece() >= 0)
++            {
++                item.get_el()->shown_now().pieces[static_cast<size_t>(item.piece())].show = 0;
++            } else
++            {
++                item.get_el()->shown_now().hidden = true;
++            }
++            continue;
++        }
++        if(item.right() <= room)
++        {
++            carries = text ? &item : carries;
++            continue;
++        }
++        // The first that is too long
++        cut = true;
++        if(!text)
++        {
++            if(carries)
++            {
++                carries->get_el()->shown_now().dots = item.left() - carries->get_el()->left();
++                item.get_el()->shown_now().hidden   = true;
++            } else
++            {
++                return; // (alone, or first: it stays)
++            }
++            continue;
++        }
++        const auto        font  = item.get_el()->src_el()->parent()->css().get_font();
++        const std::string whole = item.piece() >= 0 ? item.get_el()->shown()->pieces[static_cast<size_t>(item.piece())].text
++                                                    : text->display_text();
++        size_t count = letters_that_fit(whole, font, room - item.left(), container);
++        if(count == 0 && !carries && !whole.empty())
++        {
++            count = first_letter(whole);
++        }
++        const std::string part = whole.substr(0, count);
++        auto&             now  = item.get_el()->shown_now();
++        now.dots = item.left() + container->text_width(part.c_str(), font) - item.get_el()->left();
++        if(item.piece() >= 0)
++        {
++            now.pieces[static_cast<size_t>(item.piece())].show = count;
++        } else
++        {
++            now.cut = part;
++        }
++        if(item.piece() > 0)
++        {
++            now.dots_down = item.top() - item.get_el()->top();
++        }
++    }
++    if(!cut && always && carries)
++    {
++        carries->get_el()->shown_now().dots = carries->right() - carries->get_el()->left();
++        carries->get_el()->shown_now().dots_down = carries->top() - carries->get_el()->top();
++    }
++}
++
++void litehtml::render_item_inline_context::find_clamp(line_clamp& found, pixel_t top)
++{
++    if(m_line_boxes.empty() || found.over)
++    {
++        return;
++    }
++    if(static_cast<size_t>(found.left) < m_line_boxes.size())
++    {
++        found.over = true;
++    }
++    if(const size_t some = std::min(static_cast<size_t>(found.left), m_line_boxes.size()); some > 0)
++    {
++        found.owner     = this;
++        found.line   = some - 1;
++        found.below  = top + m_line_boxes[some - 1].bottom();
++        found.left  -= static_cast<int>(some);
++    }
++}
++
+ litehtml::pixel_t litehtml::render_item_inline_context::new_box(const line_box_item&            el,
+                                                                 const containing_block_context& self_size,
+                                                                 formatting_context*             fmt_ctx)
+@@ -469,8 +711,14 @@
+             // The line box needs the box's used width: width constraints such as min-width can keep the
+             // used width above the rendered content width, and the atomic box cannot shrink below it.
+             item.set_rendered_min_width(item.get_el()->width());
++            item.get_el()->uncut();
+         } else if(item.get_el()->src_el()->css().get_display() == display_inline_text)
+         {
++            if(place_pieces(item, self_size, fmt_ctx))
++            {
++                return;
++            }
++            item.get_el()->show_whole();
+             litehtml::size sz;
+             item.get_el()->src_el()->get_content_size(sz, self_size.render_width);
+             item.get_el()->pos() = sz;
+@@ -696,7 +944,23 @@
+                     if(el->src_el()->css().get_display() == display_inline_text && !el->src_el()->is_float())
+                     {
+                         // Plain text can be glued to the adjacent text without a break opportunity.
+-                        min_run_width += el->get_intrinsic_min_size().width;
++                        const auto* text = dynamic_cast<const el_text*>(el->src_el().get());
++                        const auto  up   = el->src_el()->parent();
++                        if(text && up && up->css().breaks_narrow())
++                        {
++                            // (no wider than its widest letter)
++                            pixel_t widest = 0_px;
++                            for(std::string rest = text->display_text(); !rest.empty();)
++                            {
++                                const size_t n = first_letter(rest);
++                                widest = std::max(widest, src_el()->get_document()->container()->text_width(rest.substr(0, n).c_str(), up->css().get_font()));
++                                rest.erase(0, n);
++                            }
++                            min_run_width = widest;
++                        } else
++                        {
++                            min_run_width += el->get_intrinsic_min_size().width;
++                        }
+                         m_intrinsic_min_size.width = std::max(m_intrinsic_min_size.width, min_run_width + cloned_width);
+                     } else
+                     {
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -994,13 +994,59 @@
+     render_positioned_children(*this, shared_from_this(), view_port, rt);
+ }
+ 
++void litehtml::render_item::find_clamp(line_clamp& found, pixel_t top)
++{
++    if(!is_one_of(css().get_display(), display_block, display_list_item, display_inline_block))
++    {
++        return;
++    }
++    for(const auto& child : m_children)
++    {
++        if(child->css().get_float() == float_none && !child->css().is_out_of_flow() &&
++           is_one_of(child->css().get_display(), display_block, display_list_item))
++        {
++            child->find_clamp(found, top + child->pos().y);
++        }
++    }
++}
++
++void litehtml::render_item::uncut_lines()
++{
++    for(const auto& child : m_children)
++    {
++        child->uncut();
++        child->uncut_lines();
++    }
++    cut_lines();
++}
++
++void litehtml::render_item::clamp_lines()
++{
++    if(m_was_clamped)
++    {
++        uncut_lines();
++    }
++    m_was_clamped = css().line_clamp() > 0;
++    line_clamp found;
++    found.left = css().line_clamp();
++    if(m_was_clamped)
++    {
++        find_clamp(found, 0_px);
++        if(found.over && found.owner)
++        {
++            m_pos.height = found.below;
++            found.owner->cut_line(found.line, true);
++        }
++    }
++}
++
+ bool litehtml::render_item::paints() const
+ {
+     if(is_visible())
+     {
+         return true;
+     }
+-    if(m_skip || src_el()->css().get_display() == display_none)
++    if(m_skip || (m_shown && m_shown->hidden) || src_el()->css().get_display() == display_none)
+     {
+         return false;
+     }
+@@ -2101,7 +2147,8 @@
+ 
+     auto add_bounds = [this, &holds](const litehtml::shared_ptr<render_item>& el) {
+         holds |= el->m_holds;
+-        if(!el->is_viewport_fixed())
++        // (a space that is gone at the end of a line is still where it was)
++        if(!el->is_viewport_fixed() && !el->m_skip)
+         {
+             auto child_bounds  = el->m_bounds;
+             child_bounds.x    += m_pos.x;
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -199,6 +199,10 @@
+         {_vertical_align_,         vertical_align_strings              },
+         {_text_transform_,         text_transform_strings              },
+         {_white_space_,            white_space_strings                 },
++        {_text_overflow_,          text_overflow_strings               },
++        {_overflow_wrap_,          overflow_wrap_strings               },
++        {_word_break_,             word_break_strings                  },
++        {_box_orient_,             box_orient_strings                  },
+ 
+         {_font_style_,             font_style_strings                  },
+         {_font_variant_,           font_variant_strings                },
+@@ -296,6 +300,9 @@
+         {_grid_column_,         {_grid_column_start_, _grid_column_end_}                                                  },
+         {_grid_row_,            {_grid_row_start_, _grid_row_end_}                                                        },
+         {_gap_,                 {_row_gap_, _column_gap_}                                                                 },
++        {_place_items_,         {_align_items_, _justify_items_}                                                          },
++        {_place_content_,       {_align_content_, _justify_content_}                                                      },
++        {_place_self_,          {_align_self_, _justify_self_}                                                            },
+         {_overflow_,            {_overflow_x_, _overflow_y_}                                                              },
+ 
+         {_text_decoration_,
+@@ -337,7 +344,8 @@
+             // still take and many pages use alone (icons drawn with -webkit-mask-image). Also -webkit-appearance.
+             if(name.compare(0, 13, "-webkit-mask-") == 0 || name == "-webkit-mask" ||
+                is_one_of(name, "-webkit-appearance", "-webkit-transform", "-webkit-transform-origin",
+-                         "-webkit-backface-visibility") ||
++                         "-webkit-backface-visibility", "-webkit-line-clamp", "-webkit-box-orient",
++                         "-webkit-text-fill-color", "-webkit-background-clip") ||
+                name.compare(0, 17, "-webkit-animation") == 0 || name.compare(0, 18, "-webkit-transition") == 0)
+             {
+                 name.erase(0, 8);
+@@ -541,6 +549,10 @@
+             }
+             const auto       function_name = lowcase(function.name());
+             css_token_vector args; // without the commas
++            if(!function.value.empty() && function.value.size() % 2 == 0)
++            {
++                return false;
++            }
+             for(size_t i = 0; i < function.value.size(); i++)
+             {
+                 if(i % 2 == 0)
+@@ -668,6 +680,9 @@
+         } else if(name == _grid_column_gap_)
+         {
+             name = _column_gap_;
++        } else if(name == _word_wrap_)
++        {
++            name = _overflow_wrap_;
+         }
+ 
+         const auto alias = logical_property_alias(name);
+@@ -750,7 +765,7 @@
+         if(has_var(value))
+         {
+             if(is_one_of(name, _grid_, _grid_template_, _grid_area_, _grid_column_, _grid_row_, _gap_, _columns_,
+-                         _column_rule_, _overflow_))
++                         _column_rule_, _overflow_, _place_items_, _place_content_, _place_self_))
+             {
+                 property_value pending(value, important, true);
+                 pending.m_var_shorthand = name;
+@@ -885,8 +900,11 @@
+         case _text_align_:
+         case _text_transform_:
+         case _white_space_:
++        case _text_overflow_:
++        case _overflow_wrap_:
++        case _word_break_:
++        case _box_orient_:
+ 
+-        case _font_style_:
+         case _font_variant_:
+         case _text_decoration_style_:
+ 
+@@ -907,8 +925,6 @@
+ 
+         case _flex_direction_:
+         case _flex_wrap_:
+-        case _justify_content_:
+-        case _align_content_:
+ 
+         case _caption_side_:
+         case _container_type_:
+@@ -919,6 +935,51 @@
+             }
+             break;
+ 
++        // normal | italic | oblique <angle>?  (there is one kind of slant)
++        case _font_style_:
++            {
++                float      angle  = 0;
++                const auto first  = value.front().ident();
++                const bool turned = first == "oblique" && (value.size() == 1 || (value.size() == 2 && parse_angle(value[1], angle)));
++                if(auto index = m_valid_values.at(name).value_index(turned ? "italic" : ident); index.has_value())
++                {
++                    add_parsed_property(name, property_value(*index, important));
++                }
++            }
++            break;
++
++        // none | <integer [1,infinity]>
++        case _line_clamp_:
++            if(ident == "none")
++            {
++                add_parsed_property(name, property_value(0, important));
++            } else if(val.type == NUMBER && val.n.number_type == css_number_integer && val.n.number >= 1)
++            {
++                add_parsed_property(name, property_value(static_cast<int>(std::min(val.n.number, 1e6f)), important));
++            }
++            break;
++
++        // One value for both, or one each: align-*, justify-*.
++        case _place_items_:
++        case _place_content_:
++        case _place_self_:
++            {
++                const auto& to = shorthands.at(name);
++                if(value.empty() || value.size() > 2)
++                {
++                    return;
++                }
++                style parsed;
++                parsed.add_property(to[0], css_token_vector{value.front()}, baseurl, important, container);
++                parsed.add_property(to[1], css_token_vector{value.back()}, baseurl, important, container);
++                if(parsed.m_properties.size() == 2)
++                {
++                    add_parsed_property(to[0], parsed.m_properties.at(to[0]));
++                    add_parsed_property(to[1], parsed.m_properties.at(to[1]));
++                }
++            }
++            break;
++
+         // baseline | sub | super | top | text-top | middle | bottom | text-bottom | <length-percentage>
+         // https://www.w3.org/TR/CSS21/visudet.html#propdef-vertical-align
+         case _vertical_align_:
+@@ -1006,6 +1067,9 @@
+             } else if(val.type == PERCENTAGE)
+             {
+                 add_parsed_property(name, property_value(static_cast<float>(val.n.number / 100.0), important));
++            } else if(css_length number; val.type == CV_FUNCTION && number.from_token(val, f_length | f_number) && number.units() == css_units_none)
++            {
++                add_parsed_property(name, property_value(number.val(), important));
+             }
+             break;
+ 
+@@ -1142,6 +1206,7 @@
+         case _border_left_color_:
+         case _border_right_color_:
+         case _column_rule_color_:
++        case _text_fill_color_:
+             if(parse_color(val, *clr, container))
+             {
+                 add_parsed_property(name, property_value(*clr, important));
+@@ -1463,6 +1528,24 @@
+             parse_box_shadow(value, important, container);
+             break;
+ 
++        // none | [ <color>? && <length>{2,3} ]#
++        case _text_shadow_:
++            if(ident == "none")
++            {
++                add_parsed_property(name, property_value(std::string(), important));
++            } else
++            {
++                style as_box;
++                as_box.parse_box_shadow(value, false, container);
++                const auto& inside = as_box.get_property(_box_shadow_position_);
++                const bool  inset  = inside.is<int_vector>() && std::any_of(inside.get<int_vector>().begin(), inside.get<int_vector>().end(), [](int i) { return i != 0; });
++                if(!as_box.empty() && !inset)
++                {
++                    add_parsed_property(name, property_value(get_repr(value, 0, -1, true), important));
++                }
++            }
++            break;
++
+         // box-shadow-color = <color>#  https://drafts.csswg.org/css-backgrounds/#box-shadow-color
+         case _box_shadow_color_:
+             {
+@@ -1657,6 +1740,18 @@
+             parse_align_self(name, value, important);
+             break;
+ 
++        // [ safe | unsafe ]? <position>  (there is no telling these apart yet)
++        case _justify_content_:
++        case _align_content_:
++            if(const bool said = value.size() == 2 && is_one_of(value[0].ident(), "safe", "unsafe"); said || value.size() == 1)
++            {
++                if(auto index = m_valid_values.at(name).value_index(value.back().ident()); index.has_value())
++                {
++                    add_parsed_property(name, property_value(*index, important));
++                }
++            }
++            break;
++
+         case _justify_items_:
+         case _justify_self_:
+             if(is_one_of(ident, "normal", "stretch", "start", "end", "self-start", "self-end", "flex-start", "flex-end",
+@@ -1889,6 +1984,18 @@
+             //  ==================================  OTHER  ==================================
+ 
+         case _cursor_:
++            {
++                static const std::set<std::string> all = {
++                    "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text",
++                    "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll",
++                    "col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize",
++                    "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out",
++                    "-webkit-grab", "-webkit-grabbing", "-webkit-zoom-in", "-webkit-zoom-out"};
++                if(all.count(value.back().ident()) == 0)
++                {
++                    break;
++                }
++            }
+             str = get_repr(value, 0, -1, true);
+             add_parsed_property(name, property_value(str, important));
+             break;
+@@ -2534,7 +2641,10 @@
+             }
+             // If one <visual-box> value is present then it sets both background-origin and background-clip to that
+             // value. If two values are present, then the first sets background-origin and the second background-clip.
+-            else if(!origin_found && parse_keyword(tokens[i], bg.m_origin[0], background_box_strings))
++            else if(!clip_found && tokens[i].ident() == "text")
++            {
++                clip_found = true, bg.m_clip[0] = background_box_text;
++            } else if(!origin_found && parse_keyword(tokens[i], bg.m_origin[0], background_box_strings))
+             {
+                 origin_found = true, bg.m_clip[0] = bg.m_origin[0];
+             } else if(!clip_found && parse_keyword(tokens[i], bg.m_clip[0], background_box_strings))
+@@ -2775,7 +2885,8 @@
+             {
+                 return;
+             }
+-            if(!parse_keyword(layer[0], idx, m_valid_values.at(name)))
++            if(!parse_keyword(layer[0], idx, m_valid_values.at(name)) ||
++               (name == _background_origin_ && idx == background_box_text))
+             {
+                 return;
+             }
+@@ -3253,13 +3364,15 @@
+         int val = 0;
+         for(const auto& token : tokens)
+         {
+-            if(token.type == IDENT)
++            const auto idx = token.type == IDENT ? css_values(style_text_decoration_line_strings).value_index(token.ident())
++                                                 : std::nullopt;
++            if(!idx.has_value())
+             {
+-                auto idx = css_values(style_text_decoration_line_strings).value_index(token.ident());
+-                if(idx.has_value())
+-                {
+-                    val |= 1 << (idx.value() - 1);
+-                }
++                return;
++            }
++            if(*idx > 0)
++            {
++                val |= 1 << (*idx - 1);
+             }
+         }
+         add_parsed_property(_text_decoration_line_, property_value(val, important));

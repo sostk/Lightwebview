@@ -1,0 +1,7 @@
+e 20 20, c2 40, c9 20 20, cp 70, ca 40, ba 60 60, ow 80 80, ww 80 80, nw 20 20, no 40 40, r 33 33
+narrow true place 45 20 end 0
+flow-root flow-root
+e 20 20, c2 20, c9 80 80, cp 75, ca 40, ba 60 60, ow 80 80, ww 80 80, nw 20 20, no 40 40, r 33 33
+e 20 20, c2 80, c9 80 80, cp 25, ca 40, ba 60 60, ow 140 140, ww 60 60, nw 20 20, no 40 40, r 33 33
+e 20 20, c2 80, c9 80 80, cp 25, ca 40, ba 60 60, ow 20 20, ww 80 80, nw 20 20, no 40 40, r 0 33
+e 20 20, c2 60, c9 80 80, cp 25, ca 40, ba 60 60, ow 20 20, ww 80 80, nw 20 20, no 40 40, r 0 33

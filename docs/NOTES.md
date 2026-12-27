@@ -266,6 +266,14 @@ What scripts move for each frame (another `transform` or `opacity` in the inline
 `random-moves.html` compares that with whole builds. `requestAnimationFrame` runs once per drawn frame, 60 a second at
 most (`Browser::set_frame_ms`).
 
+What of a text is drawn, if not all of it in its place, is its item's `shown_text`: a word's pieces where lines break within
+it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-overflow` and `-webkit-line-clamp`). Text over
+`background-clip: text` is drawn letter by letter in strips of the ground's colours (`draw_text_on_ground`), and a blurred
+`text-shadow` is many faint copies. Not done: `clip-path`, the text of an ellipsis in right-to-left lines, `hyphens`.
+
+A style that a script sets counts only if the engine would take it from a style sheet (`takesStyle` in `src/prelude.js`);
+properties unknown here are kept as written. Margins, paddings and the like are kept side by side and written together.
+
 `:has()` is looked up in an index of the tree (`document::find_in`) that lives as long as nothing in the tree changes
 (`document::still`): make one around anything that matches many rules.
 

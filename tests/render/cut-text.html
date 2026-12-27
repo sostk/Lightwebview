@@ -1,0 +1,27 @@
+<!DOCTYPE html><meta charset="utf-8"><title>text cut off, clamped lines, broken words</title>
+<style>body{margin:0;font:16px/20px monospace}div{width:200px}
+.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.c{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}.r{display:flow-root}.r i{float:left;width:10px;height:33px}</style>
+<div id=e class=e>one two three four five six seven eight</div>
+<div id=c2 class=c style="-webkit-line-clamp:2">one two three four five six seven eight nine ten eleven twelve thirteen</div>
+<div id=c9 class=c style="-webkit-line-clamp:9">one two three</div>
+<div id=cp class=c style="-webkit-line-clamp:3"><p style="margin:5px 0">one two three four five six seven</p><p style="margin:5px 0">eight nine ten eleven twelve thirteen</p></div>
+<div id=ca style="-webkit-line-clamp:1">one two three four five six seven eight</div>
+<div id=ba style="word-break:break-all">x abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz y</div>
+<div id=ow style="overflow-wrap:anywhere">x abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz y</div>
+<div id=ww style="word-wrap:break-word"><b>x</b> abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz y</div>
+<div id=nw style="overflow-wrap:anywhere;white-space:nowrap">abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz</div>
+<div id=no>abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz y</div>
+<div id=r class=r><i></i></div>
+<div style="display:flex;width:100px"><span id=m1 style="overflow-wrap:anywhere;flex:1">abcdefghijklmnop</span><span id=m2 style="overflow-wrap:break-word;flex:1">abcdefgh</span></div>
+<div id=pc style="display:grid;place-items:center;width:100px;height:50px"><b id=pb style="width:10px;height:10px"></b></div>
+<div id=ju style="text-align:end"><b id=je>x</b></div>
+<script>
+const $=(i)=>document.getElementById(i),r=(x)=>+x.toFixed(1),h=(i)=>{const e=$(i);return i+' '+e.offsetHeight+(i[0]=='c'&&i>'c9'||i=='c2'?'':' ')+(i[0]=='c'&&i>'c9'||i=='c2'?'':Math.round(e.scrollHeight))},all=()=>console.log(['e','c2','c9','cp','ca','ba','ow','ww','nw','no','r'].map(h).join(', '));
+all();
+console.log('narrow',$('m1').offsetWidth>5&&$('m1').offsetWidth<50,'place',$('pb').offsetLeft-$('pc').offsetLeft,$('pb').offsetTop-$('pc').offsetTop,'end',r(200-$('je').getBoundingClientRect().right));
+const cs=(i,p)=>getComputedStyle($(i))[p];console.log(cs('c2','display'),cs('r','display'));
+$('c2').style.webkitLineClamp='1';$('c9').textContent+=' four five six seven eight nine ten eleven twelve';$('cp').lastChild.textContent='eight';all();
+$('c2').style.webkitLineClamp='none';$('cp').style.webkitLineClamp='1';$('ba').style.wordBreak='normal';$('ow').style.width='100px';$('ww').style.overflowWrap='normal';all();
+$('c2').style.display='block';$('cp').style.width='400px';$('ow').style.width='600px';$('ww').style.overflowWrap='anywhere';$('r').style.display='block';all();
+$('c2').style.cssText='display:-webkit-box;-webkit-line-clamp:3';$('ow').firstChild.data='ab';all();
+</script>

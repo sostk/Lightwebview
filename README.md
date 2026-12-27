@@ -31,6 +31,7 @@ to find the stream URL a player page builds.
 - **Media:** `<video>`, `<audio>`, HLS, DASH and **MediaSource**, so YouTube's own player works.
   Video plays on the TV's hardware video plane, or in software on a PC.
 - **Animations:** `@keyframes`, transitions of opacity, transform, sizes, places, colours, corners, shadows and visibility, `element.animate()`, with their events; what scripts move frame by frame is as cheap.
+- **Text:** cut off with an ellipsis (`text-overflow`, `-webkit-line-clamp`), broken within words, on gradients (`background-clip: text`), with shadows.
 - **Images and SVG:** `<img>` with load events, inline SVG, SVG images and backgrounds.
 - **`lwv::WebView`**, a kit view an app places wherever it likes:
   - **Remote control:** the arrows move a focus ring between links, buttons and fields (in iframes too, such as an embedded player's play button), and scroll

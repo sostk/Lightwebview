@@ -1682,7 +1682,7 @@ class View : public litehtml::document_container {
         const bool boxed = ri != nullptr && c.get_display() != litehtml::display_inline && c.get_display() != litehtml::display_none;
         // Pictures are inline on the web; here their box is an inline-block's.
         const bool picture = node->local_name == LXB_TAG_IMG || node->local_name == LXB_TAG_VIDEO || node->local_name == LXB_TAG_IFRAME || node->local_name == LXB_TAG_CANVAS;
-        set("display", picture && c.get_display() == litehtml::display_inline_block ? "inline" : word(litehtml::style_display_strings, c.get_display()));
+        set("display", c.is_flow_root() && c.get_display() == litehtml::display_block ? "flow-root" : picture && c.get_display() == litehtml::display_inline_block ? "inline" : word(litehtml::style_display_strings, c.get_display()));
         const auto up_el = el->parent();
         const auto up_display = up_el ? up_el->css().get_display() : litehtml::display_block;
         const bool item = up_display == litehtml::display_flex || up_display == litehtml::display_inline_flex || up_display == litehtml::display_grid || up_display == litehtml::display_inline_grid;
@@ -1808,6 +1808,10 @@ class View : public litehtml::document_container {
         set("text-decoration-line", lines.empty() ? "none" : lines.substr(1));
         set("text-decoration", out.back().second);
         set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
+        set("text-overflow", c.ellipsis() ? "ellipsis" : "clip");
+        set("overflow-wrap", word(litehtml::overflow_wrap_strings, c.overflow_wrap()));
+        set("word-break", word(litehtml::word_break_strings, c.word_break()));
+        set("-webkit-line-clamp", c.line_clamp() > 0 ? std::to_string(c.line_clamp()) : "none");
         set("vertical-align", word(litehtml::vertical_align_strings, c.get_vertical_align()));
         set("direction", word(litehtml::css_direction_strings, c.get_direction()));
         set("cursor", c.get_cursor().empty() ? "auto" : c.get_cursor());
@@ -1848,10 +1852,13 @@ class View : public litehtml::document_container {
         out.scroll_w = std::max(0.0, out.w - out.left - out.right);
         out.scroll_h = std::max(0.0, out.h - out.top - out.bottom);
         for (const auto &c : ri->children()) {
-            if (c->is_viewport_fixed()) continue;
+            if (c->is_viewport_fixed() || c->skip()) continue;
+            // (a text's line is as high as line-height says)
+            const auto &cc = c->css();
+            const float below = cc.get_display() == litehtml::display_inline_text ? std::max(0.0f, static_cast<float>(cc.line_height().computed_value - cc.get_font_metrics().height) / 2) : 0.0f;
             out.scroll_w = std::max<double>(out.scroll_w, pd.left + c->bounds().right());
             const bool in_flow = !litehtml::is_one_of(c->css().get_position(), litehtml::element_position_absolute, litehtml::element_position_fixed);
-            out.scroll_h = std::max<double>(out.scroll_h, pd.top + c->bounds().bottom() + (in_flow ? static_cast<float>(pd.bottom) : 0.0f));
+            out.scroll_h = std::max<double>(out.scroll_h, pd.top + c->bounds().bottom() + below + (in_flow ? static_cast<float>(pd.bottom) : 0.0f));
         }
         if (ri->uses_overflow_scroll_view()) {  // as far as it scrolls, to agree with scrollTop
             const float x = ri->get_scroll_left(), y = ri->get_scroll_top();
@@ -1971,10 +1978,86 @@ class View : public litehtml::document_container {
         if (font == 0 || font > page_.font_entries.size()) return 0;
         return page_.text_width(page_.font_entries[font - 1], text);
     }
+    // Backgrounds that are seen through text (background-clip: text): kept as what they look like, by element.
+    struct Ground {
+        Box box, tile;  // where; one of its pictures
+        Color color{};
+        std::shared_ptr<const Image> image;
+    };
+    std::map<const litehtml::element *, std::vector<Ground>> grounds_;
+    std::vector<Ground> *ground_made_ = nullptr;
+    const std::vector<Ground> *ground_ = nullptr;
+    const litehtml::element *ground_last_ = nullptr;  // whose layers came last
+    uint64_t ground_time_ = 0;
+    void begin_text_ground(const litehtml::element *el) override {
+        if (grounds_.size() > 2000) grounds_.clear(), ground_last_ = nullptr;
+        ground_made_ = &grounds_[el];
+        if (ground_last_ != el || ground_time_ != page_.recording) ground_made_->clear();  // (its first layer this time)
+        ground_last_ = el, ground_time_ = page_.recording;
+    }
+    void end_text_ground() override { ground_made_ = nullptr; }
+    void on_text_ground(const litehtml::element *el) override {
+        const auto it = grounds_.find(el);
+        ground_ = el != nullptr && it != grounds_.end() && !it->second.empty() ? &it->second : nullptr;
+    }
+    // What the ground has at a point, under so much of the text's own colour.
+    Color ground_at(float x, float y, Color text) const {
+        float r = 0, g = 0, b = 0, a = 0;  // (premultiplied, 0..1)
+        const auto over = [&](float cr, float cg, float cb, float ca) {
+            r = cr * ca + r * (1 - ca), g = cg * ca + g * (1 - ca), b = cb * ca + b * (1 - ca), a = ca + a * (1 - ca);
+        };
+        for (const Ground &one : *ground_) {
+            const float px = std::clamp(x, one.box.x, one.box.x + std::max(0.0f, one.box.w - 0.5f)), py = std::clamp(y, one.box.y, one.box.y + std::max(0.0f, one.box.h - 0.5f));
+            if (!one.image || one.image->rgba.empty() || one.tile.w <= 0 || one.tile.h <= 0) {
+                if (!one.image) over(one.color.r / 255.f, one.color.g / 255.f, one.color.b / 255.f, one.color.a / 255.f);
+                continue;
+            }
+            float u = (px - one.tile.x) / one.tile.w, v = (py - one.tile.y) / one.tile.h;
+            u -= std::floor(u), v -= std::floor(v);
+            const int w = one.image->width, h = one.image->height, ix = std::clamp(static_cast<int>(u * static_cast<float>(w)), 0, w - 1), iy = std::clamp(static_cast<int>(v * static_cast<float>(h)), 0, h - 1);
+            const uint8_t *c = &one.image->rgba[(static_cast<size_t>(iy) * static_cast<size_t>(w) + static_cast<size_t>(ix)) * 4];
+            over(c[0] / 255.f, c[1] / 255.f, c[2] / 255.f, c[3] / 255.f * (one.color.a / 255.f));
+        }
+        over(text.r / 255.f, text.g / 255.f, text.b / 255.f, text.a / 255.f);
+        const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+        return a <= 0 ? Color{0, 0, 0, 0} : Color{byte(r / a), byte(g / a), byte(b / a), byte(a)};
+    }
+    // Letter by letter, each in strips of the colours it lies on.
+    void draw_text_on_ground(Page::Impl::FontEntry &e, std::string_view text, const litehtml::position &pos, Color own, const litehtml::clipping *clip) {
+        const float top = static_cast<float>(pos.y), tall = static_cast<float>(pos.height), baseline = top + static_cast<float>(e.info.ascent);
+        const auto apart = [](Color p, Color q) { return std::max({std::abs(p.r - q.r), std::abs(p.g - q.g), std::abs(p.b - q.b), std::abs(p.a - q.a)}); };
+        for (size_t at = 0; at < text.size();) {
+            const size_t from = at;
+            next_char(text, at);
+            const float x = static_cast<float>(pos.x) + page_.text_width(e, text.substr(0, from)), w = page_.text_width(e, text.substr(from, at - from)), my = top + tall / 2;
+            const std::string_view letter = text.substr(from, at - from);
+            const int across = apart(ground_at(x, my, own), ground_at(x + w, my, own)), down = apart(ground_at(x + w / 2, top, own), ground_at(x + w / 2, top + tall, own));
+            const bool lines = down > across;
+            const int strips = std::clamp(std::max(across, down) / 8 + 1, 1, 12);
+            for (int i = 0; i < strips; ++i) {
+                const float k = (static_cast<float>(i) + 0.5f) / static_cast<float>(strips);
+                const Color c = lines ? ground_at(x + w / 2, top + tall * k, own) : ground_at(x + w * k, my, own);
+                if (c.a == 0) continue;
+                // (the outer ones go on: letters lean out of their places)
+                const float lo = static_cast<float>(i) / static_cast<float>(strips), hi = static_cast<float>(i + 1) / static_cast<float>(strips);
+                Box part{x - tall, top - tall, w + 2 * tall, 3 * tall};
+                if (lines) part.y = i == 0 ? top - tall : std::round(top + tall * lo), part.h = (i == strips - 1 ? top + 2 * tall : std::round(top + tall * hi)) - part.y;
+                else part.x = i == 0 ? x - tall : std::round(x + w * lo), part.w = (i == strips - 1 ? x + w + tall : std::round(x + w * hi)) - part.x;
+                if (part.w <= 0 || part.h <= 0) continue;
+                const litehtml::position only(part.x, part.y, part.w, part.h);
+                push_text(e, letter, x, baseline, w, tall, c, clip, strips > 1 ? &only : nullptr);
+            }
+        }
+    }
     void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color color,
                    const litehtml::position &pos, const litehtml::clipping *clip) override {
         if (font == 0 || font > page_.font_entries.size()) return;
         auto &e = page_.font_entries[font - 1];
+        if (ground_ != nullptr) {
+            Color own = color_of(color, 1);
+            draw_text_on_ground(e, text, pos, own, clip);
+            return;
+        }
         Op op;
         op.color = color_of(color, opacity());
         const float baseline = pos.y + e.info.ascent;
@@ -1992,7 +2075,7 @@ class View : public litehtml::document_container {
         if (e.decoration & litehtml::text_decoration_line_overline) line(pos.y);
     }
     // A text's pieces, each in the font that has its characters.
-    void push_text(Page::Impl::FontEntry &e, std::string_view text, float x, float baseline, float width, float height, Color color, const litehtml::clipping *clip) {
+    void push_text(Page::Impl::FontEntry &e, std::string_view text, float x, float baseline, float width, float height, Color color, const litehtml::clipping *clip, const litehtml::position *part_only = nullptr) {
         page_.each_run(e, text, [&](int part, std::string_view piece) {
             const bool whole = piece.size() == text.size();
             Op op;
@@ -2011,9 +2094,9 @@ class View : public litehtml::document_container {
             if (part >= 0 && e.parts[part].thicken) {
                 Op again = op;
                 again.box.x += std::max(0.6f, e.size / 28);
-                push(again, clip);
+                push(again, clip, part_only);
             }
-            push(op, clip);
+            push(op, clip, part_only);
         });
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return pt * 96 / 72; }
@@ -2146,6 +2229,12 @@ class View : public litehtml::document_container {
     void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, litehtml::uint_ptr id,
                     const litehtml::clipping *clip) override {
         if (id == 0 || id > page_.images.size()) return;
+        if (ground_made_ != nullptr) {
+            const Box o = box_of(layer.origin_box);
+            const auto seen = page_.pixels(id - 1, o.w, o.h);
+            if (seen && !seen->rgba.empty()) ground_made_->push_back({box_of(layer.border_box), o, Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))}, seen});
+            return;
+        }
         const auto kind = page_.images[id - 1].kind;
         if (kind != Page::Impl::ImageEntry::Kind::Url || layer.repeat == litehtml::background_repeat_no_repeat) {
             const RoundBox own = round_of(layer.border_box, layer.border_radius);
@@ -2172,6 +2261,10 @@ class View : public litehtml::document_container {
     }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::web_color &color,
                          const litehtml::clipping *clip) override {
+        if (ground_made_ != nullptr) {
+            ground_made_->push_back({box_of(layer.border_box), {}, color_of(color, opacity()), nullptr});
+            return;
+        }
         if (layer.is_root) background_ = color_of(color, 1);
         Op op;
         op.kind = Op::Kind::Fill;
@@ -2211,6 +2304,10 @@ class View : public litehtml::document_container {
         if (o.w > 0 && o.h > 0 && (std::abs(b.w - o.w) > 2.5f || std::abs(b.h - o.h) > 2.5f || std::abs(b.x - o.x) > 2.5f || std::abs(b.y - o.y) > 2.5f)) {
             op.image = gradient_picture(kind, g, {at[0] + b.x - o.x, at[1] + b.y - o.y, kind == Gradient::Linear ? at[2] + b.x - o.x : at[2], kind == Gradient::Linear ? at[3] + b.y - o.y : at[3]}, o, {});
             if (!op.image) return;
+            if (ground_made_ != nullptr) {
+                ground_made_->push_back({b, o, op.color, op.image});
+                return;
+            }
             const RoundBox own = round_of(layer.border_box, layer.border_radius);
             const bool cornered = std::any_of(own.r.begin(), own.r.end(), [](float r) { return r > 0.5f; });
             for (const Box &tile : tiles_of(o, box_of(layer.clip_box), layer.repeat)) {
@@ -2220,7 +2317,11 @@ class View : public litehtml::document_container {
             return;
         }
         op.box = b;
-        op.image = gradient_picture(kind, g, at, b, layer.border_radius);
+        op.image = gradient_picture(kind, g, at, b, ground_made_ != nullptr ? litehtml::border_radiuses{} : layer.border_radius);
+        if (ground_made_ != nullptr) {
+            if (op.image) ground_made_->push_back({b, b, op.color, op.image});
+            return;
+        }
         if (op.image) push(op, clip, &layer.clip_box);
     }
     // Where the picture at `o` is again and again within `area`.
@@ -5732,6 +5833,12 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         static const std::vector<std::pair<std::string, std::string>> none;
         return it != p->views.end() ? it->second->computed_style(n) : none;
     };
+    p->b.takes_style = [p](const std::string &name, const std::string &value) {
+        if (p->views.empty()) return true;  // (nobody to ask for the colours)
+        litehtml::style st;
+        st.add(name + ":" + value, "", p->views.begin()->second.get());
+        return !st.empty();
+    };
     p->b.custom_property = [p](Frame *f, lxb_dom_node_t *n, const std::string &name) {
         p->lay_out_for_script(f);
         auto it = p->views.find(f);
@@ -5889,6 +5996,7 @@ Page::~Page() {
     impl_->b.layout_box = nullptr;
     impl_->b.frame_view = nullptr;
     impl_->b.computed_style = nullptr;
+    impl_->b.takes_style = nullptr;
     impl_->b.custom_property = nullptr;
     impl_->b.laid_out = nullptr;
     impl_->b.new_document = nullptr;
