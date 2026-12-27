@@ -406,6 +406,14 @@ What makes a whole build fast: litehtml's pointers are counted without atomics (
 thread), and a selector that needs a class, id or tag no ancestor has is skipped by counters (`ancestor_filter`). On a PC,
 whole builds went from about 2100 to 125 ms on a GitHub page and from 820 to 360 ms on Wikipedia's "Television".
 
+A block that flows among floats keeps its layout too (`formatting_context::watch`): it is remembered from where down it
+looked for floats and which reached there, and holds while they are in the same places from it. The passes over all boxes
+after a layout (positioned ones, bounds, translations, quotes, what scrolls) leave out blocks that are settled: nothing
+in them was laid out again, and nothing in them is for that pass (`render_item::m_settled`, `m_holds`). A box moved or
+hidden any other way has to call `unsettle()`. One change in Wikipedia's "Television": 35-50 -> 4 ms on a PC, for 9 MB
+more. `random-floats.html` is the check for this; it and `random-boxes.html` also compare what is on top at points of the
+page, and what there is to scroll. Known: `overflow: auto` put on `<body>` can give another `scrollWidth` than a whole build.
+
 **Pages made for TVs.** `WebViewConfig::user_agent_for` names another user agent for some main documents (and what they
 load); `WebView::set_page_keys` gives such a page the remote's keys as they are, since it moves its own focus.
 
