@@ -1,0 +1,16 @@
+What came into a box out of the flow is laid out if the box itself keeps its width, in table cells too.
+
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -1271,7 +1271,10 @@
+     css_length css_top    = el->src_el()->css().get_offsets().top;
+     css_length css_bottom = el->src_el()->css().get_offsets().bottom;
+ 
+-    bool need_render = false;
++    // Not all lay it out where it stands (a table's cells do not): then what is in it may be new.
++    const auto* laid        = el->m_layout_cache.get();
++    bool        need_render = !laid || laid->used < 0 ||
++                       laid->entries[laid->used].generation != el->src_el()->get_document()->layout_memory();
+ 
+     css_length el_width  = el->src_el()->css().get_width();
+     css_length el_height = el->src_el()->css().get_height();
