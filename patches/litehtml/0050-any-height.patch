@@ -1,0 +1,122 @@
+A kept layout holds at another height of what the box is in if nothing in it minds that: the text of an article whose height changes was all laid out again.
+
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -93,6 +93,7 @@
+         bool                     m_skip                         = false;
+         bool                     m_height_dependent             = false;
+         uint64_t                 m_height_dependency_generation = 0;
++        uint64_t                 m_height_known                 = 0;
+ 
+         // Results of recent layouts of a subtree with its own formatting context, valid until something
+         // in it changes (forget). A hit restores the item's own box; when the hit is not the layout the
+@@ -135,6 +136,7 @@
+         pixel_t execute_render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size,
+                                bool second_pass, uint64_t generation, int slot);
+         bool    remembers_flow() const;
++        bool    takes_any_height(const containing_block_context& size);
+         layout_entry& free_entry(uint64_t generation);
+         void store_layout(layout_entry& entry, uint64_t generation, pixel_t x, pixel_t y,
+                           const containing_block_context& size, bool second_pass, pixel_t result);
+@@ -266,16 +268,8 @@
+         }
+ 
+         // Whether making the item's height definite can change its descendants' layout.
+-        // Computed on demand once per document render, as only flex layout needs it.
+-        bool height_dependent(uint64_t generation)
+-        {
+-            if(m_height_dependency_generation != generation)
+-            {
+-                m_height_dependency_generation = generation;
+-                update_height_dependency(generation);
+-            }
+-            return m_height_dependent;
+-        }
++        // Computed on demand, and known until something in it changes (forget).
++        bool height_dependent(uint64_t generation);
+ 
+         // What layouts and sizes are remembered from before of it (and of all within) and of all it is in: something in
+         // it is another now. The rest of the page keeps its own.
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -193,6 +193,18 @@
+     return ret;
+ }
+ 
++bool litehtml::render_item::height_dependent(uint64_t generation)
++{
++    const uint64_t memory = src_el()->get_document()->layout_memory();
++    if(memory != 0 ? m_height_known != memory : m_height_dependency_generation != generation)
++    {
++        m_height_known                 = memory;
++        m_height_dependency_generation = generation;
++        update_height_dependency(generation);
++    }
++    return m_height_dependent;
++}
++
+ void litehtml::render_item::update_height_dependency(uint64_t generation)
+ {
+     // Flex measurement can reuse a natural height only when making it definite cannot change descendants.
+@@ -269,12 +281,14 @@
+     {
+         item->forget_layout();
+         item->m_intrinsic_known = 0;
++        item->m_height_known    = 0;
+     }
+     if(within)
+     {
+         const auto all = [](const auto& self, render_item& item) -> void {
+             item.forget_layout();
+             item.m_intrinsic_known = 0;
++            item.m_height_known    = 0;
+             for(const auto& child : item.m_children)
+             {
+                 self(self, *child);
+@@ -493,7 +507,9 @@
+ 
+ namespace
+ {
+-    bool same_layout_input(const litehtml::containing_block_context& a, const litehtml::containing_block_context& b)
++    // free_height: nothing in the box minds how high what it is in is, only whether that is known.
++    bool same_layout_input(const litehtml::containing_block_context& a, const litehtml::containing_block_context& b,
++                           const bool free_height)
+     {
+         const auto same = [](const litehtml::containing_block_context::typed_pixel& l,
+                              const litehtml::containing_block_context::typed_pixel& r) {
+@@ -501,13 +517,23 @@
+         };
+         return same(a.width, b.width) && same(a.render_width, b.render_width) &&
+                a.unclamped_render_width == b.unclamped_render_width && same(a.min_width, b.min_width) &&
+-               same(a.max_width, b.max_width) && same(a.height, b.height) && same(a.min_height, b.min_height) &&
+-               same(a.max_height, b.max_height) && same(a.quirks_height, b.quirks_height) &&
++               same(a.max_width, b.max_width) && same(a.min_height, b.min_height) &&
++               same(a.max_height, b.max_height) &&
++               (free_height ? a.height.type == b.height.type && a.quirks_height.type == b.quirks_height.type
++                            : same(a.height, b.height) && same(a.quirks_height, b.quirks_height)) &&
+                a.context_idx == b.context_idx && a.size_mode == b.size_mode &&
+                a.outline_percentage_width == b.outline_percentage_width;
+     }
+ } // namespace
+ 
++bool litehtml::render_item::takes_any_height(const containing_block_context& size)
++{
++    return (size.size_mode & (containing_block_context::size_mode_exact_height |
++                            containing_block_context::size_mode_measure_height |
++                            containing_block_context::size_mode_content)) == 0 &&
++           !height_dependent(src_el()->get_document()->layout_generation());
++}
++
+ // A block that flows among the floats of the boxes around it and is worth remembering the layout of.
+ bool litehtml::render_item::remembers_flow() const
+ {
+@@ -554,7 +580,8 @@
+         {
+             layout_entry& entry = m_layout_cache->entries[i];
+             if(entry.generation == generation && entry.second_pass == second_pass && entry.flows == flows &&
+-               same_layout_input(entry.size, containing_block_size) &&
++               (same_layout_input(entry.size, containing_block_size, false) ||
++                (same_layout_input(entry.size, containing_block_size, true) && takes_any_height(containing_block_size))) &&
+                (!flows || fmt_ctx->sees(x, y, entry.seen, entry.floats)))
+             {
+                 if(flows)
