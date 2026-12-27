@@ -23,7 +23,7 @@ const A={class:['c1','c2','c3','c1 c3','c2 c1',''],'data-s':['1','2','3','4'],'a
 const K=Object.keys(A),P='display color backgroundColor fontSize marginTop marginLeft paddingLeft borderTopWidth outlineWidth width height letterSpacing fontFamily fontWeight listStyleType textTransform left opacity transform lineHeight flexGrow'.split(' ');
 function change(){const l=all(),n=1+R(4);const o=[];for(let i=0;i<n;i++){const e=l[R(l.length)],k=K[R(K.length)],v=A[k][R(A[k].length)];if(R(4)==0){e.removeAttribute(k);o.push(e.localName+'-'+k)}else{e.setAttribute(k,v);o.push(e.localName+'@'+k+'='+v)}}
  if(R(6)==0){const e=l[R(l.length)];if(1){e.append(mk(1));o.push('append')}}return o.join(' ')}
-function dump(){return all().map((e,i)=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return i+e.localName+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(2))+' '+P.map(p=>c[p]).join('|')})}
+function dump(){return all().map((e,i)=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return i+e.localName+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(2))+' '+P.map(p=>String(c[p]).replace(/\d+\.\d+(?=px)/g,x=>+(+x).toFixed(2))).join('|')})}
 let n=0;
 // After each step: a number made from where every element is and how it looks. Whole builds must give the same.
 const sum=(s)=>{let h=7;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return h};

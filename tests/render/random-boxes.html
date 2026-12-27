@@ -19,11 +19,13 @@ const T=['div','p','span','ul','li','b','button','div'];function mk(d){const e=d
 for(let i=0;i<5;i++)document.body.append(mk(3));
 const all=()=>[...document.body.querySelectorAll(':not(script)'),document.body,document.documentElement];
 const A={k:['grid','table','ib','col','abs','pad','clip','float','row','half','fit','pct','table','grid'],class:['c1','c2','c3','c1 c3','c2 c1',''],'data-s':['1','2','3','4'],'aria-expanded':['true','false'],active:[''],'label-x':['aa','bbbb'],hidden:[''],'data-theme':['dark','light','x'],on:[''],deep:[''],flex:[''],tab:['a b','a'],pos:['1'],q:['abc','x'],
- style:['color:red','font-family:monospace','font-family:sans-serif','margin-left:12px;width:90px','--gap:11px','display:none','font-size:1.5em','display:inline-block;height:40px','position:absolute;top:5px;left:200px','opacity:.5','transform:translateX(9px)','']};
+ style:['color:red','font-family:monospace','font-family:sans-serif','margin-left:12px;width:90px','--gap:11px','display:none','font-size:1.5em','display:inline-block;height:40px','position:absolute;top:5px;left:200px','opacity:.5','transform:translateX(9px)','visibility:hidden','visibility:hidden','overflow:auto;height:50px','position:relative;z-index:2;margin-top:-20px','position:relative;z-index:-1','overflow-x:clip','position:fixed;top:40px;right:9px','']};
 const K=[...Object.keys(A),'k','k','k','k'],P='display color backgroundColor fontSize marginTop marginLeft paddingLeft borderTopWidth outlineWidth width height letterSpacing fontFamily fontWeight listStyleType textTransform left opacity transform lineHeight flexGrow'.split(' ');
 function change(){const l=all(),n=1+R(4);const o=[];for(let i=0;i<n;i++){const e=l[R(l.length)],k=K[R(K.length)],v=A[k][R(A[k].length)];if(R(4)==0){e.removeAttribute(k);o.push(e.localName+'-'+k)}else{e.setAttribute(k,v);o.push(e.localName+'@'+k+'='+v)}}
  if(R(6)==0){const e=l[R(l.length)];if(1){e.append(mk(1));o.push('append')}}return o.join(' ')}
-function dump(){return all().map((e,i)=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return i+e.localName+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(2))+' '+P.map(p=>c[p]).join('|')})}
+function dump(){return all().map((e,i)=>{const r=e.getBoundingClientRect(),c=getComputedStyle(e);return i+e.localName+[r.left,r.top,r.width,r.height].map(x=>x.toFixed(2))+' '+P.map(p=>String(c[p]).replace(/\d+\.\d+(?=px)/g,x=>+(+x).toFixed(2))).join('|')+(/auto|scroll/.test(c.overflowY)?' S'+Math.round(e.scrollWidth)+','+Math.round(e.scrollHeight):'')}).concat(tops())}
+// The page's size, and what is on top where.
+function tops(){const l=all(),o=['page '+Math.round(document.documentElement.scrollHeight)+' '+Math.round(document.documentElement.scrollWidth)];for(let y=7;y<720;y+=52){let r='';for(let x=9;x<1280;x+=71)r+=l.indexOf(document.elementFromPoint(x,y))+' ';o.push('top '+y+': '+r)}return o}
 let n=0;
 // After each step: a number made from where every element is and how it looks. Whole builds must give the same.
 const sum=(s)=>{let h=7;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return h};

@@ -1,0 +1,511 @@
+A block that flows among the floats of the boxes around it keeps its layout too, as long as the floats it could meet are where they were from it: a change in a long article laid out every line of it again.
+
+--- a/include/litehtml/formatting_context.h
++++ b/include/litehtml/formatting_context.h
+@@ -3,7 +3,9 @@
+ 
+ #include "pointers.h"
+ #include "types.h"
++#include <limits>
+ #include <list>
++#include <vector>
+ 
+ namespace litehtml
+ {
+@@ -26,7 +28,31 @@
+             pixel_t  container_width; // maximum width on containing block
+         };
+ 
++        // The floats a box could have met, from its own place.
++        struct near_float
++        {
++            position      pos;
++            element_float side  = float_none;
++            element_clear clear = clear_none;
++        };
++        // What a box laid out among the floats of the boxes around it asked of them.
++        struct watch
++        {
++            watch*  outer = nullptr;
++            pixel_t top   = std::numeric_limits<float>::max(); // from where on down it looked for floats
++            pixel_t left  = std::numeric_limits<float>::max(); // the leftmost box in it that did
++            bool    added = false;                             // it has floats of its own there
++            bool    off   = false;                             // nothing is to be remembered
++
++            void see(pixel_t x, pixel_t y)
++            {
++                left = std::min(left, x);
++                top  = std::min(top, y);
++            }
++        };
++
+       private:
++        watch*                 m_watch = nullptr;
+         std::list<floated_box> m_floats_left;
+         std::list<floated_box> m_floats_right;
+         pixel_pixel_cache      m_cache_line_left;
+@@ -52,6 +78,28 @@
+             m_current_top  -= y;
+         }
+ 
++        watch* watching() const
++        {
++            return m_watch;
++        }
++        void watching(watch* w)
++        {
++            m_watch = w;
++        }
++        // Whether what a box at x, y saw of the floats is what it would see now.
++        bool sees(pixel_t x, pixel_t y, const watch& seen, const std::vector<near_float>& floats) const;
++        // The floats that reach below seen.top, from x, y.
++        std::vector<near_float> floats_near(pixel_t x, pixel_t y, const watch& seen) const;
++        // The box is laid out again, alone: with the floats it had around it.
++        void put_floats(const std::vector<near_float>& floats);
++        // What was seen in this context, from x, y.
++        void from(pixel_t x, pixel_t y, watch& seen) const
++        {
++            seen.left -= x + m_current_left;
++            seen.top  -= y + m_current_top;
++        }
++        void saw(pixel_t x, pixel_t y, const watch& seen) const;
++
+         void add_float(const litehtml::shared_ptr<render_item>& el, int context);
+         void clear_floats(int context);
+         bool has_floats() const
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -109,6 +109,10 @@
+             litehtml::margins        padding_box;
+             litehtml::margins        border_box;
+             pixel_t                  result = 0_px;
++            // One without a formatting context of its own: what it saw of the floats around it.
++            bool                                        flows = false;
++            formatting_context::watch                   seen;
++            std::vector<formatting_context::near_float> floats;
+         };
+         static constexpr int layout_entries_count = 4;
+         struct layout_cache
+@@ -130,6 +134,10 @@
+         void    mark_stale_subtree();
+         pixel_t execute_render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size,
+                                bool second_pass, uint64_t generation, int slot);
++        bool    remembers_flow() const;
++        layout_entry& free_entry(uint64_t generation);
++        void store_layout(layout_entry& entry, uint64_t generation, pixel_t x, pixel_t y,
++                          const containing_block_context& size, bool second_pass, pixel_t result);
+         void render_positioned_children(render_item&                        containing_block,
+                                         const litehtml::shared_ptr<render_item>& stacking_parent, const position& viewport,
+                                         render_type rt);
+--- a/src/formatting_context.cpp
++++ b/src/formatting_context.cpp
+@@ -1,10 +1,99 @@
+ #include "render_item.h"
+ #include "types.h"
++#include <algorithm>
++#include <cmath>
+ #include <optional>
+ #include "formatting_context.h"
+ 
++namespace
++{
++    template <class Fn>
++    bool each_near(const std::list<litehtml::floated_box>& floats, litehtml::pixel_t left, litehtml::pixel_t top,
++                   const litehtml::formatting_context::watch& seen, const Fn& fn)
++    {
++        for(const auto& fb : floats)
++        {
++            if(fb.pos.bottom().value() - top.value() + 0.02f < seen.top.value())
++            {
++                continue;
++            }
++            litehtml::formatting_context::near_float near{fb.pos, fb.float_side, fb.clear_floats};
++            near.pos.x -= left;
++            near.pos.y -= top;
++            if(!fn(near))
++            {
++                return false;
++            }
++        }
++        return true;
++    }
++} // namespace
++
++bool litehtml::formatting_context::sees(pixel_t x, pixel_t y, const watch& seen,
++                                        const std::vector<near_float>& floats) const
++{
++    x += m_current_left;
++    y += m_current_top;
++    // (left or above of the context's own box the floats are looked for otherwise)
++    if(x + seen.left < 0_px || y + seen.top < 0_px)
++    {
++        return false;
++    }
++    size_t     at   = 0;
++    const auto same = [&](const near_float& now) {
++        if(at == floats.size())
++        {
++            return false;
++        }
++        const near_float& had   = floats[at++];
++        const auto        close = [](pixel_t a, pixel_t b) { return std::abs(a.value() - b.value()) < 0.02f; };
++        return had.side == now.side && had.clear == now.clear && close(had.pos.x, now.pos.x) &&
++               close(had.pos.y, now.pos.y) && close(had.pos.width, now.pos.width) && close(had.pos.height, now.pos.height);
++    };
++    return each_near(m_floats_left, x, y, seen, same) && each_near(m_floats_right, x, y, seen, same) &&
++           at == floats.size();
++}
++
++std::vector<litehtml::formatting_context::near_float>
++litehtml::formatting_context::floats_near(pixel_t x, pixel_t y, const watch& seen) const
++{
++    std::vector<near_float> out;
++    const auto              add = [&](const near_float& f) {
++        out.push_back(f);
++        return true;
++    };
++    each_near(m_floats_left, x + m_current_left, y + m_current_top, seen, add);
++    each_near(m_floats_right, x + m_current_left, y + m_current_top, seen, add);
++    return out;
++}
++
++void litehtml::formatting_context::put_floats(const std::vector<near_float>& floats)
++{
++    for(const auto& f : floats)
++    {
++        floated_box fb;
++        fb.pos          = f.pos;
++        fb.float_side   = f.side;
++        fb.clear_floats = f.clear;
++        (f.side == float_left ? m_floats_left : m_floats_right).push_back(std::move(fb));
++    }
++}
++
++void litehtml::formatting_context::saw(pixel_t x, pixel_t y, const watch& seen) const
++{
++    if(m_watch)
++    {
++        m_watch->see(x + m_current_left + seen.left, y + m_current_top + seen.top);
++        m_watch->added |= seen.added;
++    }
++}
++
+ void litehtml::formatting_context::add_float(const litehtml::shared_ptr<render_item>& el, int context)
+ {
++    if(m_watch)
++    {
++        m_watch->added = true;
++    }
+     floated_box fb;
+     fb.pos.x        = el->left() + m_current_left;
+     fb.pos.y        = el->top() + m_current_top;
+@@ -168,6 +257,10 @@
+ litehtml::pixel_t litehtml::formatting_context::get_line_left(pixel_t y)
+ {
+     y += m_current_top;
++    if(m_watch)
++    {
++        m_watch->see(m_current_left, y);
++    }
+ 
+     if(m_cache_line_left.is_valid && m_cache_line_left.hash == y)
+     {
+@@ -203,6 +296,10 @@
+ {
+     y         += m_current_top;
+     def_right += m_current_left;
++    if(m_watch)
++    {
++        m_watch->see(m_current_left, y);
++    }
+     if(m_cache_line_right.is_valid && m_cache_line_right.hash == y)
+     {
+         if(m_cache_line_right.is_default)
+@@ -217,7 +314,8 @@
+         return w;
+     }
+ 
+-    pixel_t w                     = def_right;
++    // (what is remembered of the line is where its floats begin, not the width of the box that asks)
++    pixel_t w                     = std::numeric_limits<float>::max();
+     m_cache_line_right.is_default = true;
+     for(const auto& fb : m_floats_right)
+     {
+@@ -232,6 +330,7 @@
+         }
+     }
+     m_cache_line_right.set_value(y, w);
++    w  = std::min(w, def_right);
+     w -= m_current_left;
+     if(w < 0_px)
+     {
+@@ -272,6 +371,10 @@
+ litehtml::pixel_t litehtml::formatting_context::get_cleared_top(const litehtml::shared_ptr<render_item>& el,
+                                                                 pixel_t                             line_top) const
+ {
++    if(m_watch && (el->src_el()->css().get_clear() != clear_none || el->src_el()->css().get_float() != float_none))
++    {
++        m_watch->see(m_current_left, line_top + m_current_top);
++    }
+     switch(el->src_el()->css().get_clear())
+     {
+     case clear_left:
+@@ -322,6 +425,10 @@
+     pos_el.y         += m_current_top + el_pos.el_margins.top;
+     pos_el.width     -= el_pos.el_margins.left + el_pos.el_margins.right;
+     auto max_right    = el_pos.container_width + m_current_left;
++    if(m_watch)
++    {
++        m_watch->see(m_current_left, pos_el.y);
++    }
+     bool was_changed  = false;
+     bool next_line    = false;
+     bool left_side    = false; // true if floating block at the left side
+@@ -426,6 +533,10 @@
+     pos_el.y         += m_current_top + el_pos.el_margins.top;
+     pos_el.width     -= el_pos.el_margins.left + el_pos.el_margins.right;
+     auto max_right    = el_pos.container_width + m_current_left;
++    if(m_watch)
++    {
++        m_watch->see(m_current_left, pos_el.y);
++    }
+     bool was_changed  = false;
+     bool next_line    = false;
+     bool left_side    = false; // true if floating block at the left side
+@@ -529,7 +640,7 @@
+     bool reset_cache = false;
+     for(auto fb = m_floats_left.rbegin(); fb != m_floats_left.rend(); fb++)
+     {
+-        if(fb->el->src_el()->is_ancestor(parent->src_el()))
++        if(fb->el && fb->el->src_el()->is_ancestor(parent->src_el()))
+         {
+             reset_cache  = true;
+             fb->pos.y   += dy;
+@@ -542,7 +653,7 @@
+     reset_cache = false;
+     for(auto fb = m_floats_right.rbegin(); fb != m_floats_right.rend(); fb++)
+     {
+-        if(fb->el->src_el()->is_ancestor(parent->src_el()))
++        if(fb->el && fb->el->src_el()->is_ancestor(parent->src_el()))
+         {
+             reset_cache  = true;
+             fb->pos.y   += dy;
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -508,6 +508,34 @@
+     }
+ } // namespace
+ 
++// A block that flows among the floats of the boxes around it and is worth remembering the layout of.
++bool litehtml::render_item::remembers_flow() const
++{
++    return !m_children.empty() && is_one_of(src_el()->css().get_display(), display_block, display_list_item);
++}
++
++litehtml::render_item::layout_entry& litehtml::render_item::free_entry(uint64_t generation)
++{
++    if(!m_layout_cache)
++    {
++        m_layout_cache = std::make_unique<layout_cache>();
++    }
++    // Take a free entry or the least recently used one.
++    layout_entry* found = nullptr;
++    for(auto& entry : m_layout_cache->entries)
++    {
++        if(entry.generation != generation)
++        {
++            return entry;
++        }
++        if(!found || entry.last_use < found->last_use)
++        {
++            found = &entry;
++        }
++    }
++    return *found;
++}
++
+ litehtml::pixel_t litehtml::render_item::render(pixel_t x, pixel_t y,
+                                                 const containing_block_context& containing_block_size,
+                                                 formatting_context* fmt_ctx, bool second_pass)
+@@ -517,15 +545,22 @@
+     m_render_origin = position(x, y, 0_px, 0_px);
+     m_outer_floats  = fmt_ctx && fmt_ctx->has_floats();
+ 
+-    if(src_el()->is_block_formatting_context() || (fmt_ctx == nullptr))
++    const bool own   = src_el()->is_block_formatting_context() || (fmt_ctx == nullptr);
++    const bool flows = !own && remembers_flow() && !(fmt_ctx->watching() && fmt_ctx->watching()->off);
++    if(own || flows)
+     {
+         const uint64_t generation = src_el()->get_document()->layout_memory();
+         for(int i = 0; m_layout_cache && i < layout_entries_count && generation != 0; i++)
+         {
+             layout_entry& entry = m_layout_cache->entries[i];
+-            if(entry.generation == generation && entry.second_pass == second_pass &&
+-               same_layout_input(entry.size, containing_block_size))
++            if(entry.generation == generation && entry.second_pass == second_pass && entry.flows == flows &&
++               same_layout_input(entry.size, containing_block_size) &&
++               (!flows || fmt_ctx->sees(x, y, entry.seen, entry.floats)))
+             {
++                if(flows)
++                {
++                    fmt_ctx->saw(x, y, entry.seen);
++                }
+                 m_pos                 = entry.pos;
+                 m_pos.x              += x;
+                 m_pos.y              += y;
+@@ -542,7 +577,10 @@
+                 return entry.result;
+             }
+         }
+-        return execute_render(x, y, containing_block_size, second_pass, generation, -1);
++        if(own)
++        {
++            return execute_render(x, y, containing_block_size, second_pass, generation, -1);
++        }
+     }
+ 
+     if(m_layout_cache)
+@@ -562,12 +600,53 @@
+     m_pos.x += content_left;
+     m_pos.y += content_top;
+ 
++    formatting_context::watch seen;
++    seen.outer = fmt_ctx->watching();
++    if(flows)
++    {
++        fmt_ctx->watching(&seen);
++    }
++    const uint64_t generation = src_el()->get_document()->layout_memory();
+     fmt_ctx->push_position(x + content_left, y + content_top);
+     auto ret = _render(x, y, containing_block_size, fmt_ctx, second_pass);
+     fmt_ctx->pop_position(x + content_left, y + content_top);
++    if(flows)
++    {
++        // (it saw where in the context; here it is kept from the box's own place)
++        fmt_ctx->watching(seen.outer);
++        fmt_ctx->from(x, y, seen);
++        fmt_ctx->saw(x, y, seen);
++        if(!seen.added && generation != 0)
++        {
++            auto floats = fmt_ctx->floats_near(x, y, seen);
++            seen.outer  = nullptr;
++            store_layout(free_entry(generation), generation, x, y, containing_block_size, second_pass, ret);
++            layout_entry& entry = m_layout_cache->entries[m_layout_cache->current];
++            entry.flows         = true;
++            entry.seen          = seen;
++            entry.floats        = std::move(floats);
++        }
++    }
+     return ret;
+ }
+ 
++void litehtml::render_item::store_layout(layout_entry& entry, uint64_t generation, pixel_t x, pixel_t y,
++                                         const containing_block_context& size, bool second_pass, pixel_t result)
++{
++    entry.generation       = generation;
++    entry.last_use         = ++m_layout_cache->tick;
++    entry.size             = size;
++    entry.second_pass      = second_pass;
++    entry.pos              = m_pos;
++    entry.pos.x           -= x;
++    entry.pos.y           -= y;
++    entry.margin_box       = m_margins;
++    entry.padding_box      = m_padding;
++    entry.border_box       = m_borders;
++    entry.result           = result;
++    m_layout_cache->current = m_layout_cache->used = static_cast<int>(&entry - m_layout_cache->entries);
++}
++
+ litehtml::pixel_t litehtml::render_item::execute_render(pixel_t x, pixel_t y,
+                                                         const containing_block_context& containing_block_size,
+                                                         bool second_pass, uint64_t generation, int slot)
+@@ -587,45 +666,28 @@
+ 
+     LITEHTML_PERF_COUNT("layout: block layouts");
+     formatting_context fmt;
+-    auto               ret = _render(x, y, containing_block_size, &fmt, second_pass);
+-    fmt.apply_relative_shift(containing_block_size);
++    const bool         flows = slot >= 0 && m_layout_cache->entries[slot].flows;
++    if(flows)
++    {
++        // It is among the floats it had around it, which are not its own.
++        fmt.put_floats(m_layout_cache->entries[slot].floats);
++        fmt.push_position(x + content_offset_left(), y + content_offset_top());
++    }
++    auto ret = _render(x, y, containing_block_size, &fmt, second_pass);
++    if(!flows)
++    {
++        fmt.apply_relative_shift(containing_block_size);
++    }
+ 
+     if(generation != 0)
+     {
+-        if(!m_layout_cache)
+-        {
+-            m_layout_cache = std::make_unique<layout_cache>();
+-        }
+-        auto& cache = *m_layout_cache;
+-        if(slot < 0)
++        if(slot >= 0 && !m_layout_cache)
+         {
+-            // Take a free entry or the least recently used one.
+-            for(int i = 0; i < layout_entries_count; i++)
+-            {
+-                if(cache.entries[i].generation != generation)
+-                {
+-                    slot = i;
+-                    break;
+-                }
+-                if(slot < 0 || cache.entries[i].last_use < cache.entries[slot].last_use)
+-                {
+-                    slot = i;
+-                }
+-            }
++            slot = -1; // (forgotten meanwhile)
+         }
+-        layout_entry& entry  = cache.entries[slot];
+-        entry.generation     = generation;
+-        entry.last_use       = ++cache.tick;
+-        entry.size           = containing_block_size;
+-        entry.second_pass    = second_pass;
+-        entry.pos            = m_pos;
+-        entry.pos.x         -= x;
+-        entry.pos.y         -= y;
+-        entry.margin_box     = m_margins;
+-        entry.padding_box    = m_padding;
+-        entry.border_box     = m_borders;
+-        entry.result         = ret;
+-        cache.current = cache.used = slot;
++        layout_entry& entry = slot < 0 ? free_entry(generation) : m_layout_cache->entries[slot];
++        entry.flows         = flows && slot >= 0;
++        store_layout(entry, generation, x, y, containing_block_size, second_pass, ret);
+     }
+     return ret;
+ }
+--- a/src/render_multicol.cpp
++++ b/src/render_multicol.cpp
+@@ -453,6 +453,11 @@
+     {
+         auto& grp = groups[i];
+         m_children.swap(grp.children);
++        // Lines in columns are moved after they are laid out.
++        formatting_context::watch off;
++        off.outer = fmt_ctx->watching();
++        off.off   = true;
++        fmt_ctx->watching(&off);
+         if(grp.spanning)
+         {
+             top = layout_spanner(second_pass, self_size, fmt_ctx, top);
+@@ -462,6 +467,12 @@
+             const bool balanced = i + 1 < groups.size() && groups[i + 1].spanning;
+             top                 = layout_columns(second_pass, self_size, fmt_ctx, top, balanced);
+         }
++        fmt_ctx->watching(off.outer);
++        if(off.outer)
++        {
++            off.outer->see(off.left, off.top);
++            off.outer->added |= off.added;
++        }
+         m_children.swap(grp.children);
+     }
+ 
