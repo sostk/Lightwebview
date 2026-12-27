@@ -27,7 +27,7 @@ to find the stream URL a player page builds.
   anything draws with it.
 - **HTML and CSS selectors** by [lexbor](https://github.com/lexbor/lexbor). **Layout** by
   [litehtml](https://github.com/litehtml/litehtml), patched so that a DOM change restyles only the
-  part it touched. Nested rules, layers, container queries, `:has()`.
+  part it touched. Nested rules, layers and `:has()` work; container queries do not yet.
 - **Media:** `<video>`, `<audio>`, HLS, DASH and **MediaSource**, so YouTube's own player works.
   Video plays on the TV's hardware video plane, or in software on a PC.
 - **Animations:** `@keyframes`, transitions of opacity, transform, sizes, places, colours, corners, shadows and visibility, `element.animate()`, with their events; what scripts move frame by frame is as cheap.
