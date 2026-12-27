@@ -1,0 +1,24 @@
+Boxes are made again when an element gets columns or loses them, and a table when the width of a cell or the height of a row is another: both are read only when the boxes are made.
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -283,8 +283,17 @@
+         // What of it decides how it and those beside it are put into boxes: another number, other boxes.
+         int box_kind() const
+         {
+-            return static_cast<int>(m_display) | (m_float != float_none ? 1 << 8 : 0) | (is_out_of_flow() ? 1 << 9 : 0) |
+-                   (is_static_inline() ? 1 << 10 : 0);
++            // (a table reads the widths of its columns and the heights of its rows when it is made)
++            int sizes = 0;
++            if(m_display == display_table_cell || m_display == display_table_column || m_display == display_table_column_group ||
++               m_display == display_table_row)
++            {
++                const auto& given = m_display == display_table_row ? m_css_height : m_css_width;
++                sizes = given.is_predefined() ? 0 : static_cast<int>((static_cast<unsigned>(static_cast<int>(given.val() * 64)) * 16 +
++                                                                     static_cast<unsigned>(given.units()) + 1) << 12);
++            }
++            return sizes | static_cast<int>(m_display) | (m_float != float_none ? 1 << 8 : 0) | (is_out_of_flow() ? 1 << 9 : 0) |
++                   (is_static_inline() ? 1 << 10 : 0) | (is_multicol_container() ? 1 << 11 : 0);
+         }
+         bool has_motion() const
+         {
