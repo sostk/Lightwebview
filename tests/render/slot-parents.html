@@ -1,0 +1,5 @@
+<!DOCTYPE html><meta charset="utf-8"><title>children of an element whose own shadow tree shows them</title><style></style>
+<x-h><x-n slot=nav><x-i slot=tv><a slot=link id=a href=#>one</a><b id=b slot=link>two</b></x-i></x-n></x-h>
+<script>for(const [n,h] of [['x-h','<div><slot name=nav></slot></div>'],['x-n','<slot name=tv></slot>'],['x-i','<style>:host>p{color:lime}</style><p id=p>p<slot name=link></slot></p>']])customElements.define(n,class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML=h}});
+for(const s of ["x-i>a","x-i a","x-h a","x-n a","x-n x-i>a","x-n x-i a","x-n>x-i>a","x-h x-n a","x-h>x-n a","x-h x-i a","x-h>a","p>a","slot>a","x-i>b","x-i>a+b","body>x-h>x-n>x-i>a"]){document.querySelector('style').textContent=s+'{color:red}';console.log(s,getComputedStyle(a).color,getComputedStyle(b).color)}
+console.log(getComputedStyle(document.querySelector('x-i').shadowRoot.querySelector('p')).color)</script>

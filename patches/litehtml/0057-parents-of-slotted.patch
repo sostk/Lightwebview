@@ -1,0 +1,27 @@
+a > b for what a shadow tree shows in a slot: its parent is that of its own tree
+
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -570,7 +570,21 @@
+                 break;
+             case combinator_child:
+                 {
+-                    int res = el_parent->select(*selector.m_left, apply_pseudo);
++                    // One that is in a slot has its own parent further up, beyond the shadow tree it is shown in.
++                    auto its = el_parent;
++                    if(selector.m_right.m_tree_kind != css_element_selector::tree_slotted && its->m_tree != m_tree &&
++                       its->m_host_tree != m_tree)
++                    {
++                        while(its && its->m_tree != m_tree)
++                        {
++                            its = its->parent();
++                        }
++                        if(!its)
++                        {
++                            return select_no_match;
++                        }
++                    }
++                    int res = its->select(*selector.m_left, apply_pseudo);
+                     // ::slotted() reaches what is in a slot that is in a slot in turn: any of them may be the parent.
+                     for(auto slot = el_parent; res == select_no_match && slot->tag() == _slot_ &&
+                                                selector.m_right.m_tree_kind == css_element_selector::tree_slotted;)
