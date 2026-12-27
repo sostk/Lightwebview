@@ -3150,7 +3150,8 @@ class View : public litehtml::document_container {
     }
 
     // System colours, and names litehtml lacks.
-    std::string resolve_color(const std::string &name) const override {
+    std::string resolve_color(const std::string &name) const override { return system_color(name); }
+    static std::string system_color(const std::string &name) {
         static const std::map<std::string, std::string> all{
             {"canvas", "#fff"}, {"canvastext", "#000"}, {"linktext", "#0000ee"}, {"visitedtext", "#551a8b"}, {"activetext", "#f00"},
             {"buttonface", "#efefef"}, {"buttontext", "#000"}, {"buttonborder", "#000"}, {"field", "#fff"}, {"fieldtext", "#000"},
@@ -5836,7 +5837,22 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
     p->b.takes_style = [p](const std::string &name, const std::string &value) {
         if (p->views.empty()) return true;  // (nobody to ask for the colours)
         litehtml::style st;
-        st.add(name + ":" + value, "", p->views.begin()->second.get());
+        if (!p->views.empty()) {
+            st.add(name + ":" + value, "", p->views.begin()->second.get());
+            return !st.empty();
+        }
+        // Before anything is laid out: with the names of colours that a view would know looked up here.
+        std::string text = name + ":", word;
+        for (const char c : value + " ") {
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '-') {
+                word += c;
+                continue;
+            }
+            const std::string known = View::system_color(word);
+            text += (known.empty() ? word : known) + c;
+            word.clear();
+        }
+        st.add(text);
         return !st.empty();
     };
     p->b.custom_property = [p](Frame *f, lxb_dom_node_t *n, const std::string &name) {
