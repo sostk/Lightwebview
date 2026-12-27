@@ -16,7 +16,7 @@
   ok.push(document.cookie.indexOf('sid=xyz') >= 0);
   var el = document.createElement('div');
   el.style.display = 'none';
-  ok.push(el.getAttribute('style') === 'display: none' && el.style.display === 'none');
+  ok.push(el.getAttribute('style') === 'display: none;' && el.style.display === 'none');
   ok.push(typeof navigator.userAgent === 'string' && navigator.webdriver === false);
   var all = ok.every(Boolean);
   fetch('/stream/apis-' + (all ? 'pass' : 'fail-' + ok.indexOf(false)) + '.m3u8?' + document.cookie);

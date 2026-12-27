@@ -253,7 +253,7 @@ enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_FRAME_MS, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
     N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
-    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
+    N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_TAKES_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER, N_ANIMATE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
     N_HISTORY_PUSH, N_HISTORY_BACK, N_HOST_MESSAGE, N_SET_VALUE, N_SET_CARET, N_CARET_AT, N_ELEMENT_AT, N_SHOW_MESSAGE, N_SET_FOCUS, N_OPEN_SELECT, N_STORAGE,
@@ -1394,6 +1394,8 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             return a;
         }
+        case N_TAKES_STYLE:  // (property, value): whether it is a value of it; null if there is no one to tell
+            return b->takes_style ? JS_NewBool(ctx, b->takes_style(arg(0), arg(1))) : JS_NULL;
         case N_ELEMENT_SCROLL: {  // (element): [left, top], or null when it does not scroll
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             Frame *of = frame_of_node(n);
@@ -1583,6 +1585,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("mseBuffered", 2, native, N_MSE_BUFFERED),
     JS_CFUNC_MAGIC_DEF("layoutRect", 1, native, N_LAYOUT_RECT),
     JS_CFUNC_MAGIC_DEF("computedStyle", 2, native, N_COMPUTED_STYLE),
+    JS_CFUNC_MAGIC_DEF("takesStyle", 2, native, N_TAKES_STYLE),
     JS_CFUNC_MAGIC_DEF("scriptAsync", 2, native, N_SCRIPT_ASYNC),
     JS_CFUNC_MAGIC_DEF("scrollTo", 2, native, N_SCROLL_TO),
     JS_CFUNC_MAGIC_DEF("scrollPosition", 0, native, N_SCROLL_POSITION),

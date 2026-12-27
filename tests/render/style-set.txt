@@ -1,0 +1,35 @@
+{s.width='10px';s.width='foo';s.width='-5px'} | width: 10px; | 1
+{s.width='10px';s.width=''} |  | 0
+{s.width='NaNpx';s.height='undefined';s.left='5'} |  | 0
+{s.display='BLOCK';s.display='nope'} | display: block; | 1
+{s.color='#FFF';s.backgroundColor='#12345680'} | color: rgb(255, 255, 255); background-color: rgba(18, 52, 86, 0.5); | 2
+{s.color='rgb( 1,2,3 )';s.color='rgb(1,2'+',x)'} | color: rgb(1, 2, 3); | 1
+{s.width=0;s.margin='0 auto';s.opacity=.5;s.zIndex=3} | width: 0px; margin: 0px auto; opacity: 0.5; z-index: 3; | 7
+{s.setProperty('width','5px','important');s.setProperty('height','5px','foo');s.setProperty('height','5px !important')} | width: 5px !important; | 1
+important 5px
+[]
+{s.setProperty('width','5px','important');L(s.getPropertyPriority('width'),s.getPropertyValue('width'));s.width='6px';L('['+s.getPropertyPriority('width')+']')} | width: 6px; | 1
+1px 2px 1px 2px
+1px 2px 1px 3px 2px
+{s.margin='1px 2px';L(s.marginTop,s.marginLeft,s.margin);s.marginLeft='3px';L(s.margin,s.marginRight)} | margin: 1px 2px 1px 3px; | 4
+1px
+4px 4px 1px 1px
+{s.marginTop='9px';s.margin='1px';L(s.marginTop);s.marginTop='4px';L(s.marginTop,s.margin)} | margin: 4px 1px 1px; | 4
+ []
+{s.padding='1px';L(s.removeProperty('padding'),'['+s.paddingTop+']')} |  | 0
+hidden
+hidden auto
+{s.overflow='hidden';L(s.overflowX);s.overflowY='auto';L(s.overflow)} | overflow: hidden auto; | 2
+1px 2px
+{s.setProperty('--a',' x;y ');s.setProperty('--b','1px');s.setProperty('--B','2px');L(s.getPropertyValue('--b'),s.getPropertyValue('--B'))} | --b: 1px; --B: 2px; | 2
+{s.backgroundImage='url("data:image/png;base64,AAAA")';s.width='1px'} | background-image: url("data:image/png;base64,AAAA"); width: 1px; | 2
+2px important . width color
+{d.setAttribute('style','width:1px;;foo;height:bar;color:red /* ; */;top:2px!important');L(s.top,s.getPropertyPriority('top'),s.height+'.',s[0],s.item(1));s.left='1px'} | width: 1px; color: red; top: 2px !important; left: 1px; | 4
+{s.transform='translate(1px,';s.transform='rotate(10)'} |  | 0
+3px
+{s.setProperty('WIDTH','3px');L(s.getPropertyValue('Width'))} | width: 3px; | 1
+{s.cssText='width:1px;width:2px;height:3px!important;height:4px'} | width: 2px; height: 3px !important; | 2
+{s.width=null;s.height=undefined;s.width='var(--x)';s.height='inherit'} | width: var(--x); height: inherit; | 2
+left
+{s.cssFloat='left';L(s.float)} | float: left; | 1
+changes 2

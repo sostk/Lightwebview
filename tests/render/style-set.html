@@ -1,0 +1,26 @@
+<!DOCTYPE html><meta charset="utf-8"><title>what scripts write to a style: what counts, and how it is read again</title><div id=d></div>
+<script>
+const d=document.getElementById('d'),s=d.style,L=(...a)=>console.log(...a),T=(f)=>{s.cssText='';try{f()}catch(e){L(e.name)}L(f.toString().slice(4),'|',s.cssText,'|',s.length)};
+T(()=>{s.width='10px';s.width='foo';s.width='-5px'});
+T(()=>{s.width='10px';s.width=''});
+T(()=>{s.width='NaNpx';s.height='undefined';s.left='5'});
+T(()=>{s.display='BLOCK';s.display='nope'});
+T(()=>{s.color='#FFF';s.backgroundColor='#12345680'});
+T(()=>{s.color='rgb( 1,2,3 )';s.color='rgb(1,2'+',x)'});
+T(()=>{s.width=0;s.margin='0 auto';s.opacity=.5;s.zIndex=3});
+T(()=>{s.setProperty('width','5px','important');s.setProperty('height','5px','foo');s.setProperty('height','5px !important')});
+T(()=>{s.setProperty('width','5px','important');L(s.getPropertyPriority('width'),s.getPropertyValue('width'));s.width='6px';L('['+s.getPropertyPriority('width')+']')});
+T(()=>{s.margin='1px 2px';L(s.marginTop,s.marginLeft,s.margin);s.marginLeft='3px';L(s.margin,s.marginRight)});
+T(()=>{s.marginTop='9px';s.margin='1px';L(s.marginTop);s.marginTop='4px';L(s.marginTop,s.margin)});
+T(()=>{s.padding='1px';L(s.removeProperty('padding'),'['+s.paddingTop+']')});
+T(()=>{s.overflow='hidden';L(s.overflowX);s.overflowY='auto';L(s.overflow)});
+T(()=>{s.setProperty('--a',' x;y ');s.setProperty('--b','1px');s.setProperty('--B','2px');L(s.getPropertyValue('--b'),s.getPropertyValue('--B'))});
+T(()=>{s.backgroundImage='url("data:image/png;base64,AAAA")';s.width='1px'});
+T(()=>{d.setAttribute('style','width:1px;;foo;height:bar;color:red /* ; */;top:2px!important');L(s.top,s.getPropertyPriority('top'),s.height+'.',s[0],s.item(1));s.left='1px'});
+T(()=>{s.transform='translate(1px,';s.transform='rotate(10)'});
+T(()=>{s.setProperty('WIDTH','3px');L(s.getPropertyValue('Width'))});
+T(()=>{s.cssText='width:1px;width:2px;height:3px!important;height:4px'});
+T(()=>{s.width=null;s.height=undefined;s.width='var(--x)';s.height='inherit'});
+T(()=>{s.cssFloat='left';L(s.float)});
+let n=0;new MutationObserver(r=>{n+=r.length}).observe(d,{attributes:true});s.cssText='width:1px';s.width='1px';s.width='bad';s.width='2px';setTimeout(()=>L('changes',n),50);
+</script>

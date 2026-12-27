@@ -574,33 +574,191 @@
   class CSSStyleDeclaration {
     constructor(el) { this._el = el; }
   }
-  const cssName = (p) => String(p).startsWith('--') ? String(p) : p === 'cssFloat' ? 'float' : String(p).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-  const styleMap = (el) => {
-    const m = new Map();
-    for (const part of toStr(el && el.getAttribute('style')).split(';')) {
-      const i = part.indexOf(':');
-      if (i > 0) m.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim().replace(/^(-?)\.(?=\d+$)/, '$10.'));
+  const cssName = (p) => String(p).startsWith('--') ? String(p) : p === 'cssFloat' ? 'float' : String(p).replace(/^webkit(?=[A-Z])/, 'Webkit').replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+  const cssProperties = new Set((
+    'align-content align-items align-self animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count ' +
+    'animation-name animation-play-state animation-timing-function appearance aspect-ratio backface-visibility background background-attachment background-clip background-color background-image background-origin ' +
+    'background-position background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius ' +
+    'border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius ' +
+    'border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius ' +
+    'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear color ' +
+    'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container-type ' +
+    'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
+    'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
+    'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
+    'grid-template-columns grid-template-rows height inset justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
+    'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
+    'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width opacity order outline outline-color outline-offset ' +
+    'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top place-content place-items place-self pointer-events position quotes right rotate row-gap scale ' +
+    'stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width ' +
+    'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +
+    'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-overflow text-shadow text-transform top transform transform-origin transition transition-delay transition-duration transition-property transition-timing-function translate vertical-align visibility white-space width word-break word-wrap ' +
+    'z-index').split(' '));
+  // A style attribute's declarations: name -> [value, whether it is important]. Those a style sheet would not take
+  // are left out, as far as it is known here which these are.
+  const takenStyles = new Map();
+  const takesStyle = (name, v) => {
+    if (name.startsWith('--')) return !v.includes(';') || splitOutside(v, ';').length === 1;
+    if (!v || (v.includes(';') && splitOutside(v, ';').length > 1) || /!\s*important\s*$/i.test(v)) return false;
+    if (!cssProperties.has(name)) return true;  // (not known here, but maybe elsewhere)
+    if (/^\d+(\.\d+)?px$/.test(v) && /^(left|top|width|height)$/.test(name)) return true;
+    const key = `${name}:${v}`;
+    let ok = takenStyles.get(key);
+    if (ok === undefined) {
+      if (takenStyles.size > 2000) takenStyles.clear();
+      takenStyles.set(key, ok = native.takesStyle(name, v) !== false);
     }
+    return ok;
+  };
+  const splitOutside = (text, at) => {  // not within quotes, brackets or comments
+    if (!/["'(\[{\\]|\/\*/.test(text)) return text.split(at);
+    const out = [];
+    let depth = 0, quote = '', from = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '\\') i++;
+      else if (quote) { if (c === quote) quote = ''; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === '/' && text[i + 1] === '*') { const end = text.indexOf('*/', i + 2); text = text.slice(0, i) + (end < 0 ? '' : text.slice(end + 2)); i--; }
+      else if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth = Math.max(0, depth - 1);
+      else if (c === at && !depth) { out.push(text.slice(from, i)); from = i + 1; }
+    }
+    out.push(text.slice(from));
+    return out;
+  };
+  // What a shorthand sets, for those that are told apart easily: its sides, or its two.
+  const SIDES = ['top', 'right', 'bottom', 'left'];
+  const shorthandParts = new Map([['margin', SIDES.map((s) => `margin-${s}`)], ['padding', SIDES.map((s) => `padding-${s}`)], ['inset', SIDES],
+    ...['width', 'style', 'color'].map((k) => [`border-${k}`, SIDES.map((s) => `border-${s}-${k}`)]),
+    ['overflow', ['overflow-x', 'overflow-y']], ['gap', ['row-gap', 'column-gap']]]);
+  const shorthandOf = new Map();
+  for (const [name, parts] of shorthandParts) for (const p of parts) shorthandOf.set(p, name);
+  const partOf = (value, parts, i) => {
+    if (/\bvar\(/.test(value)) return '';
+    const v = splitOutside(value.trim().replace(/\s+/g, ' '), ' ');
+    return parts.length === 2 ? v[i] ?? v[0] : v[i] ?? v[i - 2] ?? v[0];
+  };
+  const alphaText = (a) => { const two = +(a / 255).toFixed(2); return Math.round(two * 255) === a ? two : +(a / 255).toFixed(3); };
+  // As browsers write it, where that is simple.
+  const styleText = (name, v) => {
+    if (name.startsWith('--')) return v;
+    v = v.trim().replace(/(^|[\s(,-])\.(?=\d)/g, '$10.');
+    if (/^[a-z-]+$/i.test(v) && !/^(animation|font-family|grid|counter|will-change|transition)/.test(name)) return v.toLowerCase();
+    if (shorthandParts.has(name) && / /.test(v) && /^(margin|padding|inset|border-width|gap)$/.test(name)) return splitOutside(v.replace(/\s+/g, ' '), ' ').map((x) => styleText(name, x)).join(' ');
+    if (/^-?0+$/.test(v) && /^(width|height|(min|max)-(width|height)|top|left|right|bottom|(margin|padding)(-\w+)?|inset|border(-\w+)?-(width|radius)|gap|(row|column)-gap|font-size|letter-spacing|text-indent|flex-basis|outline-(width|offset))$/.test(name)) return '0px';
+    if (/color$/.test(name)) {
+      const hex = /^#([\da-f]{3,8})$/i.exec(v);
+      if (hex && hex[1].length !== 5 && hex[1].length !== 7) {
+        const d = hex[1].length < 6 ? hex[1].replace(/./g, '$&$&') : hex[1], n = [0, 2, 4].map((i) => parseInt(d.substr(i, 2), 16));
+        return d.length === 6 || /ff$/i.test(d.slice(6)) ? `rgb(${n.join(', ')})` : `rgba(${n.join(', ')}, ${alphaText(parseInt(d.slice(6), 16))})`;
+      }
+      if (/^rgba?\([\d\s,.]+\)$/i.test(v) && v.includes(',')) return v.toLowerCase().replace(/\s*,\s*/g, ', ').replace(/\(\s+|\s+\)/g, (m) => m.trim());
+    }
+    return v;
+  };
+  const styleKept = new WeakMap();  // element -> [its attribute, what that says]
+  const styleMap = (el) => {
+    const text = toStr(el && el.getAttribute('style')), kept = styleKept.get(el);
+    if (kept && kept[0] === text) return kept[1];
+    const m = new Map();
+    for (const part of splitOutside(text, ';')) {
+      const i = part.indexOf(':');
+      if (i <= 0) continue;
+      const raw = part.slice(0, i).trim(), name = raw.startsWith('--') ? raw : raw.toLowerCase();
+      let v = part.slice(i + 1).trim();
+      const important = /\s*!\s*important$/i.exec(v);
+      if (important) v = v.slice(0, important.index);
+      if (takesStyle(name, v) && !(m.has(name) && m.get(name)[1] && !important)) stylePut(m, name, styleText(name, v), !!important);
+    }
+    if (el) styleKept.set(el, [text, m]);
     return m;
   };
-  const styleWrite = (el, m) => el.setAttribute('style', [...m].map(([k, v]) => `${k}: ${v}`).join('; '));
+  // Those of shorthands are kept one by one (but not what variables make of them).
+  const stylePut = (m, name, v, important) => {
+    const parts = shorthandParts.get(name), whole = shorthandOf.get(name);
+    if (whole) m.delete(whole);
+    else if (parts) {
+      if (/\bvar\(/.test(v)) for (const p of parts) m.delete(p);
+      else { m.delete(name); parts.forEach((p, i) => m.set(p, [partOf(v, parts, i), important])); return; }
+    }
+    m.set(name, [v, important]);
+  };
+  const together = (m, name) => {  // [value, important] of a shorthand whose parts are all there
+    const parts = shorthandParts.get(name), all = parts.map((p) => m.get(p));
+    if (all.some((x) => !x || x[1] !== all[0][1] || (/^(inherit|initial|unset|revert)$/.test(x[0]) && x[0] !== all[0][0]))) return null;
+    const v = all.map((x) => x[0]);
+    if (v.length === 4 && v[3] === v[1]) v.length = 3;
+    if (v.length === 3 && v[2] === v[0]) v.length = 2;
+    if (v.length === 2 && v[1] === v[0]) v.length = 1;
+    return [v.join(' '), all[0][1]];
+  };
+  const styleWhole = (m) => {
+    const out = [], done = new Set();
+    for (const [k, own] of m) {
+      if (done.has(k)) continue;
+      const whole = shorthandOf.get(k), all = whole && together(m, whole);
+      if (all) for (const p of shorthandParts.get(whole)) done.add(p);
+      const [v, important] = all || own;
+      out.push(`${all ? whole : k}: ${v}${important ? ' !important' : ''};`);
+    }
+    return out.join(' ');
+  };
+  const styleWrite = (el, m) => {
+    const text = styleWhole(m);
+    styleKept.set(el, [text, m]);
+    el.setAttribute('style', text);
+  };
+  const styleRead = (el, name) => {
+    const m = styleMap(el);
+    return m.get(name) || (shorthandParts.has(name) && together(m, name)) || ['', false];
+  };
+  const styleDrop = (el, name) => {
+    const m = styleMap(el), old = m.has(name) ? m.get(name)[0] : '';
+    let any = m.delete(name);
+    for (const p of shorthandParts.get(name) || []) any = m.delete(p) || any;
+    if (any) styleWrite(el, m);
+    return old;
+  };
+  const styleSet = (el, name, value, important = false) => {
+    if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    let v = value === null ? '' : String(value);
+    if (!name.startsWith('--')) v = v.trim();
+    if (v === '') { styleDrop(el, name); return; }
+    if (v.includes('(')) for (let open = v.split('(').length - v.split(')').length; open > 0 && !/["']/.test(v); open--) v += ')';
+    if (!takesStyle(name, v)) return;
+    const m = styleMap(el), had = m.get(name) || (shorthandParts.has(name) && together(m, name));
+    v = styleText(name, v);
+    if (had && had[0] === v && had[1] === important) return;
+    stylePut(m, name, v, important);
+    styleWrite(el, m);
+  };
+  const styleFunctions = {
+    getPropertyValue: (el) => (p) => styleRead(el, cssProperty(p))[0],
+    getPropertyPriority: (el) => (p) => (styleRead(el, cssProperty(p))[1] ? 'important' : ''),
+    setProperty: (el) => (p, v, priority = '') => {
+      priority = toStr(priority);
+      if (priority && priority.toLowerCase() !== 'important') return;
+      styleSet(el, cssProperty(p), v, !!priority);
+    },
+    removeProperty: (el) => (p) => styleDrop(el, cssProperty(p)),
+    item: (el) => (i) => [...styleMap(el).keys()][i] || '',
+  };
+  const cssProperty = (p) => (/^--/.test(p = String(p)) ? p : p.toLowerCase());
   const styleProxy = (el) => new Proxy(new CSSStyleDeclaration(el), {
     get(t, k) {
       if (typeof k !== 'string') return t[k];
-      if (k === 'cssText') return toStr(el.getAttribute('style'));
+      if (k === 'cssText') return styleWhole(styleMap(el));
       if (k === 'length') return styleMap(el).size;
-      if (k === 'getPropertyValue') return (p) => styleMap(el).get(cssName(p)) || '';
-      if (k === 'setProperty') return (p, v) => { const m = styleMap(el); if (v === null || v === '') m.delete(cssName(p)); else m.set(cssName(p), String(v)); styleWrite(el, m); };
-      if (k === 'removeProperty') return (p) => { const m = styleMap(el); const old = m.get(cssName(p)) || ''; m.delete(cssName(p)); styleWrite(el, m); return old; };
-      if (k === 'item') return (i) => [...styleMap(el).keys()][i] || '';
+      if (Object.hasOwn(styleFunctions, k)) return styleFunctions[k](el);
+      if (/^\d+$/.test(k)) return [...styleMap(el).keys()][k];
       if (k in t) return t[k];
-      return styleMap(el).get(cssName(k)) || '';
+      return styleRead(el, cssName(k))[0];
     },
     set(t, k, v) {
-      if (k === 'cssText') { el.setAttribute('style', toStr(v)); return true; }
-      const m = styleMap(el);
-      if (v === null || v === '') m.delete(cssName(k)); else m.set(cssName(k), String(v));
-      styleWrite(el, m);
+      if (typeof k !== 'string') t[k] = v;
+      else if (k === 'cssText') el.setAttribute('style', toStr(v));
+      else styleSet(el, cssName(k), v);
       return true;
     },
   });
@@ -6002,25 +6160,7 @@
       return n.nodeType === 1 && !n.hasAttribute('xmlns') ? out.replace(/^<[^\s/>]+/, (tag) => `${tag} xmlns="${n.namespaceURI}"`) : out;
     }
   });
-  const cssProperties = new Set((
-    'align-content align-items align-self appearance background background-attachment background-clip background-color background-image background-origin ' +
-    'background-position background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius ' +
-    'border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius ' +
-    'border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius ' +
-    'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear color ' +
-    'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container-type ' +
-    'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
-    'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
-    'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'grid-template-columns grid-template-rows height inset justify-content justify-items justify-self left line-height list-style list-style-image ' +
-    'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
-    'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width opacity order outline outline-color outline-offset ' +
-    'outline-style outline-width overflow overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top position quotes right row-gap ' +
-    'stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width ' +
-    'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +
-    'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-transform top transform vertical-align visibility white-space width ' +
-    'z-index').split(' '));
-  const declared = (name, v) => name.startsWith('--') || (cssProperties.has(name.replace(/^-webkit-(?=mask|box-|flex|align|justify|order|transform)/, '')) && !!v.trim());
+  const declared = (name, v) => name.startsWith('--') || (!!v.trim() && (native.takesStyle(name, v) ?? cssProperties.has(name.replace(/^-webkit-(?=mask|box-|flex|align|justify|order|transform)/, ''))));
   const supportsLeaf = (text, fn) => { if (fn) return fn === 'selector' ? (() => { try { document.querySelector(text); return true; } catch (e) { return false; } })() : false; const m = /^([\w-]+)\s*:\s*(.+)$/s.exec(text); return m ? declared(m[1].toLowerCase(), m[2]) : null; };
   W('CSS', { supports: (name, v) => (v === undefined ? (/^\s*[\w-]+\s*:/.test(name) ? supportsLeaf(name.trim(), '') : condition(toStr(name), supportsLeaf)) === true : declared(toStr(name).trim().toLowerCase(), toStr(v))), escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
   // MessageChannel: its ports are the engine's, so they can go to other documents and workers.
