@@ -1193,9 +1193,14 @@ class View : public litehtml::document_container {
             ++it;
         }
         scrollers_.clear();
-        for (const auto &[node, el] : el_of_) {
-            auto ri = el->get_render_item();
+        for (const auto &weak : doc_->scroll_boxes()) {
+            const auto el = weak.lock();
+            auto ri = el ? el->get_render_item() : nullptr;
             if (!ri || !ri->uses_overflow_scroll_view()) continue;
+            const auto of = node_of_.find(el.get());
+            if (of == node_of_.end()) continue;
+            lxb_dom_node_t *node = of->second;
+            if (const auto own = el_of_.find(node); own == el_of_.end() || own->second != el) continue;
             using namespace litehtml;
             const bool x = is_one_of(ri->css().get_overflow_x(), overflow_auto, overflow_scroll) && (ri->is_h_scrollable(1e7f) || ri->is_h_scrollable(-1e7f));
             const bool y = is_one_of(ri->css().get_overflow_y(), overflow_auto, overflow_scroll) && (ri->is_v_scrollable(1e7f) || ri->is_v_scrollable(-1e7f));

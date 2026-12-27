@@ -1,0 +1,393 @@
+What nothing changed in is left out by the passes over all boxes after a layout: positioned ones, bounds, translations, quotes. The boxes that scroll are known from there (document::scroll_boxes).
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -405,9 +405,16 @@
+         // `content` property against the document-wide quote nesting level. Returns true when any content
+         // was regenerated.
+         bool resolve_generated_quotes();
+-        bool m_uses_quotes = false; // some content has had a quote keyword
++        std::vector<litehtml::weak_ptr<element>> m_quoting; // whose content has had a quote keyword
++        uint32_t                            m_quote_walk = 0;
++        std::vector<litehtml::weak_ptr<element>> m_scroll_boxes;
+       public:
+-        void uses_quotes() { m_uses_quotes = true; }
++        void uses_quotes(const litehtml::shared_ptr<element>& el);
++        // Whose boxes scroll what is in them, as of the last layout.
++        std::vector<litehtml::weak_ptr<element>>& scroll_boxes()
++        {
++            return m_scroll_boxes;
++        }
+       private:
+         void resolve_generated_quotes_in(element* el, int& quote_depth, bool& regenerated);
+         void fix_tables_layout(const litehtml::shared_ptr<render_item>& root);
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -50,6 +50,8 @@
+         bool m_anonymous = false; // a box layout made in its parent, with the parent's inherited styles
+         // Computed styles shared by this element's text children. Created on demand by el_text::compute_styles.
+         litehtml::shared_ptr<css_properties>       m_text_css;
++        bool                                  m_quotes     = false; // its content has had a quote keyword
++        uint32_t                              m_quote_walk = 0; // the walk that goes through it for quotes in it
+         std::list<litehtml::weak_ptr<render_item>> m_renders;
+         used_selector::vector                 m_used_styles;
+ 
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -155,7 +155,38 @@
+         };
+         void calc_document_size_impl(litehtml::size& sz, pixel_t x, pixel_t y, bool transformed_ancestor,
+                                      pixel_t* min_x, const finalize_options* options);
++        void measure_box(litehtml::size& sz, pixel_t x, pixel_t y, bool transformed_ancestor, pixel_t* min_x,
++                         const finalize_options* options);
+         void apply_translation();
++
++        // What is of note in it or itself, as the last finalize_layout() found: the passes over all boxes leave out those
++        // with nothing for them.
++        enum holds_flags : uint8_t
++        {
++            holds_transform = 1,
++            holds_stacked   = 2,
++            holds_scroller  = 4,
++            holds_apart     = 8,  // out of the flow
++            holds_other     = 16, // hidden, or cut off in one direction
++            holds_any       = 0xff,
++        };
++        uint8_t m_holds = holds_any;
++        // document::layout_memory() if nothing in it was laid out again since then; what it was found to take up, from its
++        // own place.
++        uint64_t m_settled = 0;
++        struct extent
++        {
++            position box, bounds;
++            pixel_t  edges[8];
++            pixel_t  right = 0_px, bottom = 0_px, left = 0_px;
++            bool     transformed = false, with_left = false;
++        };
++        extent m_extent;
++        // Those laid out by render(), which is where settled boxes are unsettled.
++        bool   may_settle() const;
++        extent now_extent() const;
++        // Whether m_extent is still right, wherever the box is now. Then its bounds are put where it is.
++        bool known_extent();
+         containing_block_context calculate_containing_block_context(const containing_block_context& cb_context) const;
+         void                     calc_cb_length(const css_length& len, pixel_t percent_base,
+                                                 containing_block_context::typed_pixel& out_value) const;
+@@ -249,8 +280,16 @@
+         // What layouts and sizes are remembered from before of it (and of all within) and of all it is in: something in
+         // it is another now. The rest of the page keeps its own.
+         void forget(bool within);
++        void unsettle()
++        {
++            for(render_item* item = this; item; item = item->m_parent.lock().get())
++            {
++                item->m_settled = 0;
++            }
++        }
+         void forget_layout()
+         {
++            m_settled = 0;
+             m_layout_cache.reset();
+             m_layout_stale = false;
+         }
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1714,11 +1714,30 @@
+         m_transitions.push_back({const_cast<html_tag*>(el)->shared_from_this(), opacity, std::move(transform), std::move(others)});
+     }
+ 
++    void document::uses_quotes(const element::ptr& el)
++    {
++        if(!el->m_quotes)
++        {
++            el->m_quotes = true;
++            m_quoting.push_back(el);
++        }
++    }
++
+     bool document::resolve_generated_quotes()
+     {
+         bool regenerated = false;
+         int  quote_depth = 0;
+-        if(m_root && m_uses_quotes)
++        // Only those are gone through that have quotes in them.
++        ++m_quote_walk;
++        m_quoting.erase(std::remove_if(m_quoting.begin(), m_quoting.end(), [&](const auto& weak) {
++            const auto el = weak.lock();
++            for(auto up = el; up && up->m_quote_walk != m_quote_walk; up = up->parent())
++            {
++                up->m_quote_walk = m_quote_walk;
++            }
++            return !el;
++        }), m_quoting.end());
++        if(m_root && m_root->m_quote_walk == m_quote_walk)
+         {
+             resolve_generated_quotes_in(m_root.get(), quote_depth, regenerated);
+         }
+@@ -1727,6 +1746,10 @@
+ 
+     void document::resolve_generated_quotes_in(element* el, int& quote_depth, bool& regenerated)
+     {
++        if(el->m_quote_walk != m_quote_walk)
++        {
++            return;
++        }
+         if(el->css().get_display() == display_none)
+         {
+             // Content that is not rendered does not generate quote marks and does not change the nesting level.
+--- a/src/el_before_after.cpp
++++ b/src/el_before_after.cpp
+@@ -199,7 +199,7 @@
+             return; // none, normal
+         }
+         m_quote_spans.push_back({begin, m_children.size() - begin, action});
+-        get_document()->uses_quotes();
++        get_document()->uses_quotes(shared_from_this());
+         advance_quote_depth(action, quote_depth);
+     };
+ 
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -491,7 +491,18 @@
+ 
+         m_style.subst_vars(this);
+ 
++        const auto seen = m_css->get_visibility();
+         m_css->compute(this, doc);
++        if(m_css->get_visibility() != seen)
++        {
++            for(const auto& weak : m_renders)
++            {
++                if(const auto item = weak.lock())
++                {
++                    item->unsettle(); // (what is hidden takes up no room to scroll to)
++                }
++            }
++        }
+ 
+         if(recursive)
+         {
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -588,6 +588,7 @@
+         m_layout_cache->current = m_layout_cache->used = -1;
+     }
+     m_layout_stale = false;
++    m_settled      = 0;
+ 
+     calc_outlines(containing_block_size.outline_width());
+ 
+@@ -656,6 +657,7 @@
+         m_layout_cache->current = m_layout_cache->used = -1;
+     }
+     m_layout_stale = false;
++    m_settled      = 0;
+ 
+     calc_outlines(containing_block_size.outline_width());
+ 
+@@ -1070,6 +1072,10 @@
+ 
+ void litehtml::render_item::reset_translations()
+ {
++    if((m_holds & holds_transform) == 0)
++    {
++        return;
++    }
+     m_pos.x -= m_translation.width;
+     m_pos.y -= m_translation.height;
+     for(auto& fragment : m_fragment_boxes)
+@@ -1145,6 +1151,11 @@
+         }
+         el->restack(creates_context ? el : stacking_parent);
+         m_has_stacked_descendants |= stacked || el->m_has_stacked_descendants;
++        if(stacked)
++        {
++            el->m_holds |= holds_stacked;
++        }
++        m_holds |= el->m_holds & holds_stacked;
+     }
+ }
+ 
+@@ -1155,8 +1166,13 @@
+     m_stacking_contexts.clear();
+     m_has_stacked_descendants = false;
+ 
++    const uint64_t memory = src_el()->get_document()->layout_memory();
+     for(auto& el : m_children)
+     {
++        if(memory != 0 && el->m_settled == memory && (el->m_holds & (holds_stacked | holds_apart)) == 0)
++        {
++            continue;
++        }
+         const auto el_position = el->css().get_position();
+         if(el->css().get_display() != display_none &&
+            ((el_position == element_position_absolute && rt != render_fixed_only) ||
+@@ -1860,6 +1876,10 @@
+ 
+ void litehtml::render_item::calc_bounds()
+ {
++    if(known_extent())
++    {
++        return;
++    }
+     if(paints())
+     {
+         m_bounds = {content_left(), content_top(), content_width(), content_height()};
+@@ -1887,6 +1907,10 @@
+     options.rt         = rt;
+     options.transforms = src_el()->get_document()->layout_has_transforms();
+     options.fixed      = src_el()->get_document()->layout_has_fixed_boxes();
++    if(rt == render_all)
++    {
++        src_el()->get_document()->scroll_boxes().clear();
++    }
+     calc_document_size_impl(sz, 0_px, 0_px, false, nullptr, &options);
+ }
+ 
+@@ -1896,9 +1920,93 @@
+     calc_document_size_impl(sz, x, y, transformed_ancestor, min_x, nullptr);
+ }
+ 
++bool litehtml::render_item::may_settle() const
++{
++    return is_one_of(css().get_display(), display_block, display_list_item, display_inline_block, display_flex,
++                     display_inline_flex, display_grid, display_inline_grid, display_table, display_inline_table,
++                     display_table_cell);
++}
++
++litehtml::render_item::extent litehtml::render_item::now_extent() const
++{
++    extent now;
++    now.box      = m_pos;
++    now.edges[0] = left() - m_pos.x;
++    now.edges[1] = right() - m_pos.x;
++    now.edges[2] = top() - m_pos.y;
++    now.edges[3] = bottom() - m_pos.y;
++    now.edges[4] = content_left() - m_pos.x;
++    now.edges[5] = content_right() - m_pos.x;
++    now.edges[6] = content_top() - m_pos.y;
++    now.edges[7] = content_height();
++    return now;
++}
++
++bool litehtml::render_item::known_extent()
++{
++    const uint64_t memory = src_el()->get_document()->layout_memory();
++    if(memory == 0 || m_settled != memory ||
++       (m_holds & (holds_transform | holds_scroller | holds_apart | holds_other)) != 0)
++    {
++        return false;
++    }
++    const extent now   = now_extent();
++    const auto   alike = [](pixel_t a, pixel_t b) { return std::abs(a.value() - b.value()) < 0.004f; };
++    if(!alike(now.box.width, m_extent.box.width) || !alike(now.box.height, m_extent.box.height) ||
++       !std::equal(std::begin(now.edges), std::end(now.edges), std::begin(m_extent.edges), alike))
++    {
++        return false;
++    }
++    const pixel_t dx   = m_pos.x - m_extent.box.x;
++    const pixel_t dy   = m_pos.y - m_extent.box.y;
++    m_extent.box.x     = m_pos.x;
++    m_extent.box.y     = m_pos.y;
++    m_extent.bounds.x += dx;
++    m_extent.bounds.y += dy;
++    m_extent.right    += dx;
++    m_extent.left     += dx;
++    m_extent.bottom   += dy;
++    m_bounds           = m_extent.bounds;
++    return true;
++}
++
+ void litehtml::render_item::calc_document_size_impl(litehtml::size& sz, pixel_t x, pixel_t y, bool transformed_ancestor,
+                                                     pixel_t* min_x, const finalize_options* options)
+ {
++    const uint64_t memory = options && options->rt == render_all ? src_el()->get_document()->layout_memory() : 0;
++    if(memory == 0 || !may_settle())
++    {
++        measure_box(sz, x, y, transformed_ancestor, min_x, options);
++        return;
++    }
++    if(!known_extent() || m_extent.transformed != transformed_ancestor || m_extent.with_left != (min_x != nullptr))
++    {
++        size    own(-1e30f, -1e30f);
++        pixel_t own_left = 1e30f;
++        // (a transform in it moves it only now)
++        measure_box(own, 0_px, 0_px, transformed_ancestor, min_x ? &own_left : nullptr, options);
++        m_extent             = now_extent();
++        m_extent.transformed = transformed_ancestor;
++        m_extent.with_left   = min_x != nullptr;
++        m_extent.right       = own.width;
++        m_extent.bottom      = own.height;
++        m_extent.left        = own_left;
++        m_extent.bounds      = m_bounds;
++        m_settled            = memory;
++    }
++    sz.width  = std::max(sz.width, x + m_extent.right);
++    sz.height = std::max(sz.height, y + m_extent.bottom);
++    if(min_x)
++    {
++        *min_x = std::min(*min_x, x + m_extent.left);
++    }
++}
++
++void litehtml::render_item::measure_box(litehtml::size& sz, pixel_t x, pixel_t y, bool transformed_ancestor,
++                                        pixel_t* min_x, const finalize_options* options)
++{
++    // (of what is in it: added as it is walked through)
++    uint8_t holds = 0;
+     // The post-layout work of apply_translations() and calc_bounds() is folded into this traversal:
+     // the transforms must be applied before the bounds use m_pos, and the fixed boxes are registered
+     // exactly where apply_translations() used to do it.
+@@ -1921,6 +2029,29 @@
+     if(!scroll_container)
+     {
+         m_scroll_view.reset();
++    } else
++    {
++        holds |= holds_scroller;
++        if(options && options->rt == render_all)
++        {
++            src_el()->get_document()->scroll_boxes().push_back(src_el());
++        }
++    }
++    if(has_transform())
++    {
++        holds |= holds_transform;
++    }
++    if(!m_stacking_context.expired())
++    {
++        holds |= holds_stacked;
++    }
++    if(is_one_of(css().get_position(), element_position_absolute, element_position_fixed))
++    {
++        holds |= holds_apart;
++    }
++    if(clips_overflow_x() != clips_overflow_y() || (!is_visible() && !m_children.empty()))
++    {
++        holds |= holds_other;
+     }
+ 
+     auto add_inline_box = [this, &sz, &x, &y, min_x](const position& box, bool, bool) {
+@@ -1936,7 +2067,8 @@
+     // std::ref keeps std::function from allocating a copy of the lambda for every element.
+     auto inline_processed = for_inline_boxes(std::ref(add_inline_box));
+ 
+-    auto add_bounds = [this](const litehtml::shared_ptr<render_item>& el) {
++    auto add_bounds = [this, &holds](const litehtml::shared_ptr<render_item>& el) {
++        holds |= el->m_holds;
+         if(!el->is_viewport_fixed())
+         {
+             auto child_bounds  = el->m_bounds;
+@@ -2054,6 +2186,12 @@
+             add_bounds(el);
+         }
+     }
++    // What was not looked into may hold anything.
++    if(!inline_processed && !is_visible() && !scroll_container && !m_children.empty())
++    {
++        holds = holds_any;
++    }
++    m_holds = holds;
+ }
+ 
+ void litehtml::render_item::draw_stacking_context(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
