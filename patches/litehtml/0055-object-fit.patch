@@ -1,0 +1,173 @@
+object-fit and object-position
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -51,6 +51,8 @@
+         int              m_word_break    = word_break_normal;
+         int              m_box_orient    = 0;
+         std::string      m_text_shadow;           // as written
++        int              m_object_fit = object_fit_fill;
++        length_vector    m_object_position; // x, y; empty: the middle
+         box_shadow_vector m_text_shadows;
+         web_color        m_text_fill = web_color::current_color;
+         int              m_line_clamp    = 0;     // -webkit-line-clamp; 0: none
+@@ -299,6 +301,16 @@
+         {
+             return m_white_space != white_space_nowrap && m_white_space != white_space_pre;
+         }
++        object_fit get_object_fit() const
++        {
++            return static_cast<object_fit>(m_object_fit);
++        }
++        const length_vector& object_position() const
++        {
++            return m_object_position;
++        }
++        // Where a picture of this size goes in its box
++        position fit_object(const position& box, size picture) const;
+         const box_shadow_vector& text_shadows() const
+         {
+             return m_text_shadows;
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -454,6 +454,15 @@
+     // ==========================================================
+     // CSS Properties: text-overflow, overflow-wrap, word-break, -webkit-box-orient
+     // ==========================================================
++    inline constexpr auto object_fit_strings = split_css_values<5>("fill;contain;cover;none;scale-down");
++    enum object_fit
++    {
++        object_fit_fill,
++        object_fit_contain,
++        object_fit_cover,
++        object_fit_none,
++        object_fit_scale_down
++    };
+     inline constexpr auto text_overflow_strings = split_css_values<2>("clip;ellipsis");
+     inline constexpr auto overflow_wrap_strings = split_css_values<3>("normal;break-word;anywhere");
+     enum overflow_wrap
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -650,6 +650,12 @@
+     }
+     snap_border_width(m_column_rule.width, doc);
+ 
++    m_object_fit      = el->get_property<int>(_object_fit_, false, object_fit_fill, offset(m_object_fit));
++    m_object_position = el->get_property<length_vector>(_object_position_, false, {}, offset(m_object_position));
++    for(auto& length : m_object_position)
++    {
++        doc->cvt_units(length, m_font_metrics, 0_px);
++    }
+     m_text_fill   = el->get_property<web_color>(_text_fill_color_, true, web_color::current_color, offset(m_text_fill));
+     m_text_shadow = el->get_property<std::string>(_text_shadow_, true, "", offset(m_text_shadow));
+     m_text_shadows.clear();
+@@ -936,6 +942,35 @@
+     return out;
+ }
+ 
++litehtml::position litehtml::css_properties::fit_object(const position& box, size picture) const
++{
++    if(m_object_fit == object_fit_fill || picture.width <= 0_px || picture.height <= 0_px)
++    {
++        return box;
++    }
++    const float across = (box.width / picture.width).value(), down = (box.height / picture.height).value();
++    float       scale  = 1;
++    if(m_object_fit == object_fit_cover)
++    {
++        scale = std::max(across, down);
++    } else if(m_object_fit != object_fit_none)
++    {
++        scale = std::min(across, down);
++        if(m_object_fit == object_fit_scale_down)
++        {
++            scale = std::min(scale, 1.0f);
++        }
++    }
++    position   at    = box;
++    const bool place = m_object_position.size() == 2;
++    at.width         = picture.width * scale;
++    at.height        = picture.height * scale;
++    // (a share of the room that is left)
++    at.x += place ? m_object_position[0].calc_percent(box.width - at.width) : (box.width - at.width) / 2_px;
++    at.y += place ? m_object_position[1].calc_percent(box.height - at.height) : (box.height - at.height) / 2_px;
++    return at;
++}
++
+ void litehtml::css_properties::compute_box_shadow(const html_tag* el, const document::ptr& doc)
+ {
+     m_box_shadow_offsets = el->get_property<size_vector>(_box_shadow_offset_, false, {}, offset(m_box_shadow_offsets));
+--- a/src/el_image.cpp
++++ b/src/el_image.cpp
+@@ -69,6 +69,12 @@
+             layer.repeat      = background_repeat_no_repeat;
+             layer.border_radius =
+                 css().get_borders().radius.calc_percents(layer.border_box.width, layer.border_box.height);
++            if(css().get_object_fit() != object_fit_fill && is_one_of(tag(), _img_, _canvas_))
++            {
++                size natural;
++                get_document()->container()->get_image_size(*m_image_id, natural);
++                layer.origin_box = css().fit_object(pos, natural);
++            }
+             get_document()->container()->draw_image(hdc, layer, *m_image_id, clip_chain);
+         }
+     }
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -200,6 +200,7 @@
+         {_text_transform_,         text_transform_strings              },
+         {_white_space_,            white_space_strings                 },
+         {_text_overflow_,          text_overflow_strings               },
++        {_object_fit_,             object_fit_strings                  },
+         {_overflow_wrap_,          overflow_wrap_strings               },
+         {_word_break_,             word_break_strings                  },
+         {_box_orient_,             box_orient_strings                  },
+@@ -901,6 +902,7 @@
+         case _text_transform_:
+         case _white_space_:
+         case _text_overflow_:
++        case _object_fit_:
+         case _overflow_wrap_:
+         case _word_break_:
+         case _box_orient_:
+@@ -947,6 +949,29 @@
+                 }
+             }
+             break;
++
++        // As the place of a background, of which there is one
++        case _object_position_:
++            {
++                style as_ground;
++                as_ground.parse_background_position(value, false);
++                const auto x = as_ground.get_property(_background_position_x_), y = as_ground.get_property(_background_position_y_);
++                if(x.is<length_vector>() && y.is<length_vector>() && x.get<length_vector>().size() == 1)
++                {
++                    length_vector at{x.get<length_vector>()[0], y.get<length_vector>()[0]};
++                    for(auto& length : at)
++                    {
++                        if(length.is_predefined()) // left, right, top, bottom, center
++                        {
++                            const int  word  = length.predef();
++                            const bool first = is_one_of(word, background_position_left, background_position_top);
++                            length           = css_length(first ? 0.0f : word == background_position_center ? 50.0f : 100.0f, css_units_percentage);
++                        }
++                    }
++                    add_parsed_property(name, property_value(at, important));
++                }
++            }
++            break;
+ 
+         // none | <integer [1,infinity]>
+         case _line_clamp_:

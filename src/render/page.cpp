@@ -1808,6 +1808,7 @@ class View : public litehtml::document_container {
         set("text-decoration-line", lines.empty() ? "none" : lines.substr(1));
         set("text-decoration", out.back().second);
         set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
+        set("object-fit", word(litehtml::object_fit_strings, c.get_object_fit()));
         set("text-overflow", c.ellipsis() ? "ellipsis" : "clip");
         set("overflow-wrap", word(litehtml::overflow_wrap_strings, c.overflow_wrap()));
         set("word-break", word(litehtml::word_break_strings, c.word_break()));
@@ -3554,12 +3555,15 @@ class View : public litehtml::document_container {
                     const float iw = page_.images[pid - 1].natural_width, ih = page_.images[pid - 1].natural_height;
                     if (iw <= 0 || ih <= 0) return;
                     const float k = std::min(box.w / iw, box.h / ih);
-                    const auto img = page_.pixels(pid - 1, iw * k, ih * k);
+                    op.box = Box{box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k};
+                    const litehtml::position whole(box.x, box.y, box.w, box.h);
+                    if (const auto el = el_of_.find(m->second.node); el != el_of_.end() && el->second->css().get_object_fit() != litehtml::object_fit_fill)
+                        op.box = box_of(el->second->css().fit_object(whole, {iw, ih}));
+                    const auto img = page_.pixels(pid - 1, op.box.w, op.box.h);
                     if (!img) return;
                     op.kind = Op::Kind::Image;
                     op.image = img;
-                    op.box = Box{box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k};
-                    push(op, clip, extra);
+                    push(op, clip, extra != nullptr ? extra : &whole);
                     if (has_attr(m->second.node, "controls")) draw_controls(box, m->second, clip, extra);
                     return;
                 }
@@ -5835,7 +5839,6 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         return it != p->views.end() ? it->second->computed_style(n) : none;
     };
     p->b.takes_style = [p](const std::string &name, const std::string &value) {
-        if (p->views.empty()) return true;  // (nobody to ask for the colours)
         litehtml::style st;
         if (!p->views.empty()) {
             st.add(name + ":" + value, "", p->views.begin()->second.get());
