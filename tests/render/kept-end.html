@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset="utf-8"><title>what an animation leaves at its end stays when the styles change</title>
+<style>#b{position:absolute;left:0;top:-99px;height:20px;width:20px;animation:down .2s forwards}@keyframes down{to{top:50px}}#o{opacity:0;animation:in .2s forwards}@keyframes in{to{opacity:1}}</style><div id=b></div><div id=o>o</div>
+<script>
+const look=(t)=>console.log(t,b.offsetTop,getComputedStyle(b).top,getComputedStyle(o).opacity);
+setTimeout(()=>{look('end');for(let i=0;i<4;i++){const s=document.createElement('style');s.textContent='.z'+i+'{color:red}';document.head.append(s);look('sheet '+i)}
+ b.style.color='red';look('style');b.className='x';look('class');document.body.append('text');look('text');
+ setTimeout(()=>{look('later');const s=document.createElement('style');s.textContent='#b{left:7px}';document.head.append(s);look('sheet');b.style.animation='none';look('none')},100)},600);
+</script>

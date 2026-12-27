@@ -756,6 +756,9 @@ class View : public litehtml::document_container {
         std::map<std::string, Changing> changing;  // by property
         std::string others;                        // the other properties the animations give it now
         bool set = false;                          // its style has something of these
+        void is(const litehtml::element::ptr &now) {  // (one built again has nothing of what it was given)
+            if (now != el) el = now, set = false, others.clear();
+        }
     };
     std::map<MovedKey, Moved> moved_;
     bool to_show() const { return scripted_seen_ != frame_->scripted_version; }  // a script's animation came, went or changed
@@ -930,7 +933,7 @@ class View : public litehtml::document_container {
             scripted_seen_ = frame_->scripted_version;
             fresh = true;
             for (const auto &s : frame_->scripted)
-                if (const auto el = element_of({s.node, 0})) moved_[{s.node, 0}].el = el;
+                if (const auto el = element_of({s.node, 0})) moved_[{s.node, 0}].is(el);
         }
         if (fresh) {
             const auto named = std::move(doc_->m_animated);
@@ -939,7 +942,7 @@ class View : public litehtml::document_container {
                 const auto el = w.lock();
                 if (!el) continue;
                 const MovedKey k = moved_key(el);
-                if (k.first != nullptr && element_of(k) == el) moved_[k].el = el;
+                if (k.first != nullptr && element_of(k) == el) moved_[k].is(el);
             }
             size_t started = 0;
             const auto changes = std::move(doc_->m_transitions);
@@ -972,7 +975,7 @@ class View : public litehtml::document_container {
                         t->fill = "backwards";
                     }
                     Moved &m = moved_[k];
-                    m.el = el;
+                    m.is(el);
                     std::optional<Changing> old;
                     if (const auto was = m.changing.find(prop); was != m.changing.end()) {
                         old = std::move(was->second);
@@ -1018,7 +1021,7 @@ class View : public litehtml::document_container {
                 it = moved_.erase(it);
                 continue;
             }
-            if (el != m.el) m.el = el, m.set = false, m.others.clear();
+            m.is(el);
             if (fresh)
                 for (auto c = m.changing.begin(); c != m.changing.end();) {  // those the style has a transition for no more
                     if (names(el->css().transition(), c->first)) {
