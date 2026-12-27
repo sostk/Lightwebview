@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset=utf-8><style>
+.a{ b{color:rgb(1,1,1); i{color:rgb(2,2,2)}} & u{color:rgb(3,3,3)} &.k{margin-left:5px} .z &{padding-left:7px} > s{color:rgb(4,4,4)} + p{color:rgb(5,5,5)} &:hover{color:red} width:77px;
+ @media (min-width:1px){height:9px; q{color:rgb(6,6,6)}} em,strong{color:rgb(7,7,7)} color:rgb(8,8,8) }
+.m{ display:block; &::before{content:"x"} .n{ .o &{color:rgb(9,9,9)} } }
+</style><div class=z><div id=d class="a k"><b>b<i>i</i></b><u>u</u><s>s</s><q>q</q><em>e</em><strong>s</strong></div><p>p</p></div><div class=o><div class=m><span class=n>n</span></div></div>
+<div id=h></div><script>
+const c=(e,p='color')=>getComputedStyle(e)[p],$=(s)=>document.querySelector(s);
+console.log('b i u s q em strong',...['b','i','u','s','q','em','strong','p','.n'].map(s=>c($(s))));console.log(c($('#d'),'marginLeft'),c($('#d'),'paddingLeft'),c($('#d'),'width'),c($('#d'),'height'),c($('#d')));
+h.attachShadow({mode:'open'}).innerHTML='<style>:host{color:rgb(1,2,3)} .w{ display:flex; a{ width:24px; svg{width:inherit} } ::slotted(a){color:rgb(3,2,1)}} :host{ .v{color:rgb(5,5,1)} }</style><div class=w><a><svg viewBox="0 0 1200 1227"></svg></a><slot></slot></div><div class=v>v</div>';
+h.innerHTML='<a id=sl>x</a>';const q=(s)=>h.shadowRoot.querySelector(s);console.log(q('a').offsetWidth,c(q('svg'),'width'),q('svg').getBoundingClientRect().width,c($('#sl')),c(q('.v')));
+console.log([...document.styleSheets[0].cssRules].length);
+</script>

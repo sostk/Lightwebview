@@ -1,0 +1,250 @@
+Rules within style rules (css nesting)
+
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -193,6 +193,10 @@
+         bool parse_style_rule(const raw_rule::ptr& rule, const std::string& baseurl,
+                               const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                               css_layer* layer);
++        // The rules within a style rule (css nesting): their selectors are put together with its own.
++        void parse_nested_rules(raw_rule::vector& rules, const css_token_vector& parent, const std::string& baseurl,
++                                const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
++                                css_layer* layer);
+         bool parse_import_rule(const raw_rule::ptr& rule, const std::string& baseurl,
+                                const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                css_layer* layer);
+--- a/src/css_parser.cpp
++++ b/src/css_parser.cpp
+@@ -571,50 +571,48 @@
+                     }
+                     break;
+                 }
+-            case IDENT:
++            default:
+                 {
+-                    // Initialize a temporary list initially filled with the current input token.
++                    // Either a declaration, which ends with a semicolon, or a rule in this one, which has a block:
++                    // what comes first tells. (Only custom properties have blocks in their values.)
++                    m_index--;
++                    const css_token& first  = peek_token();
++                    const bool       ident  = first.type == IDENT;
++                    const bool       custom = ident && first.name().substr(0, 2) == "--";
+                     css_token_vector temp;
+-                    temp.push_back(take(token));
+-                    // As long as the next input token is anything other than a <semicolon-token> or <EOF-token>,
+-                    // consume a component value and append it to the temporary list.
+-                    while(!is_one_of(peek_token().type, ';', EOF))
+-                    {
+-                        temp.push_back(consume_component_value());
+-                    }
+-
+-                    css_parser parser(std::move(temp));
+-                    // Consume a declaration from the temporary list.
+-                    auto decl = parser.consume_declaration();
+-                    // If anything was returned, append it to decls.
+-                    if(decl)
++                    raw_rule::ptr    rule;
++                    while(!rule && !is_one_of(peek_token().type, ';', EOF))
+                     {
+-                        decls.push_back(std::move(decl));
++                        auto value = consume_component_value();
++                        if(value.type == CURLY_BLOCK && !custom)
++                        {
++                            rule          = litehtml::make_shared<raw_rule>(raw_rule::qualified);
++                            rule->prelude = std::move(temp);
++                            rule->block   = std::move(value);
++                        } else
++                        {
++                            temp.push_back(std::move(value));
++                        }
+                     }
+-                    break;
+-                }
+-            case '&':
+-                {
+-                    // Reconsume the current input token. Consume a qualified rule. If anything was returned, append it
+-                    // to rules.
+-                    m_index--;
+-                    auto rule = consume_qualified_rule();
+                     if(rule)
+                     {
+                         rules.push_back(rule);
++                    } else if(ident)
++                    {
++                        css_parser parser(std::move(temp));
++                        // Consume a declaration from the temporary list.
++                        auto decl = parser.consume_declaration();
++                        // If anything was returned, append it to decls.
++                        if(decl)
++                        {
++                            decls.push_back(std::move(decl));
++                        }
++                    } else
++                    {
++                        css_parse_error("unexpected token in a style block");
+                     }
+                     break;
+                 }
+-            default:
+-                // This is a parse error. Reconsume the current input token. As long as the next input token is
+-                // anything other than a <;> or <EOF>, consume a component value and throw away the returned value.
+-                css_parse_error("unexpected token in a style block");
+-                m_index--;
+-                while(!is_one_of(peek_token().type, ';', EOF))
+-                {
+-                    consume_component_value();
+-                }
+-                break;
+             }
+         }
+     }
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -508,9 +508,147 @@
+             sel->calc_specificity();
+             add_selector(sel);
+         }
++        if(std::any_of(rule->block.value.begin(), rule->block.value.end(),
++                       [](const css_token& token) { return token.type == CURLY_BLOCK; }))
++        {
++            raw_declaration::vector decls;
++            raw_rule::vector        nested;
++            css_parser::borrow_tokens(rule->block.value).consume_style_block_contents(decls, nested);
++            parse_nested_rules(nested, rule->prelude, baseurl, doc, media, layer);
++        }
+         return true;
+     }
+ 
++    namespace
++    {
++        bool is_combinator(const css_token& token)
++        {
++            return token.type == '>' || token.type == '+' || token.type == '~';
++        }
++
++        // The selectors of a list, without the spaces around them
++        std::vector<css_token_vector> selectors_of(const css_token_vector& list)
++        {
++            std::vector<css_token_vector> all(1);
++            for(const auto& token : list)
++            {
++                if(token.type == ',')
++                {
++                    all.emplace_back();
++                } else if(token.type != WHITESPACE || !all.back().empty())
++                {
++                    all.back().push_back(token);
++                }
++            }
++            for(auto& one : all)
++            {
++                while(!one.empty() && one.back().type == WHITESPACE)
++                {
++                    one.pop_back();
++                }
++            }
++            return all;
++        }
++
++        bool names_parent(const css_token_vector& tokens)
++        {
++            return std::any_of(tokens.begin(), tokens.end(), [](const css_token& token) {
++                return token.type == '&' || (token.is_component_value() && !token.value.empty() && names_parent(token.value));
++            });
++        }
++
++        void add_is(css_token_vector& out, const css_token_vector& parent)
++        {
++            auto tokens         = normalize(":is(x)", f_componentize);
++            tokens.back().value = parent;
++            out.insert(out.end(), tokens.begin(), tokens.end());
++        }
++
++        // A selector with the parent's in place of each &
++        css_token_vector with_parent(const css_token_vector& selector, const css_token_vector& parent, bool list, bool inside)
++        {
++            const bool simple = !list && std::none_of(parent.begin(), parent.end(), [](const css_token& token) {
++                return token.type == WHITESPACE || is_combinator(token);
++            });
++            css_token_vector out;
++            for(size_t i = 0; i < selector.size(); i++)
++            {
++                const auto& token = selector[i];
++                if(token.type == '&')
++                {
++                    const bool begins = i == 0 || selector[i - 1].type == WHITESPACE || is_combinator(selector[i - 1]);
++                    if(!inside && !list && begins && (simple || i == 0))
++                    {
++                        out.insert(out.end(), parent.begin(), parent.end());
++                    } else
++                    {
++                        add_is(out, parent);
++                    }
++                } else if(token.is_component_value() && !token.value.empty())
++                {
++                    out.push_back(token);
++                    out.back().value = with_parent(token.value, parent, list, true);
++                } else
++                {
++                    out.push_back(token);
++                }
++            }
++            return out;
++        }
++    } // namespace
++
++    // https://drafts.csswg.org/css-nesting-1/
++    void css::parse_nested_rules(raw_rule::vector& rules, const css_token_vector& parent, const std::string& baseurl,
++                                 const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
++                                 css_layer* layer)
++    {
++        const auto parents = selectors_of(parent);
++        for(auto& rule : rules)
++        {
++            if(rule->type != raw_rule::qualified)
++            {
++                // @media and the like: as if the rule were in it
++                if(rule->block.type == CURLY_BLOCK)
++                {
++                    css_token_vector within = parent;
++                    within.push_back(std::move(rule->block));
++                    rule->block       = css_token(CURLY_BLOCK);
++                    rule->block.value = std::move(within);
++                    parse_raw_rules({rule}, baseurl, doc, media, false, layer);
++                }
++                continue;
++            }
++            // Each with each parent, unless that is too many
++            const auto       own  = selectors_of(rule->prelude);
++            const bool       list = parents.size() * own.size() > 128;
++            css_token_vector all;
++            for(auto selector : own)
++            {
++                if(selector.empty())
++                {
++                    continue;
++                }
++                if(!names_parent(selector))
++                {
++                    auto tokens = normalize("& x", f_componentize);
++                    tokens.pop_back();
++                    selector.insert(selector.begin(), tokens.begin(), tokens.end());
++                }
++                for(size_t i = 0; i < (list ? 1 : parents.size()); i++)
++                {
++                    if(!all.empty())
++                    {
++                        all.push_back(normalize(",", 0).front());
++                    }
++                    const auto one = with_parent(selector, list ? parent : parents[i], list, false);
++                    all.insert(all.end(), one.begin(), one.end());
++                }
++            }
++            rule->prelude = std::move(all);
++            parse_style_rule(rule, baseurl, doc, media, layer);
++        }
++    }
++
+     void css::append_unlayered(const css& other)
+     {
+         m_selectors.reserve(m_selectors.size() + other.m_selectors.size());
