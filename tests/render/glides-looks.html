@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset="utf-8"><title>transitions of corners and shadows on their way</title>
+<!-- So long that nothing moves while it is measured, and begun half way: the numbers are Chrome's. -->
+<style>body{margin:0;font:16px serif}
+div{width:80px;height:40px;transition:none 1000s linear -500s}
+#r{border-radius:0;transition-property:border-radius}#r.x{border-radius:20px 10px}
+#e{border-radius:10px / 4px;transition-property:border-top-left-radius}#e.x{border-radius:30px / 8px}
+#p{border-radius:10%;transition-property:all}#p.x{border-radius:50%}
+#u{border-radius:10px;transition-property:all}#u.x{border-radius:50%}
+#s{box-shadow:none;transition-property:box-shadow}#s.x{box-shadow:2px 4px 10px 6px rgb(200,100,0)}
+#t{box-shadow:0 0 4px #000,1px 1px 0 red;transition-property:all}#t.x{box-shadow:10px -10px 8px 2px #fff}
+#i{box-shadow:inset 0 0 4px #000;transition-property:all}#i.x{box-shadow:0 0 8px #000}
+#n{box-shadow:inset 0 0 4px rgb(10,20,30);transition-property:all}#n.x{box-shadow:inset 0 6px 8px rgb(110,120,130)}
+#c{color:rgb(0,0,0);box-shadow:0 0 4px;transition-property:all}#c.x{color:rgb(100,200,50)}
+section{width:400px}i{display:block;height:5px;width:100px;transition:all 1000s linear -500s}#q.x{width:50%;margin-left:10%}#z{width:calc(50% - 20px);max-width:90%}#z.x{width:calc(10% + 20px);max-width:300px}
+#b{border:0 solid red;border-radius:0;transition-property:border}#b.x{border-radius:10px}
+#o{border-radius:20px;box-shadow:0 0 10px #000;transition-property:all;transition-timing-function:cubic-bezier(.5,-3,.5,-3)}#o.x{border-radius:22px;box-shadow:0 0 12px #000}</style>
+<div id=r></div><div id=e></div><div id=p></div><div id=u></div><div id=s></div><div id=t></div><div id=i></div><div id=n></div><div id=c></div><div id=b></div><div id=o></div><section><i id=q></i><i id=z></i></section>
+<script>
+const $=(i)=>document.getElementById(i),seen=[],cs=(i,p)=>getComputedStyle($(i))[p];
+for(const t of ['run','start','end','cancel'])document.addEventListener('transition'+t,e=>seen.push(e.target.id+' '+t+' '+e.propertyName));
+requestAnimationFrame(()=>requestAnimationFrame(()=>{
+ const all=()=>{for(const e of document.querySelectorAll('div'))console.log(e.id,'|',cs(e.id,'borderRadius'),'|',cs(e.id,'borderTopLeftRadius'),'|',cs(e.id,'boxShadow'));
+  for(const i of ['q','z']){const b=$(i).getBoundingClientRect();console.log(i,b.left,b.width,cs(i,'maxWidth'))}};
+ all();for(const e of document.querySelectorAll('div,i'))e.className='x';all();
+ $('z').className='';$('z').style.width='200px';console.log('elsewhere',$('z').offsetWidth);$('r').className='';console.log('back',cs('r','borderRadius'));
+ $('s').style.transition='none';console.log('stopped',cs('s','boxShadow'));
+ setTimeout(()=>{for(const l of seen.sort())console.log(l)},100)}));
+</script>

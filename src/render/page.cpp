@@ -983,7 +983,8 @@ class View : public litehtml::document_container {
                     if (look != nullptr) {
                         const auto own = el->css().own_look(look->first);
                         if (!litehtml::css_properties::look_between(look->first, look->second, own, 0.5) || look->second == own ||
-                            std::abs(look->second.length.val() - own.length.val()) + (look->first < litehtml::css_properties::look_colours ? 0 : 1) < 0.02) continue;
+                            (look->first < litehtml::css_properties::look_colours && !look->second.length.computed() && !own.length.computed() &&
+                             look->second.length.units() == own.length.units() && std::abs(look->second.length.val() - own.length.val()) < 0.02)) continue;
                         // Turned round on its way it takes as long as it took to get there.
                         if (old && old->look >= 0 && !old->jumps && old->back == own) {
                             const Moment at = moment(old->timing, now - old->began);
@@ -1225,8 +1226,9 @@ class View : public litehtml::document_container {
     static bool part_of(const char *prop, const std::string &of) {
         const std::string p = prop;
         const bool begins = p.size() > of.size() && p.compare(0, of.size(), of) == 0 && p[of.size()] == '-';
-        if (of == "margin" || of == "padding" || of == "background" || of == "border" || of == "border-left" || of == "border-right" || of == "border-top" || of == "border-bottom") return begins;
-        if (of == "border-color") return p.rfind("border-", 0) == 0;
+        if (of == "margin" || of == "padding" || of == "background" || of == "border" || of == "border-left" || of == "border-right" || of == "border-top" || of == "border-bottom") return begins && p.find("-radius") == std::string::npos;
+        if (of == "border-color") return p.rfind("border-", 0) == 0 && p.find("-color") != std::string::npos;
+        if (of == "border-radius") return p.size() > 7 && p.compare(p.size() - 7, 7, "-radius") == 0;
         if (of == "inset") return p == "left" || p == "right" || p == "top" || p == "bottom";
         return false;
     }
@@ -1673,6 +1675,7 @@ class View : public litehtml::document_container {
         };
         auto length = [&](const litehtml::css_length &l, const char *word_for_none) {
             if (l.is_predefined()) return std::string(word_for_none);
+            if (double share, pixels; l.is_expression() && l.sum_of(share, pixels)) return pixels < 0 ? "calc(" + number(share) + "% - " + px(-pixels) + ")" : "calc(" + number(share) + "% + " + px(pixels) + ")";
             if (l.units() == litehtml::css_units_percentage) return number(l.val()) + "%";
             return px(l.val());
         };
@@ -1740,10 +1743,28 @@ class View : public litehtml::document_container {
         four("border-", "-width", {line(b.top), line(b.right), line(b.bottom), line(b.left)}, "border-width");
         four("border-", "-style", {style(b.top), style(b.right), style(b.bottom), style(b.left)}, "border-style");
         four("border-", "-color", {color(b.top.color), color(b.right.color), color(b.bottom.color), color(b.left.color)}, "border-color");
-        set("border-top-left-radius", length(b.radius.top_left_x, "0px"));
-        set("border-top-right-radius", length(b.radius.top_right_x, "0px"));
-        set("border-bottom-right-radius", length(b.radius.bottom_right_x, "0px"));
-        set("border-bottom-left-radius", length(b.radius.bottom_left_x, "0px"));
+        {
+            const auto &r = b.radius;
+            const std::array<std::pair<std::string, std::string>, 4> corners{{{length(r.top_left_x, "0px"), length(r.top_left_y, "0px")}, {length(r.top_right_x, "0px"), length(r.top_right_y, "0px")},
+                                                                              {length(r.bottom_right_x, "0px"), length(r.bottom_right_y, "0px")}, {length(r.bottom_left_x, "0px"), length(r.bottom_left_y, "0px")}}};
+            const char *names[] = {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"};
+            for (size_t i = 0; i < 4; ++i) set(names[i], corners[i].first == corners[i].second ? corners[i].first : corners[i].first + " " + corners[i].second);
+            const auto few = [](const std::string &v0, const std::string &v1, const std::string &v2, const std::string &v3) {
+                std::string all = v0;
+                if (v1 != v3) all += " " + v1 + " " + v2 + " " + v3;
+                else if (v0 != v2) all += " " + v1 + " " + v2;
+                else if (v0 != v1) all += " " + v1;
+                return all;
+            };
+            const std::string across = few(corners[0].first, corners[1].first, corners[2].first, corners[3].first), down = few(corners[0].second, corners[1].second, corners[2].second, corners[3].second);
+            set("border-radius", across == down ? across : across + " / " + down);
+        }
+        {
+            std::string all;
+            for (const auto &s : c.get_box_shadows())
+                all += (all.empty() ? "" : ", ") + color(s.color) + " " + px(s.x.val()) + " " + px(s.y.val()) + " " + px(s.blur.val()) + " " + px(s.spread.val()) + (s.inset ? " inset" : "");
+            set("box-shadow", all.empty() ? "none" : all);
+        }
         const auto &at = c.get_offsets();
         set("top", length(at.top, "auto"));
         set("right", length(at.right, "auto"));

@@ -255,11 +255,11 @@ moving elements' part of the display list is made again (`draw_again`). Other pr
 `@keyframes` are styled and laid out at every step.
 
 Transitions run for opacity, transform, lengths (width, height, their limits, offsets, margins, paddings), the
-colours of text, background and borders, and visibility (`css_properties::look_names`). An element shows a value on the way
+colours of text, background and borders, visibility, corners and shadows (`css_properties::look_names`). An element shows a value on the way
 (`glide`) and keeps the style's own beside it. A step of a length costs a layout and a recording, one of a colour a
 recording, so they take a third of the time at most (`View::step_took`) and still end in time. More than 100 at once jump,
-as do text colours of large parts, and from pixels to percentages (Chrome mixes these). Not done: box-shadow, border-radius,
-font-size, flex-grow, grid tracks and the like, which change at once and send no events.
+as do text colours of large parts. Between pixels and percentages they are both on the way (`css_length::between`). Not done:
+font-size, border-width, flex-grow, grid tracks and the like, which change at once and send no events.
 
 What scripts move for each frame (another `transform` or `opacity` in the inline style, a second time within 250 ms:
 `View::slide`) is likewise only drawn elsewhere, and styled and laid out when it rests or anything else changes.

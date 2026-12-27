@@ -1,0 +1,367 @@
+Corners and shadows go to another value by and by in a transition, and lengths from pixels to percentages
+
+--- a/include/litehtml/box_shadow.h
++++ b/include/litehtml/box_shadow.h
+@@ -19,6 +19,7 @@
+         css_length spread;
+         web_color  color = web_color::current_color;
+         bool       inset = false;
++        bool       of_text = false; // its color is that of the text
+     };
+     using box_shadow_vector = std::vector<box_shadow>;
+ 
+--- a/include/litehtml/css_length.h
++++ b/include/litehtml/css_length.h
+@@ -53,6 +53,7 @@
+             }
+         }
+         static void release(extra* e);
++        bool        same_extra(const css_length& other) const;
+ 
+         const css_math_expression* expression() const
+         {
+@@ -104,8 +105,16 @@
+         {
+             return m_extra != nullptr;
+         }
+-        bool same(const css_length& other) const
++        // What it is made of, percent and pixels, if it is no more than a sum of these.
++        bool sum_of(double& percent, double& pixels) const;
++        // On the way from one to another; false if there is none.
++        static bool between(const css_length& a, const css_length& b, double part, bool non_negative, css_length& out);
++        bool        same(const css_length& other) const
+         {
++            if(m_extra && other.m_extra && m_extra != other.m_extra)
++            {
++                return same_extra(other);
++            }
+             return is_predefined() == other.is_predefined() && m_extra == other.m_extra &&
+                    (is_predefined() ? predef() == other.predef() : val() == other.val() && units() == other.units());
+         }
+--- a/include/litehtml/css_look.h
++++ b/include/litehtml/css_look.h
+@@ -1,8 +1,10 @@
+ #ifndef LITEHTML_CSS_LOOK_H
+ #define LITEHTML_CSS_LOOK_H
+ 
++#include "box_shadow.h"
+ #include "css_length.h"
+ #include "web_color.h"
++#include <algorithm>
+ #include <cstddef>
+ #include <utility>
+ #include <vector>
+@@ -12,13 +14,20 @@
+     // The value of a property that can go to another by and by (css_properties::look_names).
+     struct css_look
+     {
+-        css_length length;
+-        web_color  colour;
+-        int        word = 0; // visibility
++        css_length        length;
++        css_length        down; // of a corner: its other radius
++        web_color         colour;
++        int               word = 0; // visibility
++        box_shadow_vector shadows;
+ 
+         bool operator==(const css_look& other) const
+         {
+-            return length.same(other.length) && colour == other.colour && word == other.word;
++            const auto same = [](const box_shadow& a, const box_shadow& b) {
++                return a.x.same(b.x) && a.y.same(b.y) && a.blur.same(b.blur) && a.spread.same(b.spread) &&
++                       a.inset == b.inset && a.of_text == b.of_text && (a.of_text || a.color == b.color);
++            };
++            return length.same(other.length) && down.same(other.down) && colour == other.colour && word == other.word &&
++                   std::equal(shadows.begin(), shadows.end(), other.shadows.begin(), other.shadows.end(), same);
+         }
+     };
+     using css_looks = std::vector<std::pair<size_t, css_look>>;
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -85,11 +85,15 @@
+             "margin-left", "margin-right", "margin-top", "margin-bottom",
+             "padding-left", "padding-right", "padding-top", "padding-bottom",
+             "background-color", "border-left-color", "border-right-color", "border-top-color", "border-bottom-color",
+-            "color", "visibility"};
++            "color", "visibility",
++            "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
++            "box-shadow"};
+         static constexpr size_t look_colours    = 18; // the first that is one; those before are lengths
+         static constexpr size_t look_color      = 23;
+         static constexpr size_t look_visibility = 24;
+-        static constexpr size_t look_count      = 25;
++        static constexpr size_t look_corners    = 25;
++        static constexpr size_t look_shadow     = 29;
++        static constexpr size_t look_count      = 30;
+         look own_look(size_t i) const // the style's, whatever is shown
+         {
+             return m_gliding ? m_gliding->own[i] : look_at(i);
+@@ -115,6 +119,7 @@
+         void                     show_looks();
+         const css_length*        look_length(size_t i) const;
+         const web_color*         look_colour(size_t i) const;
++        std::pair<css_length*, css_length*> look_corner(size_t i);
+         float                   m_own_opacity = 1.0f; // the style's
+         length_vector           m_own_transform;
+         bool                    m_computed = false;
+--- a/src/css_length.cpp
++++ b/src/css_length.cpp
+@@ -53,6 +53,13 @@
+                                [](const auto& arg) { return arg && arg->has_nonzero_percentage(); });
+         }
+ 
++        // Nothing but sums and products: so much of its basis and so many pixels.
++        bool straight() const
++        {
++            return ((op != minimum && op != maximum && op != clamp) || !has_nonzero_percentage()) &&
++                   std::all_of(args.begin(), args.end(), [](const auto& arg) { return !arg || arg->straight(); });
++        }
++
+         std::string to_string() const
+         {
+             if(op == literal)
+@@ -636,6 +643,80 @@
+         return false;
+     }
+ 
++    bool css_length::same_extra(const css_length& other) const
++    {
++        return m_is_predefined == other.m_is_predefined && m_units == other.m_units &&
++               m_non_negative == other.m_non_negative && to_string() == other.to_string();
++    }
++
++    bool css_length::sum_of(double& percent, double& pixels) const
++    {
++        if(m_is_predefined)
++        {
++            return false;
++        }
++        if(!expression())
++        {
++            const bool share = m_units == css_units_percentage;
++            percent          = share ? m_value : 0;
++            pixels           = share ? 0 : m_value;
++            return share || m_units == css_units_px || std::fpclassify(m_value) == FP_ZERO;
++        }
++        if(m_units != css_units_px || expression()->needs_conversion || !expression()->straight())
++        {
++            return false;
++        }
++        pixels  = expression()->evaluate(0);
++        percent = expression()->evaluate(100) - pixels;
++        return std::isfinite(pixels) && std::isfinite(percent);
++    }
++
++    bool css_length::between(const css_length& a, const css_length& b, double part, bool non_negative, css_length& out)
++    {
++        double percent, pixels, percent_to, pixels_to;
++        if(a.sum_of(percent, pixels) && b.sum_of(percent_to, pixels_to))
++        {
++            const bool any_percent = std::fpclassify(percent) != FP_ZERO || std::fpclassify(percent_to) != FP_ZERO;
++            const bool any_pixels  = std::fpclassify(pixels) != FP_ZERO || std::fpclassify(pixels_to) != FP_ZERO;
++            percent += (percent_to - percent) * part;
++            pixels  += (pixels_to - pixels) * part;
++            if(!any_percent || !any_pixels)
++            {
++                const double value = any_percent ? percent : pixels;
++                out.set_value(static_cast<float>(non_negative ? std::max(value, 0.0) : value),
++                              any_percent ? css_units_percentage : css_units_px);
++                return true;
++            }
++            const auto literal = [](double value, css_units unit) {
++                auto node          = litehtml::make_shared<math>();
++                node->value        = value;
++                node->unit         = unit;
++                node->length_power = 1;
++                node->percentage   = unit == css_units_percentage;
++                return node;
++            };
++            auto node          = litehtml::make_shared<math>();
++            node->op           = math::sum;
++            node->length_power = 1;
++            node->percentage   = true;
++            node->tree_depth   = 1;
++            node->args         = {literal(percent, css_units_percentage), literal(pixels, css_units_px)};
++            out.set_value(0, css_units_px);
++            out.m_extra             = new extra;
++            out.m_extra->expression = std::move(node);
++            out.m_non_negative      = non_negative;
++            return true;
++        }
++        // (numbers, and other units not yet pixels)
++        if(a.m_is_predefined || b.m_is_predefined || a.m_extra || b.m_extra || a.m_units != b.m_units)
++        {
++            return false;
++        }
++        const double value = a.m_value + (b.m_value - a.m_value) * part;
++        out.set_value(static_cast<float>(non_negative ? std::max(value, 0.0) : value), a.units());
++        return true;
++    }
++
+     std::string css_length::to_string() const
+     {
+         if(fit_content_argument())
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -658,6 +658,24 @@
+     return i >= look_colours && i < look_visibility ? all[i - look_colours] : nullptr;
+ }
+ 
++std::pair<litehtml::css_length*, litehtml::css_length*> litehtml::css_properties::look_corner(size_t i)
++{
++    auto& r = m_css_borders.radius;
++    switch(i - look_corners)
++    {
++    case 0:
++        return {&r.top_left_x, &r.top_left_y};
++    case 1:
++        return {&r.top_right_x, &r.top_right_y};
++    case 2:
++        return {&r.bottom_right_x, &r.bottom_right_y};
++    case 3:
++        return {&r.bottom_left_x, &r.bottom_left_y};
++    default:
++        return {nullptr, nullptr};
++    }
++}
++
+ litehtml::css_properties::look litehtml::css_properties::look_at(size_t i) const
+ {
+     look out;
+@@ -667,6 +685,13 @@
+     } else if(const auto* colour = look_colour(i))
+     {
+         out.colour = *colour;
++    } else if(const auto corner = const_cast<css_properties*>(this)->look_corner(i); corner.first)
++    {
++        out.length = *corner.first;
++        out.down   = *corner.second;
++    } else if(i == look_shadow)
++    {
++        out.shadows = m_box_shadows;
+     } else
+     {
+         out.word = m_visibility;
+@@ -682,6 +707,13 @@
+     } else if(const auto* colour = look_colour(i))
+     {
+         *const_cast<web_color*>(colour) = to.colour;
++    } else if(const auto corner = look_corner(i); corner.first)
++    {
++        *corner.first  = to.length;
++        *corner.second = to.down;
++    } else if(i == look_shadow)
++    {
++        m_box_shadows = to.shadows;
+     } else
+     {
+         m_visibility = static_cast<visibility>(to.word);
+@@ -705,6 +737,13 @@
+     {
+         set_look(i, now);
+     }
++    for(auto& shadow : m_box_shadows)
++    {
++        if(shadow.of_text)
++        {
++            shadow.color = m_color;
++        }
++    }
+ }
+ 
+ bool litehtml::css_properties::glide(looks shown)
+@@ -749,36 +788,65 @@
+ litehtml::css_properties::look_between(size_t i, const look& from, const look& to, double part)
+ {
+     look out = to;
++    // (least: there is no such thing as less than nothing of some)
++    const auto length = [part](const css_length& a, const css_length& b, bool least, css_length& mid) {
++        return css_length::between(a, b, part, least, mid);
++    };
++    // (mixed as much as they are seen)
++    const auto between = [part](const web_color& a, const web_color& b) {
++        const double alpha = std::clamp(a.alpha + (b.alpha - a.alpha) * part, 0.0, 255.0);
++        const auto   mixed = [&](byte x, byte y) {
++            const double v = x * double(a.alpha) + (y * double(b.alpha) - x * double(a.alpha)) * part;
++            return static_cast<byte>(std::lround(alpha <= 0 ? 0.0 : std::clamp(v / alpha, 0.0, 255.0)));
++        };
++        return web_color(mixed(a.red, b.red), mixed(a.green, b.green), mixed(a.blue, b.blue),
++                         static_cast<byte>(std::lround(alpha)));
++    };
+     if(i < look_colours)
+     {
+-        const css_length &a = from.length, &b = to.length;
+-        if(a.is_predefined() || b.is_predefined() || a.computed() || b.computed() ||
+-           (a.units() != b.units() && a.val() != 0 && b.val() != 0))
++        if(!length(from.length, to.length, i < 6 || i >= 14, out.length))
+         {
+             return std::nullopt;
+         }
+-        const css_units units = a.val() != 0 ? a.units() : b.units();
+-        auto            value = static_cast<float>(a.val() + (b.val() - a.val()) * part);
+-        if(i < 6 || i >= 14) // (no such thing as less than nothing)
++    } else if(i < look_visibility)
++    {
++        if(from.colour.is_current_color || to.colour.is_current_color)
+         {
+-            value = std::max(value, 0.0f);
++            return std::nullopt;
+         }
+-        out.length.set_value(value, units);
+-    } else if(i < look_visibility)
++        out.colour = between(from.colour, to.colour);
++    } else if(i >= look_corners && i < look_shadow)
+     {
+-        const web_color &a = from.colour, &b = to.colour;
+-        if(a.is_current_color || b.is_current_color)
++        if(!length(from.length, to.length, true, out.length) || !length(from.down, to.down, true, out.down))
+         {
+             return std::nullopt;
+         }
+-        // (mixed as much as they are seen)
+-        const double alpha = std::clamp(a.alpha + (b.alpha - a.alpha) * part, 0.0, 255.0);
+-        const auto   mixed = [&](byte x, byte y) {
+-            const double v = x * double(a.alpha) + (y * double(b.alpha) - x * double(a.alpha)) * part;
+-            return static_cast<byte>(std::lround(alpha <= 0 ? 0.0 : std::clamp(v / alpha, 0.0, 255.0)));
+-        };
+-        out.colour = web_color(mixed(a.red, b.red), mixed(a.green, b.green), mixed(a.blue, b.blue),
+-                               static_cast<byte>(std::lround(alpha)));
++    } else if(i == look_shadow)
++    {
++        // One by one; the longer list's others come out of nothing, or go there.
++        out.shadows.clear();
++        for(size_t n = 0; n < std::max(from.shadows.size(), to.shadows.size()); n++)
++        {
++            box_shadow none;
++            none.color     = web_color(0, 0, 0, 0);
++            box_shadow a   = n < from.shadows.size() ? from.shadows[n] : none;
++            box_shadow b   = n < to.shadows.size() ? to.shadows[n] : none;
++            const bool both = n < from.shadows.size() && n < to.shadows.size();
++            if(both && a.inset != b.inset)
++            {
++                return std::nullopt;
++            }
++            box_shadow mid;
++            mid.inset   = n < to.shadows.size() ? b.inset : a.inset;
++            mid.of_text = both && a.of_text && b.of_text;
++            mid.color   = mid.of_text ? b.color : between(a.color, b.color);
++            if(!length(a.x, b.x, false, mid.x) || !length(a.y, b.y, false, mid.y) ||
++               !length(a.blur, b.blur, true, mid.blur) || !length(a.spread, b.spread, false, mid.spread))
++            {
++                return std::nullopt;
++            }
++            out.shadows.push_back(mid);
++        }
+     } else
+     {
+         if(from.word != visibility_visible && to.word != visibility_visible)
+@@ -835,7 +903,8 @@
+         {
+             shadow.blur = 0;
+         }
+-        shadow.color = shadow.color.resolved(m_color);
++        shadow.of_text = shadow.color.is_current_color && shadow.color.alpha == 255;
++        shadow.color   = shadow.color.resolved(m_color);
+         m_box_shadows.push_back(shadow);
+     }
+ }
