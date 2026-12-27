@@ -1,0 +1,72 @@
+An anonymous box is hidden and shown with the element it is in.
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -406,9 +406,14 @@
+         // was regenerated.
+         bool resolve_generated_quotes();
+         std::vector<litehtml::weak_ptr<element>> m_quoting; // whose content has had a quote keyword
+-        uint32_t                            m_quote_walk = 0;
++        uint32_t                            m_quote_walk         = 0;
++        bool                                m_visibility_changed = false; // of an element with boxes
+         std::vector<litehtml::weak_ptr<element>> m_scroll_boxes;
+       public:
++        void visibility_changed()
++        {
++            m_visibility_changed = true;
++        }
+         void uses_quotes(const litehtml::shared_ptr<element>& el);
+         // Whose boxes scroll what is in them, as of the last layout.
+         std::vector<litehtml::weak_ptr<element>>& scroll_boxes()
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -284,7 +284,8 @@
+         {
+             for(render_item* item = this; item; item = item->m_parent.lock().get())
+             {
+-                item->m_settled = 0;
++                item->m_settled      = 0;
++                item->m_paints_known = 0;
+             }
+         }
+         void forget_layout()
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -2251,10 +2251,11 @@
+             update.render_tree_changed = true;
+             update.render_tree_places.clear();
+         }
+-        if(update.layout_changed && !update.render_tree_changed)
++        if((update.layout_changed || m_visibility_changed) && !update.render_tree_changed)
+         {
+             restyle_anonymous(update);
+         }
++        m_visibility_changed = false;
+         if(update.render_tree_changed || update.layout_changed)
+         {
+             // The cached intrinsic sizes and the layout feature flags describe the old styles.
+@@ -2746,7 +2747,11 @@
+             if(update.render_tree_changed || update.layout_changed)
+             {
+                 invalidate_layout(update.changed_elements);
++            }
++            if(update.render_tree_changed || update.layout_changed || m_visibility_changed)
++            {
+                 restyle_anonymous(update); // (those outside what is built again)
++                m_visibility_changed = false;
+             }
+             if(update.render_tree_changed)
+             {
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -493,8 +493,9 @@
+ 
+         const auto seen = m_css->get_visibility();
+         m_css->compute(this, doc);
+-        if(m_css->get_visibility() != seen)
++        if(m_css->get_visibility() != seen && !m_renders.empty())
+         {
++            doc->visibility_changed();
+             for(const auto& weak : m_renders)
+             {
+                 if(const auto item = weak.lock())
