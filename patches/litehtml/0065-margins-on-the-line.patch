@@ -1,0 +1,65 @@
+Pictures, textareas and inline blocks that hide what overflows stand on their line with their bottom margin.
+
+--- a/include/litehtml/master_css.h
++++ b/include/litehtml/master_css.h
+@@ -572,7 +572,6 @@
+ 	border-radius: 3px;
+ 	background-color: #fff;
+ 	color: #000;
+-	vertical-align: top;
+ 	cursor: text;
+ }
+ 
+--- a/src/line_box.cpp
++++ b/src/line_box.cpp
+@@ -3,6 +3,8 @@
+ #include "perf.h"
+ #include "element.h"
+ #include "render_item.h"
++#include "render_image.h"
++#include <typeinfo>
+ #include "types.h"
+ #include <algorithm>
+ #include <vector>
+@@ -262,6 +264,23 @@
+     }
+ }
+ 
++namespace
++{
++    // Pictures, and inline blocks with no lines or that hide what overflows, stand on the line with their margin
++    // (CSS 2.1 10.8.1); as flex items they do not.
++    litehtml::pixel_t baseline_on_line(const litehtml::shared_ptr<litehtml::render_item>& el)
++    {
++        using namespace litehtml;
++        const bool picture = typeid(*el) == typeid(render_item_image) || el->src_el()->tag() == _textarea_;
++        const bool block   = el->css().get_display() == display_inline_block && !el->src_el()->is_replaced();
++        if(picture || (block && (el->css().get_overflow_x() != overflow_visible || el->css().get_overflow_y() != overflow_visible)))
++        {
++            return el->height();
++        }
++        return el->get_last_baseline();
++    }
++} // namespace
++
+ std::vector<litehtml::line_box_item> litehtml::line_box::finish(bool                            last_box,
+                                                                 const containing_block_context& containing_block_size)
+ {
+@@ -524,7 +543,7 @@
+         }
+         if(!ignore)
+         {
+-            lbi.pos().y = bl - lbi.get_el()->get_last_baseline() + content_offset;
++            lbi.pos().y = bl - baseline_on_line(lbi.get_el()) + content_offset;
+         }
+ 
+         const bool is_break = lbi.get_el()->src_el()->is_break();
+@@ -656,7 +675,7 @@
+         if(current_context.start_item)
+         {
+             lbi.pos().y =
+-                current_context.baseline - lbi.get_el()->get_last_baseline() + lbi.get_el()->content_offset_top();
++                current_context.baseline - baseline_on_line(lbi.get_el()) + lbi.get_el()->content_offset_top();
+         } else if(is_one_of(lbi.get_el()->css().get_vertical_align(), va_top, va_bottom) &&
+                   type == line_box_item::type_text_part)
+         {

@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset=utf-8><body style="margin:10px;font:16px/20px Arial"><style>.i{width:60px;height:40px;margin:4px 4px 7px}b{display:inline-block;width:30px;background:#ccc;font-weight:400}</style>
+<div><svg class=i></svg><img class=i src="logo.png"><img src="logo.png" width=60 height=60><span>x</span></div>
+<div><svg class=i></svg><img src="logo.png" width=60 height=60></div>
+<div><img class=i src="logo.png"><b style="height:60px"></b></div>
+<div><b style="height:30px;margin-bottom:9px"></b><span>x</span></div>
+<div><b style="margin-bottom:9px">a<br>b</b><span>x</span></div>
+<div><b style="margin-bottom:9px;overflow:hidden">a<br>b</b><span>x</span></div>
+<div><b style="margin-bottom:9px;overflow:auto">ab</b><span>x</span></div>
+<div><b style="margin-bottom:9px;display:inline-flex">ab</b><span>x</span></div>
+<div><b style="margin-bottom:9px"><img src="logo.png" width=20 height=20 style="margin-bottom:5px"></b><span>x</span></div>
+<div style="display:flex;align-items:baseline"><img src="logo.png" width=20 height=20 style="margin-bottom:5px"><span>x</span></div>
+<div><video class=i></video><span>x</span></div><div><canvas class=i></canvas><span>x</span></div><div><iframe class=i style="border:0"></iframe><span>x</span></div>
+<div><input style="margin:5px;height:20px;box-sizing:border-box"><span>x</span></div><div><input type=checkbox style="margin:5px"><span>x</span></div><div><textarea style="margin:5px;height:36px;box-sizing:border-box"></textarea><span>x</span></div>
+<div><button style="margin:5px">ok</button><span>x</span></div>
+<script>onload=()=>document.querySelectorAll('div').forEach((d,i)=>console.log(i,d.children[0].tagName,Math.round(d.getBoundingClientRect().height),[...d.children].map(c=>Math.round(c.getBoundingClientRect().top-d.getBoundingClientRect().top)).join(' ')))</script>
