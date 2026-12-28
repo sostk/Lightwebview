@@ -5555,9 +5555,23 @@ static void put_utf8(std::string &out, char32_t c) {
     else out += static_cast<char>(0xF0 | (c >> 18)), more(12), more(6), more(0);
 }
 
+// Characters that only say how others go together: joiners, marks of direction, soft hyphens.
+static bool unseen(char32_t c) {
+    return c == 0xAD || c == 0x34F || c == 0x61C || (c >= 0x180B && c <= 0x180F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
+           (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || (c >= 0xE0000 && c < 0xE1000);
+}
+
 template <class Fn>
 void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
     if (text.empty()) return;
+    if (std::any_of(text.begin(), text.end(), [](char c) { return static_cast<unsigned char>(c) >= 0xC2; })) {
+        bool any = false;
+        std::string rest;
+        for (size_t at = 0, from = 0; at < text.size(); from = at)
+            if (unseen(next_char(text, at))) any = true;
+            else rest.append(text.substr(from, at - from));
+        if (any) return each_run(e, std::string_view(rest), fn);
+    }
     if (e.parts.empty()) {
         fn(-1, text);
         return;
@@ -5592,7 +5606,7 @@ void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
     for (size_t at = 0; at < text.size();) {
         const size_t start = at;
         const char32_t c = next_char(text, at);
-        const bool joins = in != -2 && ((c >= 0x200B && c <= 0x200F) || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x300 && c < 0x370));
+        const bool joins = in != -2 && c >= 0x300 && c < 0x370;
         const int part = joins ? in : part_for(e, c);
         if (part == in) continue;
         if (in != -2) joined(in, text.substr(from, start - from));
