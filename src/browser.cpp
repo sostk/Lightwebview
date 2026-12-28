@@ -3267,9 +3267,9 @@ void Browser::Impl::run_script(Frame *f, lxb_dom_node_t *script) {
         eval(f, code, name);
     }
     if (f->ctx == nullptr) return;  // the script navigated its own frame away (not possible synchronously)
+    run_jobs();  // (for which document.currentScript is still this one)
     f->current_script = previous;
-    run_jobs();
-    if (external) {
+    if (f->ctx != nullptr && external) {
         JSValue el = wrap(f, script);
         fire(f, el, "load");
         JS_FreeValue(f->ctx, el);

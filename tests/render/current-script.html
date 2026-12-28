@@ -1,0 +1,5 @@
+<!DOCTYPE html><meta charset="utf-8"><title>document.currentScript</title>
+<script id=one>const L=(...a)=>console.log(...a),c=()=>document.currentScript&&document.currentScript.id;L('runs',c());Promise.resolve().then(()=>L('then',c())).then(()=>L('and then',c()));queueMicrotask(()=>L('microtask',c()));
+(async()=>{L('async',c());await 0;L('after await',c())})();</script>
+<script id=two>L('second',c());const s=document.createElement('script');s.id='in';s.textContent="L('put in',c());Promise.resolve().then(()=>L('its then',c()))";document.head.append(s);L('back',c());Promise.resolve().then(()=>L('last then',c()));L(undefined,null)</script>
+<script id=mod type=module>L('module',c());await 0;L('module later',c())</script>
