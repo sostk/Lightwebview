@@ -125,6 +125,8 @@ void read_face(const std::string &block, const std::function<std::string(const s
                 std::replace(to.begin(), to.end(), '?', 'f');
                 f.ranges.emplace_back(static_cast<uint32_t>(std::strtoul(from.c_str(), nullptr, 16)), static_cast<uint32_t>(std::strtoul(to.c_str(), nullptr, 16)));
             }
+        } else if (name == "font-display") {
+            f.block = low == "block";
         } else if (name == "size-adjust") {
             if (auto v = percent(); v && *v > 0) f.size_adjust = *v;
         } else if (name == "ascent-override") {

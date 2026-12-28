@@ -165,8 +165,9 @@ or stop the page when a URL it wants appears.
   variable font's weight applied, CFF curves made quadratic, composites taken apart. stb_truetype, which the kit draws with,
   checks nothing, so nothing of the file itself reaches it. `tests/fuzz/run.sh` damages fonts under the sanitizers. Kerning
   (GPOS pairs, or an old `kern` table) becomes a plain `kern` table for Latin, Greek and Cyrillic; the optical size axis
-  follows the font size, in steps that share a font. Not yet: kerning with a space (words are
-  measured one by one), ligatures, axes other than these two, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
+  follows the font size, in steps that share a font. Ligatures (GSUB: "fi", and icon fonts that spell an icon's name) get a
+  character of their own in the made font, and `each_run` puts it in the text's place. Not yet: kerning with a space (words are
+  measured one by one), axes other than these two, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
   Letters are placed one by one, as the layout measured them: the kit draws at whole pixel sizes.
 
 Not yet: text selection, seeking from the media controls,

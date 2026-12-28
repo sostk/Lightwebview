@@ -1,0 +1,6 @@
+<!DOCTYPE html><meta charset=utf-8><style>
+@font-face{font-family:sym;src:url(fonts/symbols.woff2);font-display:block}
+span{white-space:nowrap;font:24px/1 sym}</style>
+<p><span>home</span> <span style="font-size:40px">settings</span> <span>expand_more</span> <span class=b></span> <span>homehome</span> <span>hom</span></p>
+<style>.b::before{content:"home"}</style>
+<script>setTimeout(()=>document.querySelectorAll('span').forEach((e,i)=>console.log(i,e.textContent,i<5?Math.round(e.getBoundingClientRect().width):e.getBoundingClientRect().width>30)),1500)</script>

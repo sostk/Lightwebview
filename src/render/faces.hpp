@@ -21,6 +21,7 @@ struct FaceRule {
         std::string url, local;  // one of them; local in lower case
     };
     std::vector<Source> sources;
+    bool block = false;  // font-display: block: text is not seen until it is here
     float size_adjust = 1;
     std::optional<float> ascent, descent, line_gap;  // the overrides, in ems
 

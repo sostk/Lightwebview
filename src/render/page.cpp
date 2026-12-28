@@ -292,6 +292,7 @@ struct Page::Impl {
         int weight = 400;
         bool slant = false, thicken = false;  // the family has no italic, no bold: made up
         int handle = 0;                       // 0: not there (yet)
+        std::shared_ptr<const Ligatures> ligatures;  // of the file, once it is here
     };
     struct FontEntry {
         int handle;
@@ -313,7 +314,7 @@ struct Page::Impl {
         Frame *asked_by = nullptr;
         uint64_t asked_gen = 0;
         FontBytes file;     // unpacked; kept while other weights may be made of it
-        FontAxes axes;
+        FontTraits traits;
         // The app's, by weight and optical size (0: not variable) and slant; 0: being made, -1: cannot be.
         struct Face {
             int weight = 0, size = 0;
@@ -324,12 +325,12 @@ struct Page::Impl {
         // Sizes near each other share a font.
         Face face(int weight, float size, bool slant) const {
             float at = 0;
-            if (axes.size_high > axes.size_low) {
-                at = std::clamp(size, axes.size_low, axes.size_high);
-                at = at <= 24 ? std::round(at / 2) * 2 : std::exp2(std::round(std::log2(at) * 5) / 5);
-                at = std::clamp(at, axes.size_low, axes.size_high);
+            if (traits.size_high > traits.size_low) {
+                at = std::clamp(size, traits.size_low, traits.size_high);
+                at = at <= 40 ? std::round(at / 2) * 2 : std::exp2(std::round(std::log2(at) * 5) / 5);
+                at = std::clamp(at, traits.size_low, traits.size_high);
             }
-            return {axes.weight ? weight : 0, static_cast<int>(std::lround(at)), slant};
+            return {traits.weight ? weight : 0, static_cast<int>(std::lround(at)), slant};
         }
     };
     std::map<std::string, WebFont> web_fonts;
@@ -340,7 +341,7 @@ struct Page::Impl {
     void load_font(Frame *f, const FontPart &p);
     void make_face(const std::string &key, WebFont::Face face);
     void font_arrived();
-    int open_part(const FontPart &p, float size, FontInfo *info);
+    int open_part(FontPart &p, float size, FontInfo *info);
     int part_for(FontEntry &e, char32_t c);
     template <class Fn>
     void each_run(FontEntry &e, std::string_view text, Fn fn);  // fn(part or -1, piece of the text)
@@ -2172,10 +2173,11 @@ class View : public litehtml::document_container {
             op.box = Box{x, baseline, w, height};
             op.color = color;
             x += w;
-            // An icon whose font is on its way: nothing, not the box for a missing character.
+            // An icon whose font is on its way: nothing, not the box for a missing character, nor its name.
             size_t at = 0;
             const char32_t c = next_char(piece, at);
             if (part < 0 && c >= 0xE000 && c < 0xF900 && !e.parts.empty() && page_.fonts_pending > 0) return;
+            if (part < 0 && page_.fonts_pending > 0 && std::any_of(e.parts.begin(), e.parts.end(), [&](const auto &p) { return p.rule.block && p.handle == 0 && p.rule.has(c); })) return;
             if (part >= 0 && e.parts[part].thicken) {
                 Op again = op;
                 again.box.x += std::max(0.6f, e.size / 28);
@@ -5419,17 +5421,17 @@ void Page::Impl::load_font(Frame *f, const FontPart &p) {
     auto take = [this, still, key, part, f](std::string body) {
         b.work([this, browser = &b, still, key, part, f, body = std::move(body)] {
             std::string why;
-            FontAxes axes;
+            FontTraits traits;
             const FontBytes file = unpack_font(body, &why);
-            const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), 16, part.slant, &axes, &why) : nullptr;
-            browser->enqueue([this, still, key, part, f, file, face, axes, why] {
+            const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), 16, part.slant, &traits, &why) : nullptr;
+            browser->enqueue([this, still, key, part, f, file, face, traits, why] {
                 if (still.expired()) return;
                 WebFont &w = web_fonts[key];
                 --fonts_pending;
                 const int id = face ? fonts.add(face) : 0;
                 if (id > 0) {
                     w.state = WebFont::State::Ready;
-                    w.axes = axes;
+                    w.traits = traits;
                     w.file = file;
                     w.faces[w.face(part.weight, 16, part.slant)] = id;
                     font_arrived();
@@ -5479,7 +5481,7 @@ void Page::Impl::font_arrived() {
 }
 
 // The app's handle for a face at a size, or 0 while it is not there.
-int Page::Impl::open_part(const FontPart &p, float size, FontInfo *info) {
+int Page::Impl::open_part(FontPart &p, float size, FontInfo *info) {
     const std::string key = p.rule.source_key();
     auto it = web_fonts.find(key);
     if (it == web_fonts.end() || it->second.state != WebFont::State::Ready) return 0;
@@ -5503,6 +5505,7 @@ int Page::Impl::open_part(const FontPart &p, float size, FontInfo *info) {
         }
         if (face->second <= 0) return 0;
         handle = fonts.open_added(face->second, size, info);
+        p.ligatures = w.traits.ligatures;
     }
     if (handle > 0 && (p.rule.ascent || p.rule.descent || p.rule.line_gap)) {
         const float gap = p.rule.line_gap ? *p.rule.line_gap * size : info->height - info->ascent - info->descent;
@@ -5528,6 +5531,14 @@ int Page::Impl::part_for(FontEntry &e, char32_t c) {
     return -1;
 }
 
+static void put_utf8(std::string &out, char32_t c) {
+    const auto more = [&](int shift) { out += static_cast<char>(0x80 | ((c >> shift) & 0x3F)); };
+    if (c < 0x80) out += static_cast<char>(c);
+    else if (c < 0x800) out += static_cast<char>(0xC0 | (c >> 6)), more(0);
+    else if (c < 0x10000) out += static_cast<char>(0xE0 | (c >> 12)), more(6), more(0);
+    else out += static_cast<char>(0xF0 | (c >> 18)), more(12), more(6), more(0);
+}
+
 template <class Fn>
 void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
     if (text.empty()) return;
@@ -5535,6 +5546,31 @@ void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
         fn(-1, text);
         return;
     }
+    // The characters its font draws as one are one: "fi", or an icon's name.
+    const auto joined = [&](int part, std::string_view piece) {
+        const Ligatures *all = part >= 0 && e.spacing == 0 ? e.parts[static_cast<size_t>(part)].ligatures.get() : nullptr;
+        if (all == nullptr) return fn(part, piece);
+        std::string made;
+        size_t done = 0;
+        for (size_t at = 0; at < piece.size();) {
+            const size_t start = at;
+            const auto found = all->find(next_char(piece, at));
+            if (found == all->end()) continue;
+            for (const Ligature &one : found->second) {
+                size_t to = at;
+                size_t k = 0;
+                while (k < one.rest.size() && to < piece.size() && next_char(piece, to) == one.rest[k]) ++k;
+                if (k < one.rest.size()) continue;
+                made.append(piece.substr(done, start - done));
+                put_utf8(made, one.is);
+                done = at = to;
+                break;
+            }
+        }
+        if (done == 0) return fn(part, piece);
+        made.append(piece.substr(done));
+        fn(part, std::string_view(made));
+    };
     size_t from = 0;
     int in = -2;
     for (size_t at = 0; at < text.size();) {
@@ -5543,11 +5579,11 @@ void Page::Impl::each_run(FontEntry &e, std::string_view text, Fn fn) {
         const bool joins = in != -2 && ((c >= 0x200B && c <= 0x200F) || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x300 && c < 0x370));
         const int part = joins ? in : part_for(e, c);
         if (part == in) continue;
-        if (in != -2) fn(in, text.substr(from, start - from));
+        if (in != -2) joined(in, text.substr(from, start - from));
         in = part;
         from = start;
     }
-    fn(in, text.substr(from));
+    joined(in, text.substr(from));
 }
 
 float Page::Impl::text_width(FontEntry &e, std::string_view text) {
