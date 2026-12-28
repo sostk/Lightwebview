@@ -1,0 +1,22 @@
+The opacity of ::placeholder.
+
+--- a/src/el_input.cpp
++++ b/src/el_input.cpp
+@@ -634,6 +634,7 @@
+                 font = placeholder_font;
+             }
+             color = m_placeholder_el->css().get_color();
++            color.alpha = static_cast<byte>(color.alpha * m_placeholder_el->css().get_opacity() + 0.5f);
+         }
+ 
+         auto text  = show_placeholder
+--- a/src/el_textarea.cpp
++++ b/src/el_textarea.cpp
+@@ -265,6 +265,7 @@
+                 font = placeholder_font;
+             }
+             color = m_placeholder_el->css().get_color();
++            color.alpha = static_cast<byte>(color.alpha * m_placeholder_el->css().get_opacity() + 0.5f);
+         }
+ 
+         m_text_width = pos.width;
