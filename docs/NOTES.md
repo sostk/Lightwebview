@@ -289,6 +289,11 @@ picture (`spread`), smaller the wider the blur, and are clipped by what is aroun
 as they are; `url()` is not done. `backdrop-filter` is an `Op::Kind::Backdrop`, which `Blender::backdrop` does as it draws: a copy of what is
 under it, halved until the blur is narrow, blurred both ways, and drawn back with round corners. What is turned has none.
 
+`border-image` is drawn in nine pieces (`draw_border_image`) from a gradient or a picture; `repeat` and `space` are drawn as `round`, and
+inline boxes have none. `@scope` is written as selectors when a sheet is read (`css::scoped`): the subject must be in a root and not in a
+limit; roots nearer to an element do not go before others, and a `@scope` without a root is left out. `env()` knows the safe areas (0px)
+and else takes the value given for that.
+
 What of a text is drawn, if not all of it in its place, is its item's `shown_text`: a word's pieces where lines break within
 it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-overflow` and `-webkit-line-clamp`). Text over
 `background-clip: text` is drawn letter by letter in strips of the ground's colours (`draw_text_on_ground`), and a blurred
