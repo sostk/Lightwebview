@@ -3,6 +3,9 @@
 
 #include <GLES2/gl2.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <string>
 
@@ -67,6 +70,48 @@ void main() {
 }
 )";
 
+// The mean of four, half the size, with its colours changed.
+constexpr const char *kShrink = R"(
+varying vec2 v_under;
+uniform sampler2D image;
+uniform vec4 rows[3];
+void main() {
+    vec4 c = vec4(texture2D(image, v_under).rgb, 1.0);
+    gl_FragColor = vec4(dot(rows[0], c), dot(rows[1], c), dot(rows[2], c), 1.0);
+}
+)";
+// Along one way, 12 pixels to each side: two at a time, read between them.
+constexpr const char *kBlur = R"(
+varying vec2 v_under;
+uniform sampler2D image;
+uniform vec2 along;
+uniform vec2 taps[7];
+vec2 in_it(vec2 p) { return 1.0 - abs(1.0 - abs(p)); }  // past an edge it is seen in a mirror
+void main() {
+    vec4 sum = texture2D(image, v_under) * taps[0].y;
+    for (int i = 1; i < 7; ++i) {
+        vec2 d = along * taps[i].x;
+        sum += (texture2D(image, in_it(v_under + d)) + texture2D(image, in_it(v_under - d))) * taps[i].y;
+    }
+    gl_FragColor = vec4(sum.rgb, 1.0);
+}
+)";
+constexpr const char *kThrough = R"(
+varying vec2 v_under;
+uniform sampler2D image;
+uniform vec4 rows[3];
+uniform vec4 box;
+uniform vec4 seen;
+uniform float alpha;
+void main() {
+    vec4 c = vec4(texture2D(image, v_under).rgb, 1.0);
+    vec2 q = abs(v_under * seen.xy - box.xy) - box.zw + seen.z;
+    float out_by = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - seen.z;
+    gl_FragColor = vec4(clamp(vec3(dot(rows[0], c), dot(rows[1], c), dot(rows[2], c)), 0.0, 1.0), alpha * clamp(0.5 - out_by, 0.0, 1.0));
+}
+)";
+constexpr const char *kPrecise = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
+
 const char *formula(Blend mode) {
     switch (mode) {
         case Blend::Overlay: return "hard(s, b)";
@@ -113,6 +158,39 @@ GLuint compile(GLenum type, const std::string &text) {
     return 0;
 }
 
+GLuint link(const std::string &text) {
+    const GLuint vertex = compile(GL_VERTEX_SHADER, kVertex), fragment = compile(GL_FRAGMENT_SHADER, text);
+    GLint ok = 0;
+    GLuint id = 0;
+    if (vertex != 0 && fragment != 0) {
+        id = glCreateProgram();
+        glAttachShader(id, vertex);
+        glAttachShader(id, fragment);
+        glBindAttribLocation(id, 0, "at");
+        glBindAttribLocation(id, 1, "uv");
+        glLinkProgram(id);
+        glGetProgramiv(id, GL_LINK_STATUS, &ok);
+    }
+    if (vertex != 0) glDeleteShader(vertex);
+    if (fragment != 0) glDeleteShader(fragment);
+    if (ok) return id;
+    if (id != 0) glDeleteProgram(id);
+    return 0;
+}
+
+// All of the viewport.
+void quad(const std::array<GLfloat, 4> &uv = {0, 0, 1, 1}) {  // left, bottom, right, top
+    const GLfloat corners[] = {-1, -1, uv[0], uv[1], 1, -1, uv[2], uv[1], -1, 1, uv[0], uv[3], 1, 1, uv[2], uv[3]};
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    for (GLuint i = 2; i < 6; ++i) glDisableVertexAttribArray(i);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), corners);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), corners + 2);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 void wrap() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -130,25 +208,11 @@ const Blender::Program &Blender::program(Blend mode) {
     if (p.id != 0 || p.failed) return p;
     std::string text = kPlain;
     if (&p != &programs_[0]) {
-        text = std::string("#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n") + kMixed;
+        text = std::string(kPrecise) + kMixed;
         text.replace(text.find("MIXED"), 5, formula(mode));
     }
-    const GLuint vertex = compile(GL_VERTEX_SHADER, kVertex), fragment = compile(GL_FRAGMENT_SHADER, text);
-    GLint ok = 0;
-    if (vertex != 0 && fragment != 0) {
-        p.id = glCreateProgram();
-        glAttachShader(p.id, vertex);
-        glAttachShader(p.id, fragment);
-        glBindAttribLocation(p.id, 0, "at");
-        glBindAttribLocation(p.id, 1, "uv");
-        glLinkProgram(p.id);
-        glGetProgramiv(p.id, GL_LINK_STATUS, &ok);
-    }
-    if (vertex != 0) glDeleteShader(vertex);
-    if (fragment != 0) glDeleteShader(fragment);
-    if (!ok) {
-        if (p.id != 0) glDeleteProgram(p.id);
-        p.id = 0;
+    p.id = link(text);
+    if (p.id == 0) {
         p.failed = true;
         return p;
     }
@@ -193,11 +257,7 @@ void Blender::draw(wnk::render::Renderer &r, const render::Op &op, const std::sh
         const bool reads = !factors(op.blend, &s, &d);
         if (reads) {
             glActiveTexture(GL_TEXTURE1);
-            if (under_ == 0) glGenTextures(1, &under_);
-            glBindTexture(GL_TEXTURE_2D, under_);
-            filter(GL_NEAREST);
-            wrap();
-            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, t.x, t.y, t.width, t.height, 0);
+            copy_under(t, GL_NEAREST);
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture(image));
@@ -205,20 +265,118 @@ void Blender::draw(wnk::render::Renderer &r, const render::Op &op, const std::sh
         glUniform4f(p.color, op.color.r / 255.0f, op.color.g / 255.0f, op.color.b / 255.0f, op.color.a / 255.0f);
         glEnable(GL_BLEND);
         glBlendFuncSeparate(s, d, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        // All of the viewport, which is the box or what is seen of it.
+        // The viewport is the box, or what is seen of it.
         const float top = static_cast<float>(t.drawable_height - t.y - t.height);
         const auto u = [&](float x) { return op.uv.x + op.uv.w * (x - from.x) / (to.x - from.x); };
         const auto v = [&](float y) { return op.uv.y + op.uv.h * (y - from.y) / (to.y - from.y); };
-        const float u0 = u(static_cast<float>(t.x)), u1 = u(static_cast<float>(t.x + t.width)), v0 = v(top), v1 = v(top + static_cast<float>(t.height));
-        const GLfloat corners[] = {-1, -1, u0, v1, 1, -1, u1, v1, -1, 1, u0, v0, 1, 1, u1, v0};
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-        for (GLuint i = 2; i < 6; ++i) glDisableVertexAttribArray(i);
-        glEnableVertexAttribArray(0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), corners);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), corners + 2);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        quad({u(static_cast<float>(t.x)), v(top + static_cast<float>(t.height)), u(static_cast<float>(t.x + t.width)), v(top)});
+    });
+}
+
+unsigned Blender::made(unsigned *id, const char *fragment) {
+    if (*id == 0) *id = link(std::string(kPrecise) + fragment);
+    if (*id == 0) no_backdrop_ = true;
+    return *id;
+}
+
+void Blender::copy_under(const wnk::render::CustomTarget &t, int how) {
+    if (under_ == 0) glGenTextures(1, &under_);
+    glBindTexture(GL_TEXTURE_2D, under_);
+    filter(how);
+    wrap();
+    if (under_width_ == t.width && under_height_ == t.height) {
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, t.x, t.y, t.width, t.height);
+        return;
+    }
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, t.x, t.y, t.width, t.height, 0);
+    under_width_ = t.width, under_height_ = t.height;
+}
+
+void Blender::size(Pane *pane, int width, int height) {
+    if (pane->texture == 0) glGenTextures(1, &pane->texture), glGenFramebuffers(1, &pane->frame);
+    if (pane->width == width && pane->height == height) return;
+    pane->width = width, pane->height = height;
+    glBindTexture(GL_TEXTURE_2D, pane->texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    filter(GL_LINEAR);
+    wrap();
+    glBindFramebuffer(GL_FRAMEBUFFER, pane->frame);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pane->texture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) no_backdrop_ = true;
+}
+
+void Blender::backdrop(wnk::render::Renderer &r, const render::Op &op, const wnk::Rect &box, float radius, float pixel) {
+    if (box.w <= 0 || box.h <= 0 || !op.backdrop || no_backdrop_) return;
+    const auto &m = op.backdrop->colours;
+    uint64_t version = 1469598103934665603ull;
+    const auto add = [&version](float v) { version = (version ^ std::hash<float>{}(v)) * 1099511628211ull; };
+    for (float v : m) add(v);
+    for (float v : {box.x, box.y, box.w, box.h, radius, op.backdrop->blur, static_cast<float>(op.color.a)}) add(v);
+    const wnk::Point from = r.mapping().to_pixels({box.x, box.y}), to = r.mapping().to_pixels({box.x + box.w, box.y + box.h});
+    r.draw_custom(box, version, [&](const wnk::render::CustomTarget &t) {
+        if (made(&shrink_, kShrink) == 0 || made(&blur_, kBlur) == 0 || made(&through_, kThrough) == 0) return;
+        glActiveTexture(GL_TEXTURE0);
+        copy_under(t, GL_LINEAR);
+        glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
+        unsigned now = under_;
+        int w = t.width, h = t.height, on = 0;
+        float deviation = op.backdrop->blur * pixel;
+        const auto pass = [&](int width, int height) {
+            Pane &p = panes_[on];
+            size(&p, width, height);
+            if (no_backdrop_) return;
+            glBindFramebuffer(GL_FRAMEBUFFER, p.frame);
+            glViewport(0, 0, width, height);
+            glBindTexture(GL_TEXTURE_2D, now);
+            quad();
+            now = p.texture;
+            on = 1 - on;
+        };
+        // A wide blur has nothing fine in it: it is made of a smaller picture.
+        static constexpr std::array<GLfloat, 12> kAsTheyAre{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        bool changed = !op.backdrop->colours_first || deviation <= 0.3f || m == kAsTheyAre;
+        const bool after = changed;
+        glUseProgram(shrink_);
+        while ((deviation > 4 && (w > 1 || h > 1)) || !changed) {
+            if (deviation > 4) w = std::max(1, w / 2), h = std::max(1, h / 2), deviation /= 2;
+            glUniform4fv(glGetUniformLocation(shrink_, "rows"), 3, changed ? kAsTheyAre.data() : m.data());
+            changed = true;
+            pass(w, h);
+            if (no_backdrop_) break;
+        }
+        if (deviation > 0.3f && !no_backdrop_) {
+            GLfloat taps[14] = {0, 1};
+            float sum = 1;
+            const auto weight = [&](int k) { return std::exp(-static_cast<float>(k * k) / (2 * deviation * deviation)); };
+            for (int i = 1; i < 7; ++i) {
+                const float a = weight(2 * i - 1), b = weight(2 * i), both = std::max(a + b, 1e-6f);
+                taps[i * 2] = static_cast<float>(2 * i - 1) + b / both, taps[i * 2 + 1] = a + b;
+                sum += 2 * (a + b);
+            }
+            for (int i = 0; i < 7; ++i) taps[i * 2 + 1] /= sum;
+            glUseProgram(blur_);
+            glUniform2fv(glGetUniformLocation(blur_, "taps"), 7, taps);
+            glUniform2f(glGetUniformLocation(blur_, "along"), 1.0f / static_cast<float>(w), 0);
+            pass(w, h);
+            glUniform2f(glGetUniformLocation(blur_, "along"), 0, 1.0f / static_cast<float>(h));
+            pass(w, h);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (no_backdrop_) return;
+        glViewport(t.x, t.y, t.width, t.height);
+        glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(through_);
+        glBindTexture(GL_TEXTURE_2D, now);
+        const float half_w = (to.x - from.x) / 2, half_h = (to.y - from.y) / 2, round = std::min({radius * r.mapping().scale, half_w, half_h});
+        glUniform4fv(glGetUniformLocation(through_, "rows"), 3, after ? m.data() : kAsTheyAre.data());
+        // (GL counts rows from the bottom)
+        glUniform4f(glGetUniformLocation(through_, "box"), from.x + half_w - static_cast<float>(t.x), static_cast<float>(t.drawable_height - t.y) - from.y - half_h, half_w, half_h);
+        glUniform4f(glGetUniformLocation(through_, "seen"), static_cast<float>(t.width), static_cast<float>(t.height), round, 0);
+        glUniform1f(glGetUniformLocation(through_, "alpha"), op.color.a / 255.0f);
+        quad();
     });
 }
 
@@ -234,6 +392,15 @@ void Blender::clear() {
     for (auto &[of, t] : textures_)
         if (t.id != 0) glDeleteTextures(1, &t.id);
     textures_.clear();
+    for (Pane &p : panes_) {
+        if (p.texture != 0) glDeleteTextures(1, &p.texture), glDeleteFramebuffers(1, &p.frame);
+        p = {};
+    }
+    for (unsigned *id : {&shrink_, &blur_, &through_}) {
+        if (*id != 0) glDeleteProgram(*id);
+        *id = 0;
+    }
+    under_width_ = under_height_ = 0;
     for (unsigned *id : {&under_, &white_}) {
         if (*id != 0) glDeleteTextures(1, id);
         *id = 0;

@@ -284,6 +284,11 @@ shape's box only. It counts for hit tests and glides between shapes of one kind.
 own factors and the others from a copy of what is under them. An element with nothing behind it in its context is drawn as it is; when
 only part of it has something behind it, the whole context is drawn on one picture first (`flatten`), where `Canvas` blends.
 
+`filter`: colour functions change each drawing's own colours (`recolour`). `blur()` and `drop-shadow()` need what an element drew as one
+picture (`spread`), smaller the wider the blur, and are clipped by what is around only after that, as transforms are. Videos and canvases stay
+as they are; `url()` is not done. `backdrop-filter` is an `Op::Kind::Backdrop`, which `Blender::backdrop` does as it draws: a copy of what is
+under it, halved until the blur is narrow, blurred both ways, and drawn back with round corners. What is turned has none.
+
 What of a text is drawn, if not all of it in its place, is its item's `shown_text`: a word's pieces where lines break within
 it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-overflow` and `-webkit-line-clamp`). Text over
 `background-clip: text` is drawn letter by letter in strips of the ground's colours (`draw_text_on_ground`), and a blurred

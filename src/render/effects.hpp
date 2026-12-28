@@ -10,6 +10,17 @@
 
 namespace lwv::render {
 
+// What a filter's value does, one after the other; url() is left out.
+struct FilterStep {
+    enum class Kind { Colours, Blur, Shadow } kind = Kind::Colours;
+    std::string value;                // Colours: the functions; Shadow: its colour, or empty
+    float deviation = 0, x = 0, y = 0;  // Blur and Shadow, in CSS pixels
+};
+std::vector<FilterStep> filter_steps(const std::string &value);
+
+// An image with a Gaussian blur, `pad` pixels larger on each side; with a colour: its shape in it, as a shadow.
+std::shared_ptr<const Image> blurred(const Image &image, float deviation, int pad, const Color *shape);
+
 // The colour functions of a filter's value (brightness, contrast, grayscale, hue-rotate, invert, opacity,
 // saturate, sepia), in order; blur, drop-shadow and url() are left out.
 class Filter {
@@ -17,6 +28,7 @@ class Filter {
     explicit Filter(const std::string &value);
     bool empty() const { return steps_.empty(); }
     Color apply(Color c) const;
+    std::array<float, 12> colours() const;  // all of them as one, without their alpha
     std::shared_ptr<const Image> apply(const Image &image) const;
 
  private:

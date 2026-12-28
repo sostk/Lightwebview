@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>backdrop-filter</title>
+<style>
+body { margin: 0; height: 3000px; font: bold 40px/50px "Liberation Sans", Arial, sans-serif; background: repeating-linear-gradient(90deg, #06c 0 40px, #fc0 40px 80px); }
+i { position: absolute; top: 90px; width: 160px; height: 160px; }
+#head { position: fixed; left: 0; top: 0; right: 0; height: 60px; background: rgba(255,255,255,.5); backdrop-filter: blur(12px); }
+#head2 { position: fixed; left: 0; top: 660px; right: 0; height: 60px; background: rgba(0,0,0,.4); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+</style></head><body>
+<div style="position:absolute;top:30px;left:20px;color:#c00;white-space:nowrap">Letters under the header, which are not to be read</div>
+<i style="left:20px;backdrop-filter:blur(4px)"></i>
+<i style="left:200px;backdrop-filter:blur(40px);border-radius:80px"></i>
+<i style="left:380px;backdrop-filter:grayscale(1)"></i>
+<i style="left:560px;backdrop-filter:invert(1) brightness(.5);border-radius:20px"></i>
+<i style="left:740px;backdrop-filter:blur(10px);opacity:.5"></i>
+<i style="left:920px;overflow:hidden;width:100px"><i style="top:0;left:20px;backdrop-filter:hue-rotate(90deg)"></i></i>
+<i style="left:1080px;backdrop-filter:blur(6px);background:rgba(255,0,0,.3);border:10px solid #000;width:140px;height:140px"></i>
+<div id="head"></div><div id="head2"></div>
+<script>
+for (const e of document.querySelectorAll('i, div')) console.log(getComputedStyle(e).backdropFilter);
+console.log(CSS.supports('backdrop-filter', 'blur(3px)'), CSS.supports('(-webkit-backdrop-filter: none) or (backdrop-filter: none)'), 'backdropFilter' in document.body.style, 'filter' in document.body.style);
+</script></body></html>

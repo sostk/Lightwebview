@@ -1,0 +1,12 @@
+none
+blur(4px)
+blur(40px)
+grayscale(1)
+invert(1) brightness(0.5)
+blur(10px)
+none
+hue-rotate(90deg)
+blur(6px)
+blur(12px)
+saturate(1.8) blur(20px)
+true true true true

@@ -1900,6 +1900,8 @@ class View : public litehtml::document_container {
                 case litehtml::clip_shape::url: all = "url(\"" + shape.text + "\")"; break;
             }
             static const char *const boxes[] = {"", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+            set("filter", c.get_filter().empty() ? "none" : c.get_filter());
+            set("backdrop-filter", c.get_backdrop_filter().empty() ? "none" : c.get_backdrop_filter());
             set("mix-blend-mode", c.get_blend().empty() ? "normal" : c.get_blend());
             set("isolation", c.isolated() ? "isolate" : "auto");
             const std::string box = shape.kind == litehtml::clip_shape::box && shape.of == litehtml::clip_shape::border ? "border-box" : boxes[shape.of];
@@ -2968,7 +2970,7 @@ class View : public litehtml::document_container {
             }
             if (op.clipped) { if (!intersect(op.clip, cut.bounds)) continue; }
             else op.clipped = true, op.clip = cut.bounds;
-            if (upright || op.kind == Op::Kind::Video || op.live) {
+            if (upright || op.kind == Op::Kind::Video || op.kind == Op::Kind::Backdrop || op.live) {
                 out_->push_back(std::move(op));
                 continue;
             }
@@ -3051,7 +3053,7 @@ class View : public litehtml::document_container {
             Op &op = ops[i];
             const Box b = op.box;
             const bool picture = op.kind == Op::Kind::Image && !op.live && op.image && op.image->width > 0;
-            if (op.kind == Op::Kind::Video || (op.kind == Op::Kind::Image && !picture)) {
+            if (op.kind == Op::Kind::Video || op.kind == Op::Kind::Backdrop || (op.kind == Op::Kind::Image && !picture)) {
                 done.push_back(std::move(op));
                 continue;
             }
@@ -3304,6 +3306,7 @@ class View : public litehtml::document_container {
             if (op.image) around(std::move(op));
         };
         for (Op &op : ops) {
+            if (op.kind == Op::Kind::Backdrop) continue;  // (what is turned has none)
             if (op.kind != Op::Kind::Video && !op.live) {
                 piece.push_back(std::move(op));
                 continue;
@@ -3317,14 +3320,14 @@ class View : public litehtml::document_container {
     }
     static Box extent(const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; }
     template <class Bounds>
-    Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer, const Cut *cut = nullptr) {
+    Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer, const Cut *cut = nullptr, float fine = 1.5f) {
         Op made;
         made.kind = Op::Kind::Image;
         made.color = Color{255, 255, 255, 255};
         Box all{0, 0, 0, 0};
         for (const Op &op : ops) {
             Box q = extent(op);
-            if (op.clipped && !intersect(q, op.clip)) continue;
+            if (op.kind == Op::Kind::Backdrop || (op.clipped && !intersect(q, op.clip))) continue;
             q = bounds(q);
             if (all.w <= 0) { all = q; continue; }
             const float x1 = std::max(all.x + all.w, q.x + q.w), y1 = std::max(all.y + all.h, q.y + q.h);
@@ -3343,7 +3346,7 @@ class View : public litehtml::document_container {
             if (std::max(all.w, all.h) > 2048 && !anchors_.back().fixed && !intersect(all, box_of(window_))) return made;
         }
         all = Box{std::floor(all.x) - 1, std::floor(all.y) - 1, std::ceil(all.w) + 3, std::ceil(all.h) + 3};
-        const float scale = std::min({1.5f, 2048 / std::max(all.w, all.h), std::sqrt(2.5e6f / (all.w * all.h))});
+        const float scale = std::min({fine, 2048 / std::max(all.w, all.h), std::sqrt(2.5e6f / (all.w * all.h))});
         const int w = std::max(1, static_cast<int>(std::lround(all.w * scale))), h = std::max(1, static_cast<int>(std::lround(all.h * scale)));
         // By all that makes it, where it is apart
         std::string key = "turned";
@@ -3351,7 +3354,7 @@ class View : public litehtml::document_container {
         const auto put = [&](const Box &q) { add(q.x - all.x), add(q.y - all.y), add(q.w), add(q.h); };
         for (double v : {m.a, m.b, m.c, m.d}) { const float f = static_cast<float>(v); key.append(reinterpret_cast<const char *>(&f), sizeof f); }
         add(static_cast<float>(m.a * all.x + m.c * all.y + m.e) - all.x), add(static_cast<float>(m.b * all.x + m.d * all.y + m.f) - all.y);
-        add(all.w), add(all.h);
+        add(all.w), add(all.h), add(scale);
         std::vector<std::shared_ptr<const Image>> sources;
         for (const Op &op : ops) {
             key += {static_cast<char>(op.kind), static_cast<char>(op.blend)};
@@ -3380,6 +3383,7 @@ class View : public litehtml::document_container {
             const canvas::Matrix place{scale, 0, 0, scale, -all.x * scale, -all.y * scale}, full = place.times(m);
             if (cut != nullptr) on.clip(cut->path, place, cut->even_odd);
             for (const Op &op : ops) {
+                if (op.kind == Op::Kind::Backdrop) continue;
                 on.save();
                 auto &st = on.state();
                 st.matrix = full;
@@ -3523,7 +3527,7 @@ class View : public litehtml::document_container {
             const bool plain = (op.kind == Op::Kind::Fill && op.radius <= 0) || op.kind == Op::Kind::Image;
             out_->push_back(std::move(op));
             if (plain) out_->back().blend = mode;
-            else if (out_->back().kind != Op::Kind::Video) flatten(out_->size() - 1, mode);
+            else if (out_->back().kind != Op::Kind::Video && out_->back().kind != Op::Kind::Backdrop) flatten(out_->size() - 1, mode);
         }
     }
     static Blend blend_of(const std::string &mode) {
@@ -3541,7 +3545,7 @@ class View : public litehtml::document_container {
         return Box{x, y, std::max(a.x + a.w, b.x + b.w) - x, std::max(a.y + a.h, b.y + b.h) - y};
     }
     // What was drawn since `start` becomes one picture, as it is.
-    void flatten(size_t start, Blend mode) {
+    void flatten(size_t start, Blend mode, float fine = 1.5f) {
         std::vector<Op> ops = take_from(start);
         const bool fixed = !ops.empty() && ops[0].fixed;
         const int stick = ops.empty() ? -1 : ops[0].stick;
@@ -3552,27 +3556,66 @@ class View : public litehtml::document_container {
                 if (op.clipped) intersect(op.clip, near);
                 else op.clipped = true, op.clip = near;
             }
-        Op made = turned(ops, {}, [](const Box &q) { return q; }, nullptr);
+        Op made = turned(ops, {}, [](const Box &q) { return q; }, nullptr, nullptr, fine);
         // (what was in motion in it is not in the list any more)
         std::erase_if(drawn_, [start](const Drawn &d) { return d.start >= start; });
         if (!made.image) return;
         made.fixed = fixed, made.stick = stick, made.blend = mode;
         out_->push_back(std::move(made));
     }
-    // filter: what was drawn between push_filter and pop_filter has its colours changed.
-    void push_filter(litehtml::uint_ptr, const std::string &value) override {
-        filters_.push_back({out_ != nullptr ? out_->size() : 0, value});
+    // backdrop-filter: the app does it as it draws.
+    void draw_backdrop(litehtml::uint_ptr, const std::string &value, const litehtml::position &box, const litehtml::border_radiuses &radius,
+                       const litehtml::clipping *clip) override {
+        auto how = std::make_shared<Backdrop>();
+        std::string colours;
+        float spread = 0;
+        for (const FilterStep &s : filter_steps(value)) {
+            if (s.kind == FilterStep::Kind::Colours) colours += s.value, how->colours_first = how->colours_first || spread <= 0;
+            else if (s.kind == FilterStep::Kind::Blur) spread += s.deviation * s.deviation;
+        }
+        how->blur = std::sqrt(spread);
+        const Filter filter(colours);
+        how->colours = filter.colours();
+        if (how->blur < 0.1f && filter.empty()) return;
+        Op op;
+        op.kind = Op::Kind::Backdrop;
+        op.box = box_of(box);
+        op.radius = std::max({static_cast<float>(radius.top_left_x), static_cast<float>(radius.top_right_x), static_cast<float>(radius.bottom_left_x), static_cast<float>(radius.bottom_right_x)});
+        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity() * filter.apply(Color{0, 0, 0, 255}).a / 255))};
+        op.backdrop = std::move(how);
+        push(std::move(op), clip);
+    }
+    // filter: what was drawn between push_filter and pop_filter has its colours changed; blurred, it is one picture; a
+    // shadow is a picture under it.
+    void push_filter(litehtml::uint_ptr, const std::string &value, const std::array<const litehtml::clipping *, 4> &outer) override {
+        FilterScope f{out_ != nullptr ? out_->size() : 0, filter_steps(value), false};
+        f.spreads = std::any_of(f.steps.begin(), f.steps.end(), [](const FilterStep &s) { return s.kind != FilterStep::Kind::Colours; });
+        // (it is clipped by what is around it only after that, as what is turned is)
+        if (f.spreads) shapes_.push_back({f.start, {1, 0, 0, 1, 0, 0, 0, 0}, outer, frame_clip_});
+        filters_.push_back(std::move(f));
     }
     void pop_filter(litehtml::uint_ptr) override {
         if (filters_.empty()) return;
-        const auto [start, value] = std::move(filters_.back());
+        const FilterScope f = std::move(filters_.back());
         filters_.pop_back();
-        if (out_ == nullptr || start >= out_->size()) return;
+        std::optional<Shape> around;
+        if (f.spreads && !shapes_.empty()) {
+            around = shapes_.back();
+            shapes_.pop_back();
+        }
+        if (out_ == nullptr || f.start >= out_->size()) return;
+        for (const FilterStep &s : f.steps) {
+            if (s.kind == FilterStep::Kind::Colours) recolour(f.start, s.value);
+            else spread(f.start, s);
+        }
+        if (around) shape(*around, take_from(f.start));
+    }
+    void recolour(size_t start, const std::string &value) {
         const Filter filter(value);
         if (filter.empty()) return;
         for (size_t i = start; i < out_->size(); ++i) {
             Op &op = (*out_)[i];
-            if (op.kind == Op::Kind::Video || op.live) continue;
+            if (op.kind == Op::Kind::Video || op.kind == Op::Kind::Backdrop || op.live) continue;
             const bool tinted = op.color.r < 255 || op.color.g < 255 || op.color.b < 255;  // a shape in a colour
             if (op.kind == Op::Kind::Image && !tinted) {
                 if (!op.image) continue;
@@ -3581,6 +3624,42 @@ class View : public litehtml::document_container {
                 op.color = filter.apply(op.color);
             }
         }
+    }
+    // A blur or a shadow of all that was drawn since `start`; not of videos and canvases, which stay as they are.
+    void spread(size_t start, const FilterStep &s) {
+        const bool blur = s.kind == FilterStep::Kind::Blur;
+        const auto moves = [](const Op &op) { return op.kind == Op::Kind::Video || op.live; };
+        std::vector<Op> all = take_from(start), still;
+        for (Op &op : all) {
+            if (moves(op)) continue;
+            if (blur) still.push_back(std::move(op));
+            else still.push_back(op);
+        }
+        const size_t at = out_->size();
+        for (Op &op : still) out_->push_back(std::move(op));
+        // A wide blur has nothing fine in it: its picture is made smaller.
+        if (!still.empty()) flatten(at, Blend::Normal, std::min(1.5f, 6 / std::max(0.1f, s.deviation)));
+        if (out_->size() > at) {
+            Op &op = out_->back();
+            const float sx = static_cast<float>(op.image->width) / op.box.w, sy = static_cast<float>(op.image->height) / op.box.h;
+            const float deviation = std::min(s.deviation * sx, 12.0f);
+            const int pad = deviation > 0.05f ? static_cast<int>(std::ceil(deviation * 3)) : 0;
+            std::optional<Color> color;
+            if (!blur) {
+                litehtml::web_color c(0, 0, 0);
+                const auto tokens = litehtml::normalize(s.value, litehtml::f_componentize | litehtml::f_remove_whitespace);
+                if (tokens.size() == 1) litehtml::parse_color(tokens[0], c, this);
+                color = color_of(c, 1);
+            }
+            std::string how = "blur " + std::to_string(deviation);
+            if (color)
+                for (uint8_t v : {color->r, color->g, color->b, color->a}) how += ' ' + std::to_string(v);
+            op.image = page_.change(op.image, how, [&] { return blurred(*op.image, deviation, pad, color ? &*color : nullptr); });
+            const float px = static_cast<float>(pad) / sx, py = static_cast<float>(pad) / sy;
+            op.box = Box{op.box.x - px + s.x, op.box.y - py + s.y, op.box.w + 2 * px, op.box.h + 2 * py};
+        }
+        for (Op &op : all)
+            if (!blur || moves(op)) out_->push_back(std::move(op));
     }
     // The mask image in a colour: its alpha (CSS mask-mode: match-source, an image's alpha) over that
     // colour, opaque; the op's alpha carries the colour's own.
@@ -4227,7 +4306,12 @@ class View : public litehtml::document_container {
     std::vector<Drawn> drawn_;
     std::set<litehtml::element::ptr> again_;  // moved since then
     bool again_all_ = false;
-    std::vector<std::pair<size_t, std::string>> filters_;  // where in the list each began, and its value
+    struct FilterScope {
+        size_t start;  // the first op of the filtered element
+        std::vector<FilterStep> steps;
+        bool spreads;  // more than its colours: it has an entry in shapes_ too
+    };
+    std::vector<FilterScope> filters_;
     Color background_{255, 255, 255, 255};
     std::string title_;
     std::unordered_map<const litehtml::element *, lxb_dom_node_t *> node_of_;

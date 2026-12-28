@@ -984,6 +984,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
                 }
                 if (op.image && op.image->width > 0) r.draw_image(impl_->texture_for(r, op.image), to_screen(op.box), kit_color(op.color), wnk::Rect{op.uv.x, op.uv.y, op.uv.w, op.uv.h});
                 break;
+            case render::Op::Kind::Backdrop: impl_->blender.backdrop(r, op, to_screen(op.box), op.radius * zoom, zoom * r.mapping().scale); break;
             case render::Op::Kind::Video: impl_->media->present(op.media, to_screen(op.box), r); break;
         }
         if (op.clipped) r.pop_clip();

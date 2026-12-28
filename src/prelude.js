@@ -588,7 +588,7 @@
     'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
     'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'grid-template-columns grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
+    'backdrop-filter filter grid-template-columns grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
     'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width mix-blend-mode object-fit object-position opacity order outline outline-color outline-offset ' +
     'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top place-content place-items place-self pointer-events position quotes right rotate row-gap scale ' +
@@ -597,7 +597,7 @@
     'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-overflow text-shadow text-transform text-wrap text-wrap-mode text-wrap-style top transform transform-origin transition transition-delay transition-duration transition-property transition-timing-function translate vertical-align visibility white-space width word-break word-wrap ' +
     'z-index').split(' '));
   // More that style sheets may have here, or that do no harm: for `'filter' in element.style`, how pages ask what there is.
-  const moreProperties = new Set(('all background-position-x background-position-y border-block border-inline border-inline-end border-inline-start filter font-display font-feature-settings ' +
+  const moreProperties = new Set(('all background-position-x background-position-y border-block border-inline border-inline-end border-inline-start font-display font-feature-settings ' +
     'font-stretch font-variant-ligatures font-variation-settings font-kerning font-optical-sizing inset-block inset-inline inset-inline-end inset-inline-start line-clamp margin-block margin-block-end margin-block-start margin-inline margin-inline-end margin-inline-start ' +
     'padding-block padding-block-end padding-block-start padding-inline padding-inline-end padding-inline-start scroll-behavior tab-size touch-action user-select will-change').split(' '));
   const knowsStyle = (k) => {

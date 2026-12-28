@@ -100,12 +100,20 @@ enum class Blend : uint8_t {
     Hue, Saturation, Color, Luminosity,
 };
 
+// CSS backdrop-filter.
+struct Backdrop {
+    float blur = 0;                                            // the Gaussian's standard deviation, in CSS pixels
+    std::array<float, 12> colours{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // then each colour is its row times (r, g, b), plus the row's last
+    bool colours_first = false;                                // before the blur
+};
+
 struct Op {
     enum class Kind : uint8_t {
         Fill,    // box, colour, radius
         Border,  // box outline: width, colour, radius (other borders are drawn as Fills)
         Text,    // text with font at box.x, baseline box.y; box.w is its advance
         Image,   // image scaled into box, its colours times `color`
+        Backdrop,  // what is drawn already in box (radius: round) goes through `backdrop`, as much as `color`'s alpha says
         Video,   // the picture of media element `media` (MediaHost id) goes in box
     };
     Kind kind = Kind::Fill;
@@ -119,6 +127,7 @@ struct Op {
     std::string text;
     std::shared_ptr<const Image> image;
     std::shared_ptr<const LiveImage> live;  // Image: a <canvas>, in place of image
+    std::shared_ptr<const Backdrop> backdrop;
     Box uv{0, 0, 1, 1};    // the part of the image shown, in fractions of it
     Blend blend = Blend::Normal;  // Fill (square) and Image
     int media = 0;

@@ -7,6 +7,118 @@
 
 namespace lwv::render {
 
+std::vector<FilterStep> filter_steps(const std::string &value) {
+    std::vector<FilterStep> steps;
+    const auto length = [](const std::string &word, float *out) {
+        char *end = nullptr;
+        const float v = std::strtof(word.c_str(), &end);
+        if (end == word.c_str() || !std::isfinite(v)) return false;
+        *out = v * (std::strcmp(end, "rem") == 0 || std::strcmp(end, "em") == 0 ? 16.0f : 1.0f);
+        return true;
+    };
+    for (size_t i = 0; i < value.size();) {
+        const size_t open = value.find('(', i);
+        if (open == std::string::npos) break;
+        std::string name;
+        for (size_t k = i; k < open; ++k)
+            if (std::isspace(static_cast<unsigned char>(value[k])) == 0) name += static_cast<char>(std::tolower(static_cast<unsigned char>(value[k])));
+        size_t close = open + 1;
+        for (int depth = 1; close < value.size(); ++close) {
+            if (value[close] == '(') ++depth;
+            if (value[close] == ')' && --depth == 0) break;
+        }
+        const std::string arg = value.substr(open + 1, std::min(close, value.size()) - open - 1);
+        i = close + 1;
+        if (name != "blur" && name != "drop-shadow") {
+            if (steps.empty() || steps.back().kind != FilterStep::Kind::Colours) steps.emplace_back();
+            steps.back().value += name + "(" + arg + ") ";
+            continue;
+        }
+        // Its words: lengths, and a colour before or after them.
+        FilterStep s;
+        s.kind = name == "blur" ? FilterStep::Kind::Blur : FilterStep::Kind::Shadow;
+        float v[3] = {0, 0, 0};
+        int n = 0, depth = 0;
+        std::string word;
+        for (size_t k = 0; k <= arg.size(); ++k) {
+            const char c = k < arg.size() ? arg[k] : ' ';
+            depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+            if (depth > 0 || std::isspace(static_cast<unsigned char>(c)) == 0) { word += c; continue; }
+            if (word.empty()) continue;
+            if (n < 3 && length(word, &v[n])) ++n;
+            else s.value = word;
+            word.clear();
+        }
+        if (name == "blur") {
+            s.deviation = std::max(0.0f, v[0]);
+            if (s.deviation <= 0) continue;
+        } else {
+            if (n < 2) continue;
+            s.x = v[0], s.y = v[1], s.deviation = std::max(0.0f, v[2]);
+        }
+        steps.push_back(std::move(s));
+    }
+    return steps;
+}
+
+std::shared_ptr<const Image> blurred(const Image &image, float deviation, int pad, const Color *shape) {
+    const int n = shape != nullptr ? 1 : 4, w = image.width + 2 * pad, h = image.height + 2 * pad;
+    const size_t row = static_cast<size_t>(w) * n;
+    std::vector<float> in(row * h), across(in.size());  // premultiplied
+    for (int y = 0; y < image.height; ++y)
+        for (int x = 0; x < image.width; ++x) {
+            const uint8_t *p = &image.rgba[(static_cast<size_t>(y) * image.width + x) * 4];
+            float *to = &in[static_cast<size_t>(y + pad) * row + static_cast<size_t>(x + pad) * n];
+            const float a = p[3];
+            if (n == 1) { *to = a; continue; }
+            to[0] = p[0] * a / 255, to[1] = p[1] * a / 255, to[2] = p[2] * a / 255, to[3] = a;
+        }
+    const int reach = deviation > 0.05f ? std::max(1, static_cast<int>(std::ceil(deviation * 3))) : 0;
+    if (reach > 0) {
+        std::vector<float> weight(static_cast<size_t>(reach) + 1);
+        float sum = 0;
+        for (int k = 0; k <= reach; ++k) {
+            weight[k] = std::exp(-static_cast<float>(k * k) / (2 * deviation * deviation));
+            sum += k == 0 ? weight[k] : 2 * weight[k];
+        }
+        for (float &v : weight) v /= sum;
+        for (int y = pad; y < pad + image.height; ++y) {
+            const float *from = &in[static_cast<size_t>(y) * row];
+            float *to = &across[static_cast<size_t>(y) * row];
+            for (int k = -reach; k <= reach; ++k) {
+                const float by = weight[std::abs(k)];
+                const int x0 = std::max(0, -k), x1 = std::min(w, w - k);
+                const float *f = from + static_cast<std::ptrdiff_t>(k) * n;
+                for (int i = x0 * n; i < x1 * n; ++i) to[i] += f[i] * by;
+            }
+        }
+        std::fill(in.begin(), in.end(), 0.0f);
+        for (int y = 0; y < h; ++y) {
+            float *to = &in[static_cast<size_t>(y) * row];
+            for (int k = std::max(-reach, -y); k <= std::min(reach, h - 1 - y); ++k) {
+                const float by = weight[std::abs(k)];
+                const float *f = &across[static_cast<size_t>(y + k) * row];
+                for (size_t i = 0; i < row; ++i) to[i] += f[i] * by;
+            }
+        }
+    }
+    auto out = std::make_shared<Image>();
+    out->width = w, out->height = h;
+    out->rgba.resize(static_cast<size_t>(w) * h * 4);
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::clamp(v, 0.0f, 255.0f) + 0.5f); };
+    for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
+        uint8_t *to = &out->rgba[i * 4];
+        const float *p = &in[i * n];
+        if (shape != nullptr) {
+            to[0] = shape->r, to[1] = shape->g, to[2] = shape->b, to[3] = byte(*p * shape->a / 255);
+        } else if (p[3] > 0.2f) {
+            for (int k = 0; k < 3; ++k) to[k] = byte(p[k] * 255 / p[3]);
+            to[3] = byte(p[3]);
+        }
+    }
+    return out;
+}
+
 Filter::Filter(const std::string &value) {
     size_t i = 0;
     while (i < value.size()) {
@@ -71,6 +183,20 @@ Filter::Filter(const std::string &value) {
         }
         steps_.push_back(s);
     }
+}
+
+std::array<float, 12> Filter::colours() const {
+    std::array<float, 12> all = Step{}.m;
+    for (const Step &s : steps_) {
+        std::array<float, 12> to{};
+        for (size_t row = 0; row < 3; ++row)
+            for (size_t k = 0; k < 4; ++k) {
+                for (size_t j = 0; j < 3; ++j) to[row * 4 + k] += s.m[row * 4 + j] * all[j * 4 + k];
+                if (k == 3) to[row * 4 + 3] += s.m[row * 4 + 3];
+            }
+        all = to;
+    }
+    return all;
 }
 
 Color Filter::apply(Color in) const {
