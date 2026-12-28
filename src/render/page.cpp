@@ -1306,6 +1306,7 @@ class View : public litehtml::document_container {
     }
     void node_gone(lxb_dom_node_t *n) {
         slid_.erase(n);
+        shape_els_.erase(n);
         uses_missing_.erase(n);
         uses_.erase(n);
         used_.erase(n);
@@ -1695,8 +1696,11 @@ class View : public litehtml::document_container {
     std::vector<std::pair<std::string, std::string>> make_computed_style(lxb_dom_node_t *node, int pseudo) const {
         std::vector<std::pair<std::string, std::string>> out;
         const auto found = el_of_.find(node);
-        if (found == el_of_.end()) return out;
-        auto el = found->second;
+        litehtml::element::ptr el = found != el_of_.end() ? found->second : nullptr;
+        if (!el) {  // a shape in an inline <svg>
+            const auto shape = shape_els_.find(node);
+            if (shape == shape_els_.end() || !(el = shape->second.lock())) return out;
+        }
         if (pseudo != 0) {  // 1: ::before, 2: ::after
             const auto &in = el->children();
             const auto one = in.empty() ? nullptr : pseudo == 1 ? in.front() : in.back();
@@ -1732,7 +1736,7 @@ class View : public litehtml::document_container {
         };
         const bool boxed = ri != nullptr && c.get_display() != litehtml::display_inline && c.get_display() != litehtml::display_none;
         // Pictures are inline on the web; here their box is an inline-block's.
-        const bool picture = node->local_name == LXB_TAG_IMG || node->local_name == LXB_TAG_VIDEO || node->local_name == LXB_TAG_IFRAME || node->local_name == LXB_TAG_CANVAS;
+        const bool picture = node->local_name == LXB_TAG_IMG || node->local_name == LXB_TAG_VIDEO || node->local_name == LXB_TAG_IFRAME || node->local_name == LXB_TAG_CANVAS || node->local_name == LXB_TAG_SVG;
         set("display", c.is_flow_root() && c.get_display() == litehtml::display_block ? "flow-root" : picture && c.get_display() == litehtml::display_inline_block ? "inline" : word(litehtml::style_display_strings, c.get_display()));
         const auto up_el = el->parent();
         const auto up_display = up_el ? up_el->css().get_display() : litehtml::display_block;
@@ -1846,10 +1850,11 @@ class View : public litehtml::document_container {
             }
             std::string all;
             for (double v : m) all += (all.empty() ? "matrix(" : ", ") + number(std::abs(v) < 5e-7 ? 0 : v);
-            set("transform", ri && steps.size() > c.shown_transform_own() ? all + ")" : "none");
+            set("transform", (ri || found == el_of_.end()) && steps.size() > c.shown_transform_own() ? all + ")" : "none");
             set("transform-origin", px(origin.size() == 2 ? static_cast<float>(origin[0].calc_percent(w)) : static_cast<float>(w) / 2) + " " +
                                         px(origin.size() == 2 ? static_cast<float>(origin[1].calc_percent(h)) : static_cast<float>(h) / 2));
         }
+        if (node->ns == LXB_NS_SVG) paint_styles(node, color, px, number, out);
         set("text-transform", word(litehtml::text_transform_strings, c.get_text_transform()));
         set("text-indent", length(c.get_text_indent(), "0px"));
         std::string lines;
@@ -1926,6 +1931,38 @@ class View : public litehtml::document_container {
         set("table-layout", word(litehtml::table_layout_strings, c.get_table_layout()));
         set("border-collapse", word(litehtml::border_collapse_strings, c.get_border_collapse()));
         return out;
+    }
+    // How shapes are painted: what the nearest around says of it, in a style or an attribute.
+    template <class Colour, class Px, class Number>
+    void paint_styles(lxb_dom_node_t *node, Colour color, Px px, Number number, std::vector<std::pair<std::string, std::string>> &out) const {
+        static const std::pair<const char *, const char *> kAll[] = {
+            {"fill", "rgb(0, 0, 0)"}, {"stroke", "none"}, {"stroke-width", "1px"}, {"stroke-dasharray", "none"}, {"stroke-dashoffset", "0px"}, {"stroke-linecap", "butt"},
+            {"stroke-linejoin", "miter"}, {"stroke-miterlimit", "4"}, {"fill-opacity", "1"}, {"stroke-opacity", "1"}, {"fill-rule", "nonzero"}};
+        for (const auto &[name, nothing] : kAll) {
+            std::string value = nothing;
+            const auto id = litehtml::_id(name);
+            for (lxb_dom_node_t *n = node; n != nullptr && n->ns == LXB_NS_SVG; n = n->parent) {
+                const auto shape = shape_els_.find(n);
+                const auto el = shape != shape_els_.end() ? shape->second.lock() : nullptr;
+                const auto at = el_of_.find(n);
+                const auto *tag = dynamic_cast<const litehtml::html_tag *>(el ? el.get() : at != el_of_.end() ? at->second.get() : nullptr);
+                const litehtml::property_value *v = tag != nullptr ? tag->own_style().find_property(id) : nullptr;
+                litehtml::style given;
+                if (v == nullptr && has_attr(n, name)) given.add(std::string(name) + ":" + attr(n, name), "", nullptr), v = given.find_property(id);
+                if (v == nullptr) continue;
+                if (v->is<litehtml::svg_paint>()) {
+                    const auto &paint = v->get<litehtml::svg_paint>();
+                    value = paint.type == litehtml::svg_paint::paint_color ? color(paint.color) : paint.type == litehtml::svg_paint::paint_none ? "none" : "url(\"" + paint.url + "\")";
+                } else if (v->is<std::string>()) {
+                    value = v->get<std::string>();
+                    char *end = nullptr;
+                    const double is = std::strtod(value.c_str(), &end);
+                    if (end != value.c_str() && *end == '\0') value = std::strstr(name, "width") != nullptr || std::strstr(name, "dash") != nullptr ? px(is) : number(is);
+                }
+                break;
+            }
+            out.emplace_back(name, value);
+        }
     }
     std::string custom_property(lxb_dom_node_t *node, const std::string &name) const {
         const auto found = el_of_.find(node);
@@ -3993,6 +4030,7 @@ class View : public litehtml::document_container {
     void add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, const litehtml::string_map &attrs);
     // <use>: the inline <svg>s that have some, those of which something is not there (yet), and the elements used.
     std::unordered_set<lxb_dom_node_t *> uses_, uses_missing_, used_;
+    std::unordered_map<lxb_dom_node_t *, litehtml::weak_ptr<litehtml::element>> shape_els_;  // what is in inline <svg>s, by node
     void uses_changed(std::vector<lxb_dom_node_t *> &wanted) const;
  public:
     void sprite_came() {
@@ -4946,6 +4984,7 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
         for (const char *n : {"x", "y", "width", "height", "href", "xlink:href"}) as.erase(n);
         const auto group = shape_of("g", "g", as, into);
         if (!group) return;
+        if (using_now.empty()) shape_els_[c] = group;
         if (target == nullptr) {
             if (text.compare(0, 4, "<svg") == 0 && !size.empty()) {
                 std::string of = "<svg";
@@ -4985,6 +5024,7 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
         const litehtml::string_map as = attributes(c);
         const auto shape = shape_of(tag, tag == "a" || tag == "title" || tag == "image" || tag == "svg" ? "g" : tag, as, into);
         if (!shape) return;
+        if (using_now.empty()) shape_els_[c] = shape;
         inside(c, shape, depth + 1, text || tag == "text");
         source += "</" + tag + '>';
     };

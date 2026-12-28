@@ -1,0 +1,6 @@
+svg none none 1px butt 1 1 rgb(255, 0, 0) inline none 16px 0px
+g none rgb(1, 2, 3) 1px round 1 1 rgb(1, 2, 3) inline none 16px 0px
+path rgb(0, 102, 204) rgb(1, 2, 3) 3px round 1 1 rgb(1, 2, 3) inline none 16px 0px
+circle url("#q") rgb(0, 0, 255) 1px round 1 0.5 rgb(1, 2, 3) inline matrix(0, 16px 0px
+rect rgb(255, 0, 0) none 1px butt 0.25 1 rgb(255, 0, 0) inline none 16px 0px
+text none none 1px butt 1 1 rgb(255, 0, 0) true none 20px 0px
