@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>@scope and env()</title>
+<style>
+p { color: rgb(1, 1, 1); }
+@scope (.card) { p { color: rgb(0, 100, 0); } :scope { border-top: 3px solid; } > p { margin-left: 5px; } p::before { content: "x"; }
+  .a, .b { padding-left: 7px; } :scope .deep p { padding-top: 2px; } & > .kid { padding-top: 9px; } p { &.nest { letter-spacing: 2px; } } }
+@scope (.outer) to (.stop) { p { text-indent: 4px; } }
+@layer base { @scope (.lay, .lay2) { p { font-size: 30px; } } }
+@scope (.card) { @media (min-width: 10px) { p { padding-right: 6px; } } }
+@scope (.weak) { .c { opacity: .5; } } .c { opacity: .25; }
+:root { --safe: env(safe-area-inset-left, 0px); --pw: min(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px), 1536px); --n: 5; --g: 1rem; --cw: calc(var(--pw) - 4rem * 2); }
+#pad { padding: env(safe-area-inset-top) 10px env(nothing, 7px); margin-top: env(nothing); }
+@supports (padding: env(safe-area-inset-top)) { #pad { padding-left: 11px; } }
+</style></head><body>
+<p id="out">out</p>
+<div class="card"><p id="one" class="a nest">one</p><div class="deep"><p id="two">two</p></div><b class="kid" id="kid">k</b></div>
+<div class="outer"><p id="three">three</p><div class="stop"><p id="four">four</p></div></div>
+<div class="lay2"><p id="five">five</p></div><div class="weak"><i class="c" id="six">six</i></div><div id="pad"></div>
+<script>
+const see = (id, ...k) => console.log(id, ...k.map((n) => getComputedStyle(document.getElementById(id))[n]));
+see('out', 'color', 'paddingLeft'); see('one', 'color', 'marginLeft', 'paddingLeft', 'paddingTop', 'letterSpacing', 'paddingRight'); see('two', 'color', 'marginLeft', 'paddingTop');
+console.log(getComputedStyle(document.querySelector('.card')).borderTopWidth, getComputedStyle(one, '::before').content, getComputedStyle(out, '::before').content);
+see('kid', 'paddingTop'); see('three', 'textIndent'); see('four', 'textIndent'); see('five', 'fontSize'); see('six', 'opacity'); see('pad', 'padding', 'marginTop');
+for (const w of ['calc(100px - env(safe-area-inset-left, 0px))', 'env(safe-area-inset-left, 30px)', 'env(nope, 30px)', 'min(100vw - env(safe-area-inset-left, 0px), 1536px)', 'var(--pw)', 'var(--cw)', 'calc((var(--cw) - 32px) / var(--n))'])
+  { const d = document.createElement('div'); d.style.width = w; document.body.append(d); console.log(w, getComputedStyle(d).width); }
+console.log(CSS.supports('padding', 'env(safe-area-inset-top)'), CSS.supports('width: env(nothing, 3px)'));
+out.className = 'x'; document.body.className = 'card'; console.log(getComputedStyle(out).color); document.body.className = ''; console.log(getComputedStyle(out).color);
+</script></body></html>

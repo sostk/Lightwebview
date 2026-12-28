@@ -1,0 +1,267 @@
+@scope, written as selectors as it is read; env().
+
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -154,6 +154,11 @@
+         bool m_imports = false;
+         // By @property; the last of a name counts.
+         registered_properties m_registered;
++        struct scope
++        {
++            css_token_vector root, limit; // selector lists
++        };
++        std::vector<scope> m_scopes; // the @scope rules around what is being read
+ 
+       public:
+         const registered_properties& registered() const
+@@ -209,6 +214,8 @@
+                               const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                               css_layer* layer);
+         // The rules within a style rule (css nesting): their selectors are put together with its own.
++        bool             enter_scope(const css_token_vector& prelude, document_mode mode);
++        css_token_vector scoped(const css_token_vector& prelude) const;
+         void parse_nested_rules(raw_rule::vector& rules, const css_token_vector& parent, const std::string& baseurl,
+                                 const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                 css_layer* layer);
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -334,6 +334,50 @@
+         return !names.empty();
+     }
+ 
++    // env(<name> <integer>*, <declaration-value>?)  https://drafts.csswg.org/css-env-1/#env-function
++    // The screen is all free: the safe areas have nothing outside them. False: something is not known here.
++    static bool subst_env(css_token_vector& tokens)
++    {
++        for(int i = 0; i < static_cast<int>(tokens.size()); i++)
++        {
++            if(!tokens[i].is_component_value())
++            {
++                continue;
++            }
++            if(tokens[i].type != CV_FUNCTION || lowcase(tokens[i].name()) != "env")
++            {
++                if(!subst_env(tokens[i].value))
++                {
++                    return false;
++                }
++                continue;
++            }
++            auto args = tokens[i].value; // copy is intentional
++            remove_whitespace(args);
++            css_token_vector  value;
++            const std::string name = args.empty() ? "" : args[0].name();
++            const auto comma = std::find_if(args.begin(), args.end(), [](const css_token& token) { return token.type == ','; });
++            if(name.compare(0, 10, "safe-area-") == 0 || name.compare(0, 15, "keyboard-inset-") == 0)
++            {
++                value = normalize("0px", f_componentize);
++            } else if(comma != args.end())
++            {
++                value.assign(comma + 1, args.end());
++                if(!subst_env(value))
++                {
++                    return false;
++                }
++            } else
++            {
++                return false;
++            }
++            remove(tokens, i);
++            insert(tokens, i, value);
++            i += static_cast<int>(value.size()) - 1;
++        }
++        return true;
++    }
++
+     void style::add(const std::string& txt, const std::string& baseurl, document_container* container)
+     {
+         auto tokens = normalize(txt, f_componentize);
+@@ -360,6 +404,10 @@
+             remove_whitespace(decl.value);
+             // Note: decl.value is already componentized, see consume_qualified_rule and consume_style_block_contents.
+             // Note: decl.value may be empty.
++            if(!subst_env(decl.value))
++            {
++                continue;
++            }
+             std::string name = decl.name.substr(0, 2) == "--" ? decl.name : lowcase(decl.name);
+             // -webkit-mask and -webkit-mask-*: the mask properties under their old names, which browsers
+             // still take and many pages use alone (icons drawn with -webkit-mask-image). Also -webkit-appearance.
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -341,6 +341,17 @@
+                 }
+ 
+             default:
++                if(lowcase(rule->name) == "scope" && rule->block.type == CURLY_BLOCK)
++                {
++                    if(enter_scope(rule->prelude, doc->mode()))
++                    {
++                        parse_raw_rules(css_parser::parse_stylesheet(std::move(rule->block.value), false), baseurl, doc,
++                                        media, false, layer);
++                        m_scopes.pop_back();
++                    }
++                    import_allowed = false;
++                    break;
++                }
+                 css_parse_error("unrecognized rule @" + rule->name);
+             }
+         }
+@@ -542,6 +553,10 @@
+     {
+         // The prelude of the qualified rule is parsed as a <selector-list>. If this returns failure, the entire style
+         // rule is invalid.
++        if(!m_scopes.empty())
++        {
++            rule->prelude = scoped(rule->prelude);
++        }
+         auto list = parse_selector_list(rule->prelude, strict_mode, doc->mode());
+         if(list.empty())
+         {
+@@ -559,6 +574,8 @@
+             sel->m_media_query = media;
+             sel->m_layer       = layer;
+             sel->calc_specificity();
++            // (of two that weigh the same, a scoped one goes before one that is not)
++            sel->m_specificity.d = sel->m_specificity.d * 2 + (m_scopes.empty() ? 0 : 1);
+             add_selector(sel);
+         }
+         if(std::any_of(rule->block.value.begin(), rule->block.value.end(),
+@@ -651,6 +668,137 @@
+     } // namespace
+ 
+     // https://drafts.csswg.org/css-nesting-1/
++    // https://drafts.csswg.org/css-cascade-6/#scoped-styles
++    // Written as selectors: the element is in a root (or is one), and not in a limit of that root.
++    namespace
++    {
++        // The tokens of a text, with those of a selector list in place of each of its x's
++        css_token_vector filled(const std::string& text, const css_token_vector& x, const css_token_vector& y)
++        {
++            const auto fill = [&](const auto& self, const css_token_vector& tokens) -> css_token_vector {
++                css_token_vector out;
++                for(const auto& token : tokens)
++                {
++                    if(token.ident() == "x" || token.ident() == "y")
++                    {
++                        const auto& with = token.ident() == "x" ? x : y;
++                        out.insert(out.end(), with.begin(), with.end());
++                    } else
++                    {
++                        out.push_back(token);
++                        if(token.is_component_value())
++                        {
++                            out.back().value = self(self, token.value);
++                        }
++                    }
++                }
++                return out;
++            };
++            return fill(fill, normalize(text, f_componentize));
++        }
++
++        // :scope (and &) in place, at any depth
++        css_token_vector with_scope(const css_token_vector& selector, const css_token_vector& root, bool* named)
++        {
++            css_token_vector out;
++            for(size_t i = 0; i < selector.size(); i++)
++            {
++                const bool scope = selector[i].type == ':' && i + 1 < selector.size() && lowcase(selector[i + 1].ident()) == "scope";
++                if(scope || selector[i].type == '&')
++                {
++                    const auto is = filled(":is(x)", root, {});
++                    out.insert(out.end(), is.begin(), is.end());
++                    i      += scope ? 1 : 0;
++                    *named  = true;
++                } else
++                {
++                    out.push_back(selector[i]);
++                    if(selector[i].is_component_value())
++                    {
++                        out.back().value = with_scope(selector[i].value, root, named);
++                    }
++                }
++            }
++            return out;
++        }
++    } // namespace
++
++    // @scope [(<scope-start>)]? [to (<scope-end>)]?
++    bool css::enter_scope(const css_token_vector& prelude, document_mode mode)
++    {
++        const auto tokens = normalize(prelude, f_componentize | f_remove_whitespace);
++        if(tokens.empty() || tokens[0].type != ROUND_BLOCK ||
++           (tokens.size() != 1 && (tokens.size() != 3 || lowcase(tokens[1].ident()) != "to" || tokens[2].type != ROUND_BLOCK)))
++        {
++            css_parse_error("a @scope that is not known here");
++            return false;
++        }
++        scope one{tokens[0].value, {}};
++        if(parse_selector_list(one.root, strict_mode, mode).empty())
++        {
++            return false;
++        }
++        if(tokens.size() == 3)
++        {
++            bool named = false;
++            one.limit  = with_scope(tokens[2].value, one.root, &named);
++        }
++        m_scopes.push_back(std::move(one));
++        return true;
++    }
++
++    css_token_vector css::scoped(const css_token_vector& prelude) const
++    {
++        css_token_vector all;
++        for(auto selector : selectors_of(normalize(prelude, f_componentize)))
++        {
++            if(selector.empty())
++            {
++                return {};
++            }
++            bool named = false;
++            selector   = with_scope(selector, m_scopes.back().root, &named);
++            if(is_combinator(selector[0]))
++            {
++                const auto root = filled(":where(x) ", m_scopes.back().root, {});
++                selector.insert(selector.begin(), root.begin(), root.end());
++            }
++            // The last compound of it, before its pseudo-element
++            size_t at = selector.size();
++            for(size_t i = selector.size(); i-- > 0;)
++            {
++                if(selector[i].type == WHITESPACE || is_combinator(selector[i]))
++                {
++                    break;
++                }
++                const auto next = i + 1 < selector.size() ? selector[i + 1] : css_token();
++                if(selector[i].type == ':' &&
++                   (next.type == ':' || is_one_of(lowcase(next.ident()), "before", "after", "first-line", "first-letter")))
++                {
++                    at = i;
++                }
++            }
++            css_token_vector within;
++            for(const auto& each : m_scopes)
++            {
++                const auto in = filled(":where(:is(x), :is(x) *)", each.root, {});
++                within.insert(within.end(), in.begin(), in.end());
++                if(!each.limit.empty())
++                {
++                    const auto out = filled(":where(:not(:is(x) :is(y), :is(x) :is(y) *))", each.root, each.limit);
++                    within.insert(within.end(), out.begin(), out.end());
++                }
++            }
++            selector.insert(selector.begin() + static_cast<std::ptrdiff_t>(at), within.begin(), within.end());
++            if(!all.empty())
++            {
++                all.push_back(normalize(",", 0).front());
++            }
++            all.insert(all.end(), selector.begin(), selector.end());
++        }
++        return all;
++    }
++
+     void css::parse_nested_rules(raw_rule::vector& rules, const css_token_vector& parent, const std::string& baseurl,
+                                  const litehtml::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                  css_layer* layer)
