@@ -1,0 +1,39 @@
+i1 44
+i2 7
+i3 70
+i4 80
+i5 81
+i6 60
+i7 7
+i8 9
+i9 70
+i10 45
+i11 1264
+o1 7
+o2 9
+o3 46
+o4 2
+o5 5
+o6 6
+o7 16
+ring rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(1, 2, 3) 0px 0px 0px 2px
+inner 0 0 #0000 solid 3px
+sib 7 before 7px
+--a [50px] [] []
+--b [60px] [7px] [7px]
+--c [70px] [70px] [9px]
+--bad1 [80px] [80px] []
+--bad2 [81px] [81px] []
+--none [] [] []
+--sh [0 0 #0000] [0 0 #0000] [0 0 #0000]
+late 12
+late 21 21px
+InvalidModificationError
+SyntaxError
+SyntaxError
+TypeError
+ok undefined
+set 7 99
+own 98
+again 14 14 44 99px
+CSSPropertyRule --b <length> true 14px

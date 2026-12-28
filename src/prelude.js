@@ -6161,9 +6161,20 @@
       return n.nodeType === 1 && !n.hasAttribute('xmlns') ? out.replace(/^<[^\s/>]+/, (tag) => `${tag} xmlns="${n.namespaceURI}"`) : out;
     }
   });
+  // Custom properties that scripts register: @property rules of a sheet before the document's adopted ones.
+  const registered = new Map();
+  const registerProperty = (d) => {
+    if (!d || d.name === undefined || d.inherits === undefined) throw new TypeError("Failed to execute 'registerProperty' on 'CSS': required member is undefined.");
+    const name = String(d.name), syntax = d.syntax === undefined ? '*' : String(d.syntax);
+    if (!/^--./.test(name)) throw new DOMException('Custom property names must start with \'--\'.', 'SyntaxError');
+    if (syntax !== '*' && d.initialValue === undefined) throw new DOMException('An initial value must be provided if the syntax is not \'*\'', 'SyntaxError');
+    if (registered.has(name)) throw new DOMException('The name provided has already been registered.', 'InvalidModificationError');
+    registered.set(name, `@property ${name}{syntax:${JSON.stringify(syntax)};inherits:${!!d.inherits}${d.initialValue === undefined ? '' : `;initial-value:${d.initialValue}`}}`);
+    pushAdopted(document);
+  };
   const declared = (name, v) => name.startsWith('--') || (!!v.trim() && (native.takesStyle(name, v) ?? cssProperties.has(name.replace(/^-webkit-(?=mask|box-|flex|align|justify|order|transform)/, ''))));
   const supportsLeaf = (text, fn) => { if (fn) return fn === 'selector' ? (() => { try { document.querySelector(text); return true; } catch (e) { return false; } })() : false; const m = /^([\w-]+)\s*:\s*(.+)$/s.exec(text); return m ? declared(m[1].toLowerCase(), m[2]) : null; };
-  W('CSS', { supports: (name, v) => (v === undefined ? (/^\s*[\w-]+\s*:/.test(name) ? supportsLeaf(name.trim(), '') : condition(toStr(name), supportsLeaf)) === true : declared(toStr(name).trim().toLowerCase(), toStr(v))), escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') });
+  W('CSS', { supports: (name, v) => (v === undefined ? (/^\s*[\w-]+\s*:/.test(name) ? supportsLeaf(name.trim(), '') : condition(toStr(name), supportsLeaf)) === true : declared(toStr(name).trim().toLowerCase(), toStr(v))), escape: (s) => String(s).replace(/([^\w-])/g, '\\$1'), registerProperty });
   // MessageChannel: its ports are the engine's, so they can go to other documents and workers.
   const portObjects = new Map();  // number -> MessagePort, of those that take messages
   class MessagePort extends EventTarget {
@@ -6460,7 +6471,7 @@
   const sheetOwners = new WeakMap();  // sheet -> Set of documents and shadow roots using it
   const adoptedOf = new WeakMap();    // document or shadow root -> its adoptedStyleSheets array
   const pushAdopted = (owner) => {
-    owner._setAdoptedCss((adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n'));
+    owner._setAdoptedCss((owner === document ? [...registered.values()].join('') : '') + (adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n'));
   };
   // A sheet's text as the texts of its rules. Braces and semicolons inside strings, comments and url()
   // are not the sheet's own.
@@ -6555,7 +6566,8 @@
   class CSSFontFaceRule extends CSSRule {}
   class CSSPageRule extends CSSRule {}
   class CSSImportRule extends CSSRule {}
-  const ruleKinds = { media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule, layer: CSSLayerBlockRule, keyframes: CSSKeyframesRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, import: CSSImportRule };
+  class CSSPropertyRule extends CSSRule {}
+  const ruleKinds = { media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule, layer: CSSLayerBlockRule, keyframes: CSSKeyframesRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, import: CSSImportRule, property: CSSPropertyRule };
   for (const C of [CSSRule, CSSGroupingRule, CSSConditionRule, CSSStyleRule, ...Object.values(ruleKinds)]) W(C.name, C);
   const ruleOf = (sheet, cssText, parentRule) => {
     const kind = /^@([\w-]+)/.exec(cssText);
@@ -6580,6 +6592,10 @@
     } else if (at) {
       r.type = at[1] === 'keyframes' ? 7 : at[1] === 'font-face' ? 5 : at[1] === 'page' ? 6 : at[1] === 'import' ? 3 : 0;
       if (r.type === 7) r.name = at[2].trim();
+      if (at[1] === 'property') {
+        const of = (k) => { const m = new RegExp(`[{;]\\s*${k}\\s*:\\s*("[^"]*"|'[^']*'|[^;}]*)`).exec(cssText); return m ? m[1].trim() : null; };
+        r.name = at[2].trim(); r.syntax = (of('syntax') || '').replace(/^["']|["']$/g, ''); r.inherits = of('inherits') === 'true'; r.initialValue = of('initial-value');
+      }
     } else {
       const open = cssText.indexOf('{');
       r.type = 1;

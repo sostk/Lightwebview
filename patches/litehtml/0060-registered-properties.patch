@@ -1,0 +1,212 @@
+@property: custom properties that are not inherited, or have an initial value. unset is one of their keywords
+
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -263,6 +263,21 @@
+         // layout this styles again what that is different for, and lays it out, until it all fits. True if anything changed.
+         bool match_containers(const std::function<void(const position&)>& redraw_box);
+         void note_container(element& el);
++        // What @property says of a custom property; null if nothing.
++        const registered_property* registered(string_id name) const
++        {
++            for(const auto* sheet : {&m_user_css, &m_styles})
++            {
++                if(const auto& all = sheet->registered(); !all.empty())
++                {
++                    if(const auto it = all.find(name); it != all.end())
++                    {
++                        return &it->second;
++                    }
++                }
++            }
++            return nullptr;
++        }
+         void computing(element* el)
+         {
+             m_computing = el;
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -3,6 +3,7 @@
+ 
+ #include "pointers.h"
+ #include <array>
++#include <optional>
+ #include <unordered_map>
+ #include <cstdint>
+ #include <utility>
+@@ -132,6 +133,14 @@
+         std::unordered_map<int, std::vector<std::uint32_t>> by_attr; // [name]: elements without it cannot match
+     };
+ 
++    // https://drafts.css-houdini.org/css-properties-values-api-1/#at-property-rule
++    struct registered_property
++    {
++        bool                            inherits = true;
++        std::optional<css_token_vector> initial;
++    };
++    using registered_properties = std::unordered_map<int, registered_property>; // by string_id
++
+     class css
+     {
+         css_selector::vector m_selectors;
+@@ -143,8 +152,14 @@
+         std::uint32_t m_cascade_scope = cascade_scope_author;
+         // An @import was parsed: what it brings can change when the imported sheet arrives.
+         bool m_imports = false;
++        // By @property; the last of a name counts.
++        registered_properties m_registered;
+ 
+       public:
++        const registered_properties& registered() const
++        {
++            return m_registered;
++        }
+         const css_selector::vector& selectors() const
+         {
+             return m_selectors;
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -431,29 +431,51 @@
+ 
+     bool html_tag::get_custom_property(string_id name, css_token_vector& result) const
+     {
++        const auto  doc           = get_document();
++        const auto* registered    = doc ? doc->registered(name) : nullptr;
++        const auto  initial_value = [&]() {
++            if(registered && registered->initial)
++            {
++                result = *registered->initial;
++                return true;
++            }
++            return false; // var() takes its fallback
++        };
++        bool inherits = !registered || registered->inherits;
+         if(const property_value* value = m_style.find_property(name))
+         {
+-            if(value->is<invalid>())
++            if(value->is<invalid>() && !registered)
+             {
+                 return false;
+             }
++            if(value->is<initial>())
++            {
++                return initial_value();
++            }
++            if(value->is<inherit>())
++            {
++                inherits = true;
++            }
+             if(value->is<css_token_vector>())
+             {
+                 const auto& tokens = value->get<css_token_vector>();
+-                // The guaranteed-invalid initial value blocks inheritance and selects var()'s fallback.
+-                if(tokens.size() == 1 && tokens[0].ident() == "initial")
++                const auto  word   = tokens.size() == 1 ? tokens[0].ident() : "";
++                if(word == "initial")
+                 {
+-                    return false;
++                    return initial_value();
++                }
++                if(word != "unset")
++                {
++                    result = tokens;
++                    return true;
+                 }
+-                result = tokens;
+-                return true;
+             }
+         }
+-        if(auto _parent = parent())
++        if(const auto around = inherits ? parent() : nullptr)
+         {
+-            return _parent->get_custom_property(name, result);
++            return around->get_custom_property(name, result);
+         }
+-        return false;
++        return initial_value();
+     }
+ 
+     css_quotes litehtml::html_tag::get_quotes() const
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -808,6 +808,11 @@
+         {
+             return set_everywhere(name, property_value(initial(), important));
+         }
++        if(ident == "unset" && _s(name).rfind("--", 0) == 0)
++        {
++            // (which of the two it is, is known where the property is; invalid means that a var() in it was not there)
++            return add_parsed_property(name, property_value(css_token_vector{val}, important));
++        }
+         if(ident == "unset")
+         {
+             return set_everywhere(name, property_value(invalid(), important));
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -248,6 +248,44 @@
+                     break;
+                 }
+ 
++            // @property <custom-property-name> { syntax: <string>; inherits: true | false; initial-value: ...? }
++            // (that a value fits the syntax is not looked at)
++            case _property_:
++                {
++                    const auto names = normalize(rule->prelude, f_remove_whitespace);
++                    if(names.size() != 1 || names[0].type != IDENT || names[0].name().rfind("--", 0) != 0 || rule->block.type != CURLY_BLOCK)
++                    {
++                        break;
++                    }
++                    raw_declaration::vector decls;
++                    raw_rule::vector        nested;
++                    css_parser::borrow_tokens(rule->block.value).consume_style_block_contents(decls, nested);
++                    registered_property property;
++                    bool                inherits = false, syntax = false, any = false;
++                    for(auto& decl : decls)
++                    {
++                        const auto what  = lowcase(decl.name);
++                        auto       value = normalize(decl.value, f_componentize | f_remove_whitespace);
++                        if(what == "initial-value")
++                        {
++                            property.initial = std::move(value);
++                        } else if(what == "inherits" && value.size() == 1 && is_one_of(value[0].ident(), "true", "false"))
++                        {
++                            inherits          = true;
++                            property.inherits = value[0].ident() == "true";
++                        } else if(what == "syntax" && value.size() == 1 && value[0].type == STRING)
++                        {
++                            syntax = true;
++                            any    = value[0].str() == "*";
++                        }
++                    }
++                    if(inherits && syntax && (any || property.initial))
++                    {
++                        m_registered[_id(names[0].name())] = std::move(property);
++                    }
++                    break;
++                }
++
+             // @container <name>? <condition>? { <stylesheet> }
+             case _container_:
+                 if(rule->block.type == CURLY_BLOCK)
+@@ -666,6 +704,10 @@
+ 
+     void css::append_unlayered(const css& other)
+     {
++        for(const auto& [name, property] : other.m_registered)
++        {
++            m_registered[name] = property;
++        }
+         m_selectors.reserve(m_selectors.size() + other.m_selectors.size());
+         for(const auto& sel : other.m_selectors)
+         {

@@ -1861,14 +1861,9 @@ class View : public litehtml::document_container {
         return out;
     }
     std::string custom_property(lxb_dom_node_t *node, const std::string &name) const {
-        for (auto found = el_of_.find(node); found != el_of_.end() && node != nullptr; found = el_of_.find(node)) {
-            for (auto el = found->second; el; el = el->parent()) {
-                litehtml::css_token_vector value;
-                if (el->get_custom_property(litehtml::_id(name), value)) return litehtml::get_repr(value, 0, -1, true);
-            }
-            break;
-        }
-        return {};
+        const auto found = el_of_.find(node);
+        litehtml::css_token_vector value;
+        return found != el_of_.end() && found->second->get_custom_property(litehtml::_id(name), value) ? litehtml::get_repr(value, 0, -1, true) : std::string();
     }
     void measure(lxb_dom_node_t *node, Browser::Impl::LayoutBox &out) const {
         const auto &el = el_of_.find(node)->second;

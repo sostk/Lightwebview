@@ -1,0 +1,30 @@
+<!DOCTYPE html><meta charset="utf-8"><title>@property and CSS.registerProperty</title>
+<style>
+@property --a{syntax:"*";inherits:false}
+@property --b{syntax:"<length>";inherits:false;initial-value:7px}
+@property --c{syntax:"<length>";inherits:true;initial-value:9px}
+@property --bad1{inherits:false;initial-value:3px}@property --bad2{syntax:"<length>";inherits:false}@property bad3{syntax:"*";inherits:false}@property --bad4{syntax:"*";initial-value:4px}
+@property --sh{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --ring{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --st{syntax:"*";inherits:false;initial-value:solid}
+@property --twice{syntax:"*";inherits:false;initial-value:1px}@property --twice{syntax:"*";inherits:false;initial-value:2px}
+@supports (color:red){@property --in{syntax:"*";inherits:false;initial-value:5px}}@layer x{@property --lay{syntax:"*";inherits:false;initial-value:6px}}
+#p{--a:50px;--b:60px;--c:70px;--bad1:80px;--bad2:81px;--bad4:82px}
+i{display:block;height:1px;width:33px}
+#i1{width:var(--a,44px)}#i2{width:var(--b)}#i3{width:var(--c)}#i4{width:var(--bad1)}#i5{width:var(--bad2)}#i6{--b:inherit;width:var(--b)}#i7{--b:initial;width:var(--b)}#i8{--c:initial;width:var(--c)}#i9{--c:unset;width:var(--c)}#i10{--a:initial;width:var(--a,45px)}#i11{width:var(--a)}
+#o1{width:var(--b)}#o2{width:var(--c)}#o3{width:var(--a,46px)}#o4{width:var(--twice)}#o5{width:var(--in)}#o6{width:var(--lay)}#o7{width:calc(var(--b) + var(--c))}
+.ring{--ring:0 0 0 2px rgb(1,2,3);box-shadow:var(--sh),var(--ring)}.border{border-bottom-style:var(--st);border-bottom-width:3px}
+.sib{--b:11px}.sib+i{width:var(--b)}#late{width:var(--reg,12px)}#x::before{content:"";display:block;width:var(--b);height:2px}
+</style>
+<div id=p><i id=i1></i><i id=i2></i><i id=i3></i><i id=i4></i><i id=i5></i><i id=i6></i><i id=i7></i><i id=i8></i><i id=i9></i><i id=i10></i><i id=i11></i></div>
+<i id=o1></i><i id=o2></i><i id=o3></i><i id=o4></i><i id=o5></i><i id=o6></i><i id=o7></i>
+<div class=ring id=r><div id=r2 class="border"></div></div><b class=sib></b><i id=s></i><i id=late></i><div id=x></div>
+<script>
+const $=(i)=>document.getElementById(i),L=(...a)=>console.log(...a),v=(e,n)=>getComputedStyle(e).getPropertyValue(n);
+for(let k=1;k<12;k++)L('i'+k,$('i'+k).offsetWidth);for(let k=1;k<8;k++)L('o'+k,$('o'+k).offsetWidth);
+L('ring',v($('r'),'box-shadow'));L('inner',v($('r2'),'--ring'),v($('r2'),'border-bottom-style'),v($('r2'),'border-bottom-width'));L('sib',$('s').offsetWidth,'before',getComputedStyle($('x'),'::before').width);
+for(const n of ['--a','--b','--c','--bad1','--bad2','--none','--sh'])L(n,'['+v($('p'),n)+']','['+v($('i1'),n)+']','['+v(document.body,n)+']');
+L('late',$('late').offsetWidth);CSS.registerProperty({name:'--reg',syntax:'<length>',inherits:false,initialValue:'21px'});L('late',$('late').offsetWidth,v($('late'),'--reg'));
+for(const d of [{name:'--reg',syntax:'*',inherits:false},{name:'reg',syntax:'*',inherits:false},{name:'--q',syntax:'<length>',inherits:false},{name:'--q'},{name:'--q',inherits:true}]){try{L('ok',CSS.registerProperty(d))}catch(e){L(e.name)}}
+$('p').style.setProperty('--b','99px');L('set',$('i2').offsetWidth,$('i6').offsetWidth);$('i2').style.setProperty('--b','98px');L('own',$('i2').offsetWidth);
+const st=document.createElement('style');st.textContent='@property --b{syntax:"<length>";inherits:true;initial-value:14px}';document.head.append(st);L('again',$('o1').offsetWidth,$('i7').offsetWidth,$('i1').offsetWidth,v($('i1'),'--b'));
+const ru=st.sheet.cssRules[0];L(ru.constructor.name,ru.name,ru.syntax,ru.inherits,ru.initialValue);
+</script>

@@ -281,6 +281,14 @@ is laid out twice when it is built. Something in a condition that is not known h
 as in Chrome. `random-containers.html` compares that with whole builds; with an `x` after its numbers it leaves out floats,
 margins and lines, and then is within 2 pixels of Chrome. Not done: writing modes (a container's inline size is its width).
 
+Custom properties that `@property` or `CSS.registerProperty` name (Tailwind 4 needs them for borders and shadows) are looked
+up in the parsed sheets (`document::registered`). Whether a value fits the syntax is not looked at, and `2em` stays `2em`.
+
+SVG elements have their own names, namespace and classes. `getBBox`, `getTotalLength` and the like are worked out from the
+attributes in `src/prelude.js`; a `transform` or `d` that a style sheet gives is not seen by them, and a text's box is a guess.
+
+A link's or form's `target` finds the frame of that name (`targetOf`); one that is not there, and `_blank`, load in this window.
+
 `:has()` is looked up in an index of the tree (`document::find_in`) that lives as long as nothing in the tree changes
 (`document::still`): make one around anything that matches many rules.
 
