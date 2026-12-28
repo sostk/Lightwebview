@@ -1374,13 +1374,15 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             lxb_dom_node_t *n = argc > 0 ? node_of(b, argv[0]) : nullptr;
             Frame *of = frame_of_node(n);
             if (of == nullptr || !b->computed_style) return JS_NULL;
-            if (argc > 1) {
+            int32_t pseudo = 0;
+            if (argc > 2) JS_ToInt32(ctx, &pseudo, argv[2]);
+            if (argc > 1 && JS_IsString(argv[1])) {
                 const std::string name = arg(1);
                 if (name.compare(0, 2, "--") == 0) {
                     const std::string v = b->custom_property(of, n, name);
                     return JS_NewStringLen(ctx, v.data(), v.size());
                 }
-                const auto &all = b->computed_style(of, n);
+                const auto &all = b->computed_style(of, n, pseudo);
                 if (all.empty()) return JS_NULL;
                 for (const auto &[have, v] : all)
                     if (have == name) return JS_NewStringLen(ctx, v.data(), v.size());
@@ -1388,7 +1390,7 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             }
             JSValue a = JS_NewArray(ctx);
             uint32_t i = 0;
-            for (const auto &[name, v] : b->computed_style(of, n)) {
+            for (const auto &[name, v] : b->computed_style(of, n, pseudo)) {
                 JS_SetPropertyUint32(ctx, a, i++, JS_NewStringLen(ctx, name.data(), name.size()));
                 JS_SetPropertyUint32(ctx, a, i++, JS_NewStringLen(ctx, v.data(), v.size()));
             }

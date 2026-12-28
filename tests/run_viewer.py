@@ -438,7 +438,7 @@ CASES = [
     ("mse-frames.html", ",".join(["wait@1000"] * 9) + ",F13", [r"parts 120\n", r"buffered 1 4\.\d\n", r"ended 4\.\d\n", r"at 2\.1 true\n", r"held true\n"]),
     ("fit-loop.html", ",".join(["wait@1000"] * 5), [r"hidden 28 width 600\n", r"all 2000\n"]),
     ("svg-text.html", "wait@1000,wait@500,F13", []),
-    *((n + ".html", ",".join(["wait@1000"] * 5), [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("motion", "animate", "transition-ends", "glides", "glides-looks", "cut-text", "style-set", "nesting", "slot-parents", "kept-end")),
+    *((n + ".html", ",".join(["wait@1000"] * 5), [re.escape("log: " + l) for l in open(os.path.join(HERE, n + ".txt"), encoding="utf-8")]) for n in ("motion", "animate", "transition-ends", "glides", "glides-looks", "cut-text", "style-set", "nesting", "slot-parents", "kept-end", "containers", "containers-more")),
     ("motion-draw.html", ",".join(["wait@1000"] * 6) + ",F13", []),
     ("video-empty.html", "wait@1000,F13", []),
     ("attr-change.html", "wait@1000,wait@1000,wait@400,F13", [r"wider by 50 dark rgb\(0, 136, 0\) done\n"]),
@@ -535,7 +535,7 @@ CASES = [
       r"partial insert: l0 31 l1 50"]),
 ]
 
-RANDOM = ["random-%s.html?%d" % (k, n) for k in ("changes", "boxes", "floats", "moves") for n in (1, 2, 4, 5)]
+RANDOM = ["random-%s.html?%d" % (k, n) for k in ("changes", "boxes", "floats", "moves", "containers") for n in (1, 2, 4, 5)]
 
 # Colours of the last frame at page pixels, for what a script cannot ask about (as Chrome draws them).
 PIXELS = {"text-looks.html": [(50, 10, (0, 0, 255)), (25, 50, (255, 0, 0)), (75, 50, (0, 255, 0)), (50, 150, (0, 255, 0)), (100, 250, (255, 0, 0)), (300, 250, (0, 0, 255)), (20, 350, (0, 0, 0)), (70, 330, (0, 255, 0))],

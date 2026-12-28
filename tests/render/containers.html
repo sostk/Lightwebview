@@ -1,0 +1,72 @@
+<!DOCTYPE html><meta charset="utf-8"><title>container queries</title>
+<style>
+body{margin:0;width:800px;font:16px/20px sans-serif}
+.c{container-type:inline-size}.x{color:rgb(1,1,1);height:10px}
+#a{width:300px;padding:0 20px}#a .x{width:50px}
+@container (min-width:300px){#a .x{width:60px}}
+@container (min-width:301px){#a .x{width:70px}}
+@container (width > 200px) and (width <= 300px){#a .x{color:rgb(2,2,2)}#a{height:77px}}
+@container (200px < inline-size < 300px){#a .x{color:rgb(3,3,3)}}
+#n1{container:outer / inline-size;width:500px}#n2{container-name:inner other;container-type:inline-size;width:50%}
+@container outer (width:500px){#n3{width:100px}}
+@container inner (width:250px){#n3{height:33px}}
+@container OUTER (width:500px){#n3{color:rgb(9,9,9)}}
+@container other (width:250px){#n3{margin-left:7px}}
+@container outer not (width:250px){#n3{margin-top:5px}}
+@container none (width:250px){#n3{margin-left:99px}}
+@container (width:250px){@container outer (width:500px){#n3{margin-right:4px}}@container outer (width:1px){#n3{margin-right:9px}}}
+#s1{container-type:size;width:200px;height:120px}#s2{container-type:inline-size;width:100px}
+@container (height>=120px){#s3{width:11px}}@container (orientation:landscape){#s3{height:12px}}
+@container (aspect-ratio > 3/2) or (min-height:500px){#s3{margin-left:13px}}@container (width:200px) and (height:120px){#s3{margin-top:14px}}
+@container (width:100px){#s3{margin-right:15px}}@container (frob:1px) or (width:100px){#s3{margin-bottom:16px}}@container (frob:1px){#s3{width:99px}}
+#p{width:220px}#p .x::before{content:"a";display:block;width:20px;height:5px}
+@container (width>=200px){#p .x::before{width:40px}#p .x::after{content:"bb";display:block;width:30px}}
+#p::before{content:"";display:block;height:3px;width:1px}@container (width:220px){#p::before{width:9px}}
+#u{width:400px}#u .x{width:10cqw;height:5cqi;font-size:calc(1cqw + 10px);margin-left:min(50cqw,30px);padding-left:1cqmin}
+#ub{container-type:size;width:200px;height:100px}#ub .x{width:10cqw;height:10cqh;margin-top:10cqb;margin-left:10cqmin;margin-right:10cqmax}
+#w .x{height:50cqh;width:10cqw}
+#r{width:300px}#r .x{width:10px}@container (width>=350px){#r .x{width:20px;--v:5px}#r .y{display:flex}#r .t{color:rgb(200,0,0)}}
+#r .z{height:var(--v,2px)}#r .t{color:rgb(0,0,0);transition:color 5s linear}#r .q{width:10cqw;height:4px}
+#f{display:flex}#f .c{flex:none}#f .d{flex:1}
+.fl{float:left}#m{width:200px;font-size:20px}@container (width:10em){#m .x{width:21px}}@container (width:12.5rem){#m .x{height:22px}}@container (width >= calc(100px + 5em)){#m .x{margin-left:23px}}
+#k .x{width:5px}#k{container-type:inline-size;width:240px;& .x{@container (width:240px){width:6px;&.x{height:8px}}}}
+@layer l{@container (width:240px){#k .x{margin-left:3px;width:99px}}}
+@media (min-width:1px){@container (width:240px){#k .x{margin-top:4px}}}@media (min-width:99999px){@container (width:240px){#k .x{margin-top:44px}}}
+@container{#k .x{margin-right:50px}}@container (width:240px){@supports (color:red){#k .x{margin-bottom:2px}}}
+#y{--t:dark;--e: ;container-name:st}@container style(--t:dark){#y .x{width:41px}}@container style(--t:light){#y .x{width:42px}}@container style(--t){#y .x{height:43px}}
+@container style(--nope){#y .x{margin-left:44px}}@container not style(--t:light){#y .x{margin-top:45px}}@container st style(--t: dark) and style(--t){#y .x{margin-right:46px}}
+</style>
+<div id=a class=c><div class=x></div></div>
+<div id=n1><div id=n2><div id=n3 class=x></div></div></div>
+<div id=s1><div id=s2><div id=s3 class=x></div></div></div>
+<div id=p class=c><div class=x></div></div>
+<div id=u class=c><div class=x></div></div><div id=ub><div class=x></div></div><div id=w><div class=x></div></div>
+<div id=r class=c><div class=x><div class=z></div></div><div class=y><b>1</b><b>2</b></div><div class=t>t</div><div class=q></div></div>
+<div id=f><div class=c>wide text</div><div class=d>rest</div></div>
+<div id=g class="c fl">floating</div><div id=h class=c style="display:inline-block;border:1px solid">inline</div>
+<div id=sz style="container-type:size;clear:both">none high<br>two</div><div id=mg class=c><p>margins stay in</p></div><div id=ov class=c><div class=fl style="height:30px;width:1px"></div></div>
+<div id=m class=c><div class=x></div></div><div id=k><div class=x></div></div><div id=y><div class=x></div></div><div id=host class=c style="width:150px"></div>
+<script>
+const $=(s)=>document.querySelector(s),R=(s)=>{const e=typeof s=='string'?$(s):s,b=e.getBoundingClientRect(),c=getComputedStyle(e);return [b.width,b.height].map(v=>+v.toFixed(2)).join('x')+' '+[c.marginTop,c.marginRight,c.marginBottom,c.marginLeft].map(v=>+parseFloat(v).toFixed(2)).join(' ')+' '+c.color};
+const L=(...a)=>console.log(...a);
+for(const s of ['#a','#a .x','#n3','#s3','#p .x','#u .x','#ub .x','#w .x','#r .x','#f .c','#g','#h','#sz','#mg','#ov','#m .x','#k .x','#y .x'])L(s,R(s));
+L('font',getComputedStyle($('#u .x')).fontSize,getComputedStyle($('#u .x')).paddingLeft);
+L('before',getComputedStyle($('#p .x'),'::before').width,getComputedStyle($('#p .x'),'::after').width,getComputedStyle($('#p'),'::before').width);
+const r=(t)=>L(t,R('#r .x'),R('#r .z'),getComputedStyle($('#r .y')).display,$('#r .y').children[1].offsetLeft>0,$('#r .q').offsetWidth);
+r('300');$('#r').style.width='400px';r('400');$('#r').insertAdjacentHTML('beforeend','<div class=x id=new></div>');L('new',R('#new'));
+$('#r .t').getAnimations&&L('moves',getComputedStyle($('#r .t')).color!='rgb(200, 0, 0)');
+$('#r').style.width='320px';r('320');$('#r').className='';r('no container');$('#r').style.width='500px';r('500 none');$('#r').className='c';r('container again');
+$('#r').style.containerType='normal';r('type normal');$('#r').style.cssText='width:360px;container:foo/size;height:20px';r('size');
+$('#n1').style.containerName='nobody';L('renamed',R('#n3'));$('#n1').style.width='600px';L('wider',R('#n3'));$('#n1').style.cssText='';L('back',R('#n3'));
+$('#a').style.width='100px';L('a',R('#a .x'));$('#a').style.width='50%';L('a',R('#a .x'));document.body.style.width='600px';L('body',R('#a .x'));document.body.style.width='';
+$('#u').style.width='200px';L('u',R('#u .x'),getComputedStyle($('#u .x')).fontSize);
+$('#y').style.setProperty('--t','light');L('style',R('#y .x'));$('#y').style.setProperty('--t','dark');L('style',R('#y .x'));
+$('#p').style.width='100px';L('pseudo',getComputedStyle($('#p .x'),'::before').width,getComputedStyle($('#p .x'),'::after').content,getComputedStyle($('#p'),'::before').width);
+$('#p').style.width='220px';L('pseudo',getComputedStyle($('#p .x'),'::before').width,getComputedStyle($('#p .x'),'::after').content,getComputedStyle($('#p'),'::before').width);
+const sh=$('#host').attachShadow({mode:'open'});sh.innerHTML='<style>i{display:block;width:5px;height:5px}@container (width:150px){i{width:15px}}</style><i></i>';L('shadow',R(sh.querySelector('i')));
+const st=document.createElement('style');st.textContent='#late{width:1px;height:1px}@container (width: 130px){#late{width:13px}}';document.head.append(st);document.body.insertAdjacentHTML('beforeend','<div class=c style="width:130px"><div id=late></div></div>');L('late',R('#late'));
+const d=document.createElement('div');d.id='dd';const c=getComputedStyle(d);document.body.append(d);
+for(const v of ['container-type:inline-size','container-type:size','container-type:normal','container-type:none','container-type:foo','container-name:a b','container-name:none','container-name:1a','container-name:none a','container-name:and','container:a / size','container:a','container:a b / inline-size','container:none / size','container:/ size','container:inline-size','container:a / foo','width:1cqw','width:1cqh','width:calc(1cqi + 1cqb)','width:1cqmin','width:1cqmax','width:1cqx']){
+ const [p,x]=[v.slice(0,v.indexOf(':')),v.slice(v.indexOf(':')+1)];d.style.cssText=v;L(v,CSS.supports(p,x),c.containerType,c.containerName,c.container);}
+const rule=st.sheet.cssRules[1];L(rule.constructor.name,rule.conditionText,rule.containerName,rule.containerQuery,rule.cssRules.length);
+</script>

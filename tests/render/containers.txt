@@ -1,0 +1,67 @@
+#a 340x10 0 0 0 0 rgb(0, 0, 0)
+#a .x 60x10 0 0 0 0 rgb(2, 2, 2)
+#n3 100x33 5 4 0 7 rgb(1, 1, 1)
+#s3 11x12 14 15 0 13 rgb(1, 1, 1)
+#p .x 220x10 0 0 0 0 rgb(1, 1, 1)
+#u .x 44x20 0 0 0 30 rgb(1, 1, 1)
+#ub .x 20x10 10 20 0 10 rgb(1, 1, 1)
+#w .x 128x360 0 0 0 0 rgb(1, 1, 1)
+#r .x 10x10 0 0 0 0 rgb(1, 1, 1)
+#f .c 0x40 0 0 0 0 rgb(0, 0, 0)
+#g 0x20 0 0 0 0 rgb(0, 0, 0)
+#h 2x22 0 0 0 0 rgb(0, 0, 0)
+#sz 800x0 0 0 0 0 rgb(0, 0, 0)
+#mg 800x52 0 0 0 0 rgb(0, 0, 0)
+#ov 800x30 0 0 0 0 rgb(0, 0, 0)
+#m .x 21x22 0 0 0 23 rgb(1, 1, 1)
+#k .x 6x8 4 0 2 3 rgb(1, 1, 1)
+#y .x 41x43 45 46 0 0 rgb(1, 1, 1)
+font 14px 4px
+before 40px 30px 9px
+300 10x10 0 0 0 0 rgb(1, 1, 1) 10x2 0 0 0 0 rgb(1, 1, 1) block true 30
+400 20x10 0 0 0 0 rgb(1, 1, 1) 20x5 0 0 0 0 rgb(1, 1, 1) flex true 40
+new 20x10 0 0 0 0 rgb(1, 1, 1)
+moves true
+320 10x10 0 0 0 0 rgb(1, 1, 1) 10x2 0 0 0 0 rgb(1, 1, 1) block true 32
+no container 10x10 0 0 0 0 rgb(1, 1, 1) 10x2 0 0 0 0 rgb(1, 1, 1) block true 128
+500 none 10x10 0 0 0 0 rgb(1, 1, 1) 10x2 0 0 0 0 rgb(1, 1, 1) block true 128
+container again 20x10 0 0 0 0 rgb(1, 1, 1) 20x5 0 0 0 0 rgb(1, 1, 1) flex true 50
+type normal 10x10 0 0 0 0 rgb(1, 1, 1) 10x2 0 0 0 0 rgb(1, 1, 1) block true 128
+size 20x10 0 0 0 0 rgb(1, 1, 1) 20x5 0 0 0 0 rgb(1, 1, 1) flex true 36
+renamed 243x33 0 0 0 7 rgb(1, 1, 1)
+wider 300x10 0 0 0 0 rgb(1, 1, 1)
+back 100x33 5 4 0 7 rgb(1, 1, 1)
+a 50x10 0 0 0 0 rgb(1, 1, 1)
+a 70x10 0 0 0 0 rgb(1, 1, 1)
+body 60x10 0 0 0 0 rgb(2, 2, 2)
+u 22x10 0 0 0 30 rgb(1, 1, 1) 12px
+style 42x43 0 0 0 0 rgb(1, 1, 1)
+style 41x43 45 46 0 0 rgb(1, 1, 1)
+pseudo 20px none 1px
+pseudo 40px "bb" 9px
+shadow 15x5 0 0 0 0 rgb(0, 0, 0)
+late 13x1 0 0 0 0 rgb(0, 0, 0)
+container-type:inline-size true inline-size none none / inline-size
+container-type:size true size none none / size
+container-type:normal true normal none none
+container-type:none false normal none none
+container-type:foo false normal none none
+container-name:a b true normal a b a b
+container-name:none true normal none none
+container-name:1a false normal none none
+container-name:none a false normal none none
+container-name:and false normal none none
+container:a / size true size a a / size
+container:a true normal a a
+container:a b / inline-size true inline-size a b a b / inline-size
+container:none / size true size none none / size
+container:/ size false normal none none
+container:inline-size true normal inline-size inline-size
+container:a / foo false normal none none
+width:1cqw true normal none none
+width:1cqh true normal none none
+width:calc(1cqi + 1cqb) true normal none none
+width:1cqmin true normal none none
+width:1cqmax true normal none none
+width:1cqx false normal none none
+CSSContainerRule (width: 130px)  (width: 130px) 1

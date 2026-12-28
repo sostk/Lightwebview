@@ -3276,9 +3276,10 @@
   // What the renderer makes of its styles, each time it is asked (the object follows the element). Without
   // a renderer: the element's own style attribute.
   const readOnlyStyle = () => { throw new DOMException("Failed to modify the 'CSSStyleDeclaration': These styles are computed, and therefore read-only.", 'NoModificationAllowedError'); };
-  W('getComputedStyle', (el) => {
+  W('getComputedStyle', (el, part) => {
     if (!(el instanceof Element)) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
-    const own = styleProxy(el);
+    const m = part ? /^::?(before|after)$/i.exec(toStr(part)) : null, pseudo = m ? (m[1].toLowerCase() === 'before' ? 1 : 2) : 0;
+    const own = pseudo ? {} : styleProxy(el);
     if (!native.drawn) {
       return new Proxy(own, { get(t, k) {
         const v = t[k];
@@ -3287,16 +3288,16 @@
         return v;
       } });
     }
-    const all = () => { const list = native.computedStyle(el) || [], m = new Map(); for (let i = 0; i < list.length; i += 2) m.set(list[i], list[i + 1]); return m; };
+    const all = () => { const list = native.computedStyle(el, null, pseudo) || [], m = new Map(); for (let i = 0; i < list.length; i += 2) m.set(list[i], list[i + 1]); return m; };
     const read = (name) => {
-      const v = native.computedStyle(el, name);
+      const v = native.computedStyle(el, name, pseudo);
       if (name.startsWith('--')) return v || '';
       if (v === null) return '';
       if (name === 'z-index' && own.zIndex) return own.zIndex;
       if (name === 'text-align' && own.textAlign === 'left') return 'left';
-      if ((name === 'left' || name === 'top') && !v.endsWith('px') && read('position') === 'absolute') return `${(name === 'left' ? el.offsetLeft : el.offsetTop) - (parseFloat(read('margin-' + name)) || 0)}px`;
+      if ((name === 'left' || name === 'top') && !pseudo && !v.endsWith('px') && read('position') === 'absolute') return `${(name === 'left' ? el.offsetLeft : el.offsetTop) - (parseFloat(read('margin-' + name)) || 0)}px`;
       if (v !== undefined) return v;
-      return own.getPropertyValue(name);
+      return pseudo ? '' : own.getPropertyValue(name);
     };
     const functions = { getPropertyValue(p) { return read(/^--/.test(p) ? String(p) : cssName(toStr(p))); }, getPropertyPriority: () => '', item(i) { return [...all().keys()][i] || ''; },
       setProperty: readOnlyStyle, removeProperty: readOnlyStyle };

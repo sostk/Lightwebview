@@ -1655,19 +1655,26 @@ class View : public litehtml::document_container {
     // For rect_of's node: its borders and the size of what is in it.
     // getComputedStyle: sizes in pixels where the element has a box, as its styles say where it has none.
     // Scripts read an element's one by one: they are kept until another is asked or something changed.
-    const std::vector<std::pair<std::string, std::string>> &computed_style(lxb_dom_node_t *node) {
-        if (computed_node_ != node || computed_at_ != looks_version_) {
-            computed_ = make_computed_style(node);
+    const std::vector<std::pair<std::string, std::string>> &computed_style(lxb_dom_node_t *node, int pseudo) {
+        if (computed_node_ != node || computed_at_ != looks_version_ || computed_pseudo_ != pseudo) {
+            computed_ = make_computed_style(node, pseudo);
+            computed_pseudo_ = pseudo;
             computed_node_ = node;
             computed_at_ = looks_version_;
         }
         return computed_;
     }
-    std::vector<std::pair<std::string, std::string>> make_computed_style(lxb_dom_node_t *node) const {
+    std::vector<std::pair<std::string, std::string>> make_computed_style(lxb_dom_node_t *node, int pseudo) const {
         std::vector<std::pair<std::string, std::string>> out;
         const auto found = el_of_.find(node);
         if (found == el_of_.end()) return out;
-        const auto &el = found->second;
+        auto el = found->second;
+        if (pseudo != 0) {  // 1: ::before, 2: ::after
+            const auto &in = el->children();
+            const auto one = in.empty() ? nullptr : pseudo == 1 ? in.front() : in.back();
+            if (one == nullptr || one->tag() != (pseudo == 1 ? litehtml::__tag_before_ : litehtml::__tag_after_)) return {{"content", "none"}, {"display", "inline"}, {"width", "auto"}, {"height", "auto"}};
+            el = one;
+        }
         const litehtml::css_properties &c = el->css();
         const auto ri = el->get_render_item();
         auto number = [](double v) {
@@ -1825,6 +1832,14 @@ class View : public litehtml::document_container {
         set("text-decoration", out.back().second);
         set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
         set("object-fit", word(litehtml::object_fit_strings, c.get_object_fit()));
+        {
+            const auto type = word(litehtml::container_type_strings, c.get_container_type());
+            const std::string names = c.container_names().empty() ? "none" : c.container_names();
+            set("container-type", type);
+            set("container-name", names);
+            set("container", type == "normal" ? names : names + " / " + type);
+        }
+        set("content", pseudo == 0 ? "normal" : c.get_content().empty() ? "none" : c.get_content());
         set("text-overflow", c.ellipsis() ? "ellipsis" : "clip");
         set("overflow-wrap", word(litehtml::overflow_wrap_strings, c.overflow_wrap()));
         set("word-break", word(litehtml::word_break_strings, c.word_break()));
@@ -3424,6 +3439,7 @@ class View : public litehtml::document_container {
     bool pointer_in_ = false;  // at the last sync_pointer()
     bool in_place_ = false, restyled_ = false;  // what the last update() did: only styles, and whether any changed
     uint64_t looks_version_ = 0;                 // counts the times styles or boxes may have changed
+    int computed_pseudo_ = 0;
     lxb_dom_node_t *computed_node_ = nullptr;     // computed_style: whose the kept ones are, and of when
     uint64_t computed_at_ = 0;
     std::vector<std::pair<std::string, std::string>> computed_;
@@ -5848,11 +5864,11 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return p->css[url];
     };
-    p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n) -> const std::vector<std::pair<std::string, std::string>> & {
+    p->b.computed_style = [p](Frame *f, lxb_dom_node_t *n, int pseudo) -> const std::vector<std::pair<std::string, std::string>> & {
         p->lay_out_for_script(f);
         auto it = p->views.find(f);
         static const std::vector<std::pair<std::string, std::string>> none;
-        return it != p->views.end() ? it->second->computed_style(n) : none;
+        return it != p->views.end() ? it->second->computed_style(n, pseudo) : none;
     };
     p->b.takes_style = [p](const std::string &name, const std::string &value) {
         litehtml::style st;
