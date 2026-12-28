@@ -25,6 +25,7 @@
 #include <SDL.h>
 #include <sys/stat.h>
 
+#include "blend.hpp"
 #include "lightwebview_render.hpp"
 #include "media_host.hpp"
 #include "wnk/app/app.hpp"
@@ -510,6 +511,7 @@ struct WebView::Impl {
         wnk::render::TextureId id;
     };
     std::unordered_map<const render::Image *, Tex> textures;
+    Blender blender;
     wnk::render::Renderer *renderer = nullptr;
     bool dump = std::getenv("LWV_DUMP") != nullptr;
     uint64_t dumped = ~0ull;
@@ -636,6 +638,7 @@ void WebView::stop() {
             if (t.id != wnk::render::kNoTexture) impl_->renderer->destroy_texture(t.id);
         }
     }
+    if (impl_->renderer != nullptr) impl_->blender.clear();
     impl_->textures.clear();
     impl_->live_textures.clear();
 }
@@ -946,6 +949,13 @@ void WebView::draw(wnk::ui::Ui &ui) {
             if (op.clip.y > oy + vh || op.clip.y + op.clip.h < oy) continue;
             r.push_clip(to_screen(op.clip));
         }
+        if (op.blend != render::Blend::Normal && (op.kind == render::Op::Kind::Fill || op.kind == render::Op::Kind::Image)) {
+            uint64_t version = 0;
+            const auto image = op.live ? op.live->get(&version) : op.image;
+            if (op.kind == render::Op::Kind::Fill || (image && image->width > 0)) impl_->blender.draw(r, op, image, to_screen(op.box));
+            if (op.clipped) r.pop_clip();
+            continue;
+        }
         switch (op.kind) {
             case render::Op::Kind::Fill: r.fill_rect(to_screen(op.box), kit_color(op.color), op.radius * zoom); break;
             case render::Op::Kind::Border:
@@ -1011,6 +1021,7 @@ void WebView::draw(wnk::ui::Ui &ui) {
         }
     }
     // Textures of images no longer in any display list.
+    impl_->blender.sweep();
     for (auto it = impl_->textures.begin(); it != impl_->textures.end();) {
         if (it->second.image.expired()) {
             r.destroy_texture(it->second.id);

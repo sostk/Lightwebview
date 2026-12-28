@@ -94,6 +94,12 @@ class LiveImage {
     uint64_t version_ = 0;
 };
 
+// CSS mix-blend-mode: how a drawing is mixed with what is under it.
+enum class Blend : uint8_t {
+    Normal, Multiply, Screen, Exclusion, PlusLighter, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference,
+    Hue, Saturation, Color, Luminosity,
+};
+
 struct Op {
     enum class Kind : uint8_t {
         Fill,    // box, colour, radius
@@ -114,6 +120,7 @@ struct Op {
     std::shared_ptr<const Image> image;
     std::shared_ptr<const LiveImage> live;  // Image: a <canvas>, in place of image
     Box uv{0, 0, 1, 1};    // the part of the image shown, in fractions of it
+    Blend blend = Blend::Normal;  // Fill (square) and Image
     int media = 0;
     bool clipped = false;  // draw only inside clip
     Box clip;

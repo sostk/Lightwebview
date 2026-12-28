@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>mix-blend-mode</title>
+<style>
+body { margin: 0; font: 20px/1.2 "Liberation Sans", Arial, sans-serif; background: #fff; }
+.row { position: relative; height: 120px; }
+.cell { position: absolute; top: 10px; width: 100px; height: 100px; background: linear-gradient(#ff8000, #004080); }
+.cell i { position: absolute; left: 20px; top: 10px; width: 60px; height: 80px; background: rgb(80, 160, 220); }
+.half { opacity: .5; }
+.box { position: absolute; top: 10px; height: 100px; width: 180px; }
+</style></head><body>
+<div class="row" id="a"></div>
+<div class="row" id="b"></div>
+<div class="row" id="c">
+ <!-- over the page: white -->
+ <div class="box" style="left:10px;background:#c03;mix-blend-mode:multiply"></div>
+ <div class="box" style="left:100px;background:#0c6;mix-blend-mode:multiply"></div>
+ <!-- alone in a stacking context: as it is -->
+ <div class="box" style="left:300px;background:#036"></div>
+ <div class="box" style="left:300px;isolation:isolate"><div style="width:100px;height:50px;background:#fc0;mix-blend-mode:difference"></div></div>
+ <!-- partly over something in its context -->
+ <div class="box" style="left:500px;background:#036"></div>
+ <div class="box" style="left:500px;z-index:1"><div style="width:90px;height:90px;background:#0cf"></div>
+  <div style="position:absolute;left:45px;top:30px;width:100px;height:60px;background:#fc0;mix-blend-mode:multiply"></div></div>
+ <!-- a group is mixed as one -->
+ <div class="box" style="left:700px;background:#fc0"></div>
+ <div class="box" style="left:720px;top:20px;width:100px;height:80px;background:#f0f;mix-blend-mode:multiply"><div style="margin:20px;height:40px;background:#0ff"></div></div>
+ <!-- faded, round and turned -->
+ <div class="box" style="left:900px;background:#fc0"></div>
+ <div class="box" style="left:920px;top:30px;width:60px;height:60px;border-radius:30px;background:#0cf;opacity:.5;mix-blend-mode:multiply"></div>
+ <div class="box" style="left:1000px;top:35px;width:50px;height:50px;background:#0cf;transform:rotate(45deg);mix-blend-mode:difference"></div>
+</div>
+<div class="row" style="background:linear-gradient(90deg,#000,#000 50%,#fff 50%,#fff)">
+ <div style="position:absolute;left:400px;top:20px;font-size:60px;font-weight:bold;color:#fff;mix-blend-mode:difference;white-space:nowrap">Half and half of it</div>
+</div>
+<script>
+const modes = 'normal multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity plus-lighter'.split(' ');
+modes.forEach((m, n) => {
+  for (const id of ['a', 'b']) {
+    const d = document.createElement('div');
+    d.className = 'cell'; d.style.left = (n * 72 + 4) + 'px'; d.style.width = '68px';
+    d.innerHTML = `<i style="width:40px;left:14px;mix-blend-mode:${m}"${id == 'b' ? ' class=half' : ''}></i>`;
+    document.getElementById(id).append(d);
+  }
+  const s = document.querySelectorAll('#a i')[n].style;
+  console.log(m, getComputedStyle(document.querySelectorAll('#a i')[n]).mixBlendMode, s.mixBlendMode, CSS.supports('mix-blend-mode', m));
+});
+console.log(CSS.supports('mix-blend-mode', 'nothing'), CSS.supports('isolation', 'isolate'), 'mixBlendMode' in document.body.style, 'isolation' in document.body.style);
+console.log(getComputedStyle(document.body).isolation, getComputedStyle(document.querySelector('[style*=isolate]')).isolation);
+</script></body></html>

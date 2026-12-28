@@ -279,6 +279,11 @@ most (`Browser::set_frame_ms`).
 only becomes a picture where the edge goes through it. Upright insets are plain clipping. Videos and canvases are cut to the
 shape's box only. It counts for hit tests and glides between shapes of one kind.
 
+`mix-blend-mode` and `isolation`: litehtml names each stacking context (`begin_context`) and each blended element (`push_blend`).
+`pop_blend` sets `Op::blend`; the webview's `Blender` (`webview/src/blend.cpp`) draws such an op with GLES2, five of the modes by GL's
+own factors and the others from a copy of what is under them. An element with nothing behind it in its context is drawn as it is; when
+only part of it has something behind it, the whole context is drawn on one picture first (`flatten`), where `Canvas` blends.
+
 What of a text is drawn, if not all of it in its place, is its item's `shown_text`: a word's pieces where lines break within
 it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-overflow` and `-webkit-line-clamp`). Text over
 `background-clip: text` is drawn letter by letter in strips of the ground's colours (`draw_text_on_ground`), and a blurred

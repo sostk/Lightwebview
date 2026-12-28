@@ -588,9 +588,9 @@
     'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
     'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'grid-template-columns grid-template-rows height inset justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
+    'grid-template-columns grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
-    'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width object-fit object-position opacity order outline outline-color outline-offset ' +
+    'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width mix-blend-mode object-fit object-position opacity order outline outline-color outline-offset ' +
     'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top place-content place-items place-self pointer-events position quotes right rotate row-gap scale ' +
     'stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width ' +
     'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lwv_webview: lwv::WebView, a web page as a view of a webOS native app kit app (include/lwv/webview.hpp).
 # It links the kit, so it (not the engine libraries) is GPL-3.0-or-later.
-add_library(lwv_webview STATIC src/webview.cpp src/media_host.cpp src/mse_source.cpp)
+add_library(lwv_webview STATIC src/webview.cpp src/blend.cpp src/media_host.cpp src/mse_source.cpp)
 target_include_directories(lwv_webview PUBLIC include PRIVATE src .)
 target_link_libraries(lwv_webview PUBLIC lightwebview_render wnk_app PRIVATE wnk_media_ffmpeg wnk_storage)
 target_compile_features(lwv_webview PUBLIC cxx_std_20)

@@ -1,0 +1,174 @@
+mix-blend-mode and isolation: the container is told of each stacking context and of what is mixed.
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -65,6 +65,8 @@
+         css_length       m_z_index     = 0;
+         float            m_opacity     = 1.0f;
+         std::string      m_filter;                 // empty: none
++        std::string      m_blend;                  // mix-blend-mode; empty: normal
++        std::string      m_isolation;              // "isolate", or empty: auto
+         clip_shape       m_clip_path;
+         int              m_text_wrap_mode  = 0; // 1: nowrap, 2: wrap, whatever white-space is
+         int              m_text_wrap_style = 0;
+@@ -377,6 +379,15 @@
+             return m_filter;
+         }
+ 
++        const std::string& get_blend() const
++        {
++            return m_blend;
++        }
++        bool isolated() const
++        {
++            return !m_isolation.empty();
++        }
++
+         // position: absolute or fixed
+         bool is_out_of_flow() const
+         {
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -155,6 +155,13 @@
+         virtual void push_filter(litehtml::uint_ptr /*hdc*/, const std::string& /*filter*/) {}
+         virtual void pop_filter(litehtml::uint_ptr /*hdc*/) {}
+ 
++        // What is drawn between the two is a stacking context: mix-blend-mode in it mixes with nothing under it.
++        virtual void begin_context(litehtml::uint_ptr /*hdc*/) {}
++        virtual void end_context(litehtml::uint_ptr /*hdc*/) {}
++        // What is drawn between the two is mixed with what the stacking context around it drew before (mix-blend-mode).
++        virtual void push_blend(litehtml::uint_ptr /*hdc*/, const std::string& /*mode*/) {}
++        virtual void pop_blend(litehtml::uint_ptr /*hdc*/) {}
++
+         // Draw the dropdown marker of a one-line select (a down-pointing chevron) inside pos.
+         virtual void draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                           const litehtml::web_color& color, const litehtml::clipping* clip) = 0;
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, _text_wrap_, _text_wrap_mode_, _text_wrap_style_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, _text_wrap_, _text_wrap_mode_, _text_wrap_style_, _mix_blend_mode_, _isolation_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -560,6 +560,8 @@
+     {
+         m_filter.clear();
+     }
++    m_blend     = el->get_property<std::string>(_mix_blend_mode_, false, "", offset(m_blend));
++    m_isolation = el->get_property<std::string>(_isolation_, false, "", offset(m_isolation));
+     m_clip_path = el->get_property<clip_shape>(_clip_path_, false, {}, offset(m_clip_path));
+     for(auto& length : m_clip_path.lengths)
+     {
+@@ -1619,6 +1621,8 @@
+     ret.emplace_back("z_index", m_z_index.to_string());
+     ret.emplace_back("opacity", std::to_string(m_opacity));
+     ret.emplace_back("filter", m_filter.empty() ? "none" : m_filter);
++    ret.emplace_back("mix-blend-mode", m_blend.empty() ? "normal" : m_blend);
++    ret.emplace_back("isolation", isolated() ? "isolate" : "auto");
+     ret.emplace_back("fill", m_fill.to_string());
+     ret.emplace_back("vertical_align", css_values(vertical_align_strings).value_by_index(m_vertical_align));
+     ret.emplace_back("float", css_values(element_float_strings).value_by_index(m_float));
+@@ -1688,7 +1692,8 @@
+     add_int("container_type", static_cast<int>(m_container_type));
+     add("z_index", m_z_index.to_string());
+     // what makes a stacking context, which layout gathers
+-    add_int("context", m_opacity < 1.0f || !m_filter.empty() || !m_mask.is_empty() || m_clip_path.kind != clip_shape::none);
++    add_int("context", m_opacity < 1.0f || !m_filter.empty() || !m_mask.is_empty() || m_clip_path.kind != clip_shape::none ||
++                           !m_blend.empty() || isolated());
+     add_int("transform_count", static_cast<int>(m_transform.size()));
+     for(const auto& length : m_transform)
+     {
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -57,6 +57,24 @@
+         {
+             return;
+         }
++        const std::string& blend   = el->src_el()->css().get_blend();
++        const bool         blended = !blend.empty() && el->creates_stacking_context();
++        if(blended)
++        {
++            container->push_blend(hdc, blend);
++        }
++        struct end_blend
++        {
++            litehtml::document_container* container;
++            litehtml::uint_ptr            hdc;
++            ~end_blend()
++            {
++                if(container)
++                {
++                    container->pop_blend(hdc);
++                }
++            }
++        } after{blended ? container : nullptr, hdc};
+         // In motion: drawn turned and moved from where it is laid out.
+         const bool moving = el->src_el()->css().has_motion() && el->creates_stacking_context();
+         if(moving)
+@@ -104,12 +122,20 @@
+         {
+             container->push_filter(hdc, filter);
+         }
++        const bool context = el->creates_stacking_context();
++        if(context)
++        {
++            container->begin_context(hdc);
++        }
+         if(el->is_visible())
+         {
+             el->src_el()->draw(hdc, x, y, clip, draw_clipping, el);
+         }
+-        el->draw_stacking_context(hdc, x, y, clip, el->creates_stacking_context(), cur_clipping, abs_clipping,
+-                                  fixed_clipping);
++        el->draw_stacking_context(hdc, x, y, clip, context, cur_clipping, abs_clipping, fixed_clipping);
++        if(context)
++        {
++            container->end_context(hdc);
++        }
+         if(filtered)
+         {
+             container->pop_filter(hdc);
+@@ -2056,6 +2082,11 @@
+     {
+         return true;
+     }
++    // https://drafts.fxtf.org/compositing/#mix-blend-mode, #isolation
++    if((!css.get_blend().empty() || css.isolated()) && supports_atomic_painting(css))
++    {
++        return true;
++    }
+     if(css.get_clip_path().kind != clip_shape::none && supports_atomic_painting(css))
+     {
+         return true;
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -1175,6 +1175,23 @@
+                 return;
+             }
+ 
++        case _mix_blend_mode_:
++            if(is_one_of(ident, "normal", "initial", "unset", "multiply", "screen", "overlay", "darken", "lighten") ||
++               is_one_of(ident, "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion",
++                         "hue", "saturation", "color", "luminosity", "plus-lighter"))
++            {
++                const bool none = is_one_of(ident, "normal", "initial", "unset");
++                add_parsed_property(name, property_value(none ? std::string() : ident, important));
++            }
++            return;
++
++        case _isolation_:
++            if(is_one_of(ident, "auto", "isolate", "initial", "unset"))
++            {
++                add_parsed_property(name, property_value(std::string(ident == "isolate" ? "isolate" : ""), important));
++            }
++            return;
++
+         case _backface_visibility_:
+             if(is_one_of(ident, "visible", "hidden", "initial", "unset"))
+             {

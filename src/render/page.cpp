@@ -1900,6 +1900,8 @@ class View : public litehtml::document_container {
                 case litehtml::clip_shape::url: all = "url(\"" + shape.text + "\")"; break;
             }
             static const char *const boxes[] = {"", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+            set("mix-blend-mode", c.get_blend().empty() ? "normal" : c.get_blend());
+            set("isolation", c.isolated() ? "isolate" : "auto");
             const std::string box = shape.kind == litehtml::clip_shape::box && shape.of == litehtml::clip_shape::border ? "border-box" : boxes[shape.of];
             set("clip-path", all.empty() ? box : box.empty() ? all : all + " " + box);
         }
@@ -2977,6 +2979,7 @@ class View : public litehtml::document_container {
             }
             Op made = turned({op}, {}, [](const Box &q) { return q; }, nullptr, &cut);
             if (!made.image) continue;
+            made.blend = op.blend;
             made.fixed = op.fixed, made.stick = op.stick;
             out_->push_back(std::move(made));
         }
@@ -3169,7 +3172,7 @@ class View : public litehtml::document_container {
     // (draw_again) when nothing around it does something to it as well.
     void push_motion(litehtml::uint_ptr, const litehtml::element::ptr &el, const std::array<float, 8> &matrix, float opacity,
                      const std::array<const litehtml::clipping *, 4> &outer) override {
-        const bool alone = frame_ == page_.b.main && in_motion_.empty() && shapes_.empty() && masks_.empty() && cuts_.empty() && filters_.empty() && this->opacity() >= 1;
+        const bool alone = frame_ == page_.b.main && in_motion_.empty() && shapes_.empty() && masks_.empty() && cuts_.empty() && filters_.empty() && blends_.empty() && this->opacity() >= 1;
         in_motion_.push_back({el, opacity, alone});
         shapes_.push_back({out_ != nullptr ? out_->size() : 0, matrix, outer, frame_clip_});
         opacity_.push_back(this->opacity());
@@ -3351,7 +3354,7 @@ class View : public litehtml::document_container {
         add(all.w), add(all.h);
         std::vector<std::shared_ptr<const Image>> sources;
         for (const Op &op : ops) {
-            key += static_cast<char>(op.kind);
+            key += {static_cast<char>(op.kind), static_cast<char>(op.blend)};
             put(op.box);
             key += {static_cast<char>(op.color.r), static_cast<char>(op.color.g), static_cast<char>(op.color.b), static_cast<char>(op.color.a), static_cast<char>(op.clipped)};
             if (op.clipped) put(op.clip);
@@ -3380,6 +3383,8 @@ class View : public litehtml::document_container {
                 on.save();
                 auto &st = on.state();
                 st.matrix = full;
+                for (const auto &[name, of] : kBlends)
+                    if (of == op.blend && op.blend != Blend::Normal && ops.size() > 1) st.op = of == Blend::PlusLighter ? "lighter" : name;
                 if (op.clipped) {
                     canvas::Path clip;
                     // (within what there is: a clip open to a side reaches very far)
@@ -3449,6 +3454,110 @@ class View : public litehtml::document_container {
         made.box = all;
         made.image = kept.image;
         return made;
+    }
+    // mix-blend-mode: what an element drew is mixed with what the stacking context around it drew before: by the app as
+    // it draws, or, when that is not all behind it, on a picture of that whole context.
+    void begin_context(litehtml::uint_ptr) override {
+        contexts_.push_back({out_ != nullptr ? out_->size() : 0, false});
+    }
+    void end_context(litehtml::uint_ptr) override {
+        if (contexts_.empty()) return;
+        const Context c = contexts_.back();
+        contexts_.pop_back();
+        if (!c.apart || out_ == nullptr || c.start >= out_->size()) return;
+        Box all{0, 0, 0, 0};
+        for (size_t i = c.start; i < out_->size(); ++i) {
+            const Op &op = (*out_)[i];
+            Box q = extent(op);
+            if (op.clipped && !intersect(q, op.clip)) continue;
+            if (op.kind == Op::Kind::Video || op.live) return;
+            all = all.w <= 0 ? q : around(all, q);
+        }
+        if (all.w > 2048 || all.h > 2048) return;  // (it would not be sharp)
+        flatten(c.start, Blend::Normal);
+    }
+    void push_blend(litehtml::uint_ptr, const std::string &mode) override {
+        blends_.push_back({out_ != nullptr ? out_->size() : 0, blend_of(mode)});
+    }
+    void pop_blend(litehtml::uint_ptr) override {
+        if (blends_.empty()) return;
+        const auto [start, mode] = blends_.back();
+        blends_.pop_back();
+        if (out_ == nullptr || start >= out_->size() || mode == Blend::Normal) return;
+        std::vector<Box> boxes;
+        Box all{0, 0, 0, 0};
+        for (size_t i = start; i < out_->size(); ++i) {
+            Op &op = (*out_)[i];
+            Box q = extent(op);
+            if (op.clipped) intersect(q, op.clip);
+            if (q.w > 0 && q.h > 0) all = all.w <= 0 ? q : around(all, q);
+            boxes.push_back(q);
+        }
+        if (all.w <= 0) return;
+        if (!contexts_.empty()) {  // (the page itself has its background behind it)
+            bool any = false, behind = false;
+            for (size_t i = contexts_.back().start; i < start && !behind; ++i) {
+                const Op &op = (*out_)[i];
+                Box q = op.box;
+                if (op.clipped && !intersect(q, op.clip)) continue;
+                const auto over = [](const Box &a, const Box &b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; };
+                if (!over(op.kind == Op::Kind::Text ? extent(op) : q, all)) continue;
+                any = true;
+                const bool solid = op.kind == Op::Kind::Fill ? op.color.a == 255 && op.radius <= 0 : op.kind == Op::Kind::Video;
+                behind = solid && q.x <= all.x + 0.5f && q.y <= all.y + 0.5f && q.x + q.w >= all.x + all.w - 0.5f && q.y + q.h >= all.y + all.h - 0.5f;
+            }
+            if (!any) return;
+            contexts_.back().apart = contexts_.back().apart || !behind;
+        }
+        // One by one when none is over another, else all of it as one picture.
+        bool alone = boxes.size() <= 64;
+        for (size_t i = 0; i < boxes.size() && alone; ++i)
+            for (size_t j = i + 1; j < boxes.size() && alone; ++j) {
+                Box q = boxes[i];
+                alone = q.w <= 0 || q.h <= 0 || boxes[j].w <= 0 || boxes[j].h <= 0 || !intersect(q, boxes[j]) || q.w < 0.01f || q.h < 0.01f;
+            }
+        const bool moving = std::any_of(out_->begin() + static_cast<std::ptrdiff_t>(start), out_->end(), [](const Op &op) { return op.kind == Op::Kind::Video || op.live; });
+        if (!alone && !moving) return flatten(start, mode);
+        std::vector<Op> ops = take_from(start);
+        for (Op &op : ops) {
+            const bool plain = (op.kind == Op::Kind::Fill && op.radius <= 0) || op.kind == Op::Kind::Image;
+            out_->push_back(std::move(op));
+            if (plain) out_->back().blend = mode;
+            else if (out_->back().kind != Op::Kind::Video) flatten(out_->size() - 1, mode);
+        }
+    }
+    static Blend blend_of(const std::string &mode) {
+        for (const auto &[name, of] : kBlends)
+            if (mode == name) return of;
+        return Blend::Normal;
+    }
+    static constexpr std::pair<const char *, Blend> kBlends[] = {
+        {"multiply", Blend::Multiply}, {"screen", Blend::Screen}, {"overlay", Blend::Overlay}, {"darken", Blend::Darken}, {"lighten", Blend::Lighten},
+        {"color-dodge", Blend::ColorDodge}, {"color-burn", Blend::ColorBurn}, {"hard-light", Blend::HardLight}, {"soft-light", Blend::SoftLight},
+        {"difference", Blend::Difference}, {"exclusion", Blend::Exclusion}, {"hue", Blend::Hue}, {"saturation", Blend::Saturation},
+        {"color", Blend::Color}, {"luminosity", Blend::Luminosity}, {"plus-lighter", Blend::PlusLighter}};
+    static Box around(const Box &a, const Box &b) {
+        const float x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+        return Box{x, y, std::max(a.x + a.w, b.x + b.w) - x, std::max(a.y + a.h, b.y + b.h) - y};
+    }
+    // What was drawn since `start` becomes one picture, as it is.
+    void flatten(size_t start, Blend mode) {
+        std::vector<Op> ops = take_from(start);
+        const bool fixed = !ops.empty() && ops[0].fixed;
+        const int stick = ops.empty() ? -1 : ops[0].stick;
+        if (!fixed)  // of what is very large, what is near the screen
+            for (Op &op : ops) {
+                const Box q = extent(op), near = box_of(window_);
+                if (std::max(q.w, q.h) <= 2048) continue;
+                if (op.clipped) intersect(op.clip, near);
+                else op.clipped = true, op.clip = near;
+            }
+        Op made = turned(ops, {}, [](const Box &q) { return q; }, nullptr);
+        // (what was in motion in it is not in the list any more)
+        std::erase_if(drawn_, [start](const Drawn &d) { return d.start >= start; });
+        if (!made.image) return;
+        made.fixed = fixed, made.stick = stick, made.blend = mode;
+        out_->push_back(std::move(made));
     }
     // filter: what was drawn between push_filter and pop_filter has its colours changed.
     void push_filter(litehtml::uint_ptr, const std::string &value) override {
@@ -4087,6 +4196,12 @@ class View : public litehtml::document_container {
     };
     std::vector<MaskScope> masks_;
     std::vector<std::pair<size_t, litehtml::clip_outline>> cuts_;
+    struct Context {
+        size_t start;  // the first op of a stacking context
+        bool apart;    // something in it is mixed with what is not all behind it: it is to be a picture
+    };
+    std::vector<Context> contexts_;
+    std::vector<std::pair<size_t, Blend>> blends_;
     struct Shape {
         size_t start;                                    // where in the list it began
         std::array<float, 8> matrix;
