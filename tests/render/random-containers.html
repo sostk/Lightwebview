@@ -1,0 +1,39 @@
+<!DOCTYPE html><meta charset="utf-8"><title>container queries, at random</title><style>body{margin:0}</style><style id=st></style><div id=top></div>
+<script>
+// ?FROM-TO, with x: without floats, margins and lines: containers in containers, with rules at random for them, and changes: where all is after each
+const [from,to=from]=(location.search.slice(1)||'1-12').split('-').map((v)=>parseInt(v)),plain=/x/.test(location.search);
+for(let seed=from;seed<=to;seed++){
+ let x=seed*7919+13;const n=(k)=>(x=(x*1103515245+12345)%2147483648,Math.floor(x/65536)%k),of=(a)=>a[n(a.length)],often=(p)=>n(100)<p;
+ const cls=()=>'k'+n(6),size=()=>of([40,75,100,140,180,220,300,420])+'px';
+ const type=()=>of(['container-type:inline-size','container-type:inline-size','container-type:size;height:'+size(),'container:a/inline-size','container:b/size;height:'+size(),'container-name:a','container:a b/inline-size']);
+ const unit=()=>of(['cqw','cqh','cqi','cqb','cqmin','cqmax']);
+ const len=()=>often(35)?(5+n(60))+unit():often(15)?`calc(${n(30)}${unit()} + ${n(40)}px)`:size();
+ const look=()=>of([()=>'width:'+len(),()=>'height:'+len(),()=>'min-height:'+len(),()=>'padding-left:'+n(20)+of(['px','cqw']),()=>'display:'+of(plain?['flex','block','grid','none','flow-root']:['flex','block','inline-block','grid','none','flow-root']),()=>(plain?'padding-top:':'margin-top:')+n(20)+'px',()=>'width:'+of([25,50,80,100])+'%',()=>type(),()=>'--v:'+size(),()=>'max-width:'+len(),()=>'font-size:'+of(['10px','2em','5cqw']),()=>'float:'+of(plain?['none']:['left','none']),()=>'flex:'+of(['1','none','0 1 auto'])])();
+ const feature=()=>of([()=>`(min-width:${size()})`,()=>`(max-width:${size()})`,()=>`(width>${size()})`,()=>`(${size()}<=width<${size()})`,()=>`(height>=${size()})`,()=>'(orientation:'+of(['landscape','portrait'])+')',()=>`(aspect-ratio>${of(['1','2/1','1/2'])})`,()=>`(width>=${3+n(20)}em)`])();
+ const cond=()=>of([()=>feature(),()=>feature(),()=>'not '+feature(),()=>feature()+' and '+feature(),()=>feature()+' or '+feature(),()=>of(['a','b'])+' '+feature()])();
+ const sel=()=>of([()=>'.'+cls(),()=>'.'+cls()+' .'+cls(),()=>'.'+cls()+'>div',()=>'.'+cls()+'+div',()=>'.'+cls()+'::before',()=>'.'+cls()+':first-child'])();
+ const rule=()=>{const s=sel();return s+'{'+(s.endsWith('before')?'content:"";display:block;height:'+of([3,7])+'px;':'')+look()+';'+look()+'}'};
+ let css='#top{width:640px;font:16px/20px monospace}#top div{min-height:4px}#top .k5{height:var(--v,9px)}';
+ for(let i=0;i<6;i++)css+=rule();
+ for(let i=0;i<14;i++)css+=`@container ${cond()}{${rule()}${often(20)?`@container ${cond()}{${rule()}}`:''}}`;
+ st.textContent=css;
+ const make=(d)=>{const e=document.createElement('div');e.className=cls()+(often(50)?' '+cls():'');if(often(45))e.style.cssText=type()+(often(40)?';width:'+size():'');if(d<4)for(let i=n(4)+(d<2);i>0;i--)e.append(make(d+1));return e};
+ top_=document.getElementById('top');top_.style.cssText='';top_.replaceChildren(make(0),make(0));
+ const all=()=>[...top_.querySelectorAll('div')];
+ const say=(what)=>{let h=0;const t=all().map((e)=>{const b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map((v)=>Math.round(v)).join()}).join(' ');for(const c of t)h=(h*31+c.charCodeAt(0))|0;console.log('step',seed,what,/x/.test(location.hash)?h:t)};
+ say('start');
+ for(let i=0;i<10;i++){
+  const e=of(all().length?all():[top_]);
+  const what=of(['width','width','class','type','add','remove','top','style']);
+  if(what=='width')e.style.width=size();
+  else if(what=='class')e.classList.toggle(cls());
+  else if(what=='type')e.style.cssText=type();
+  else if(what=='add')e.append(make(3));
+  else if(what=='remove'){if(all().length>4)e.remove()}
+  else if(what=='top')top_.style.width=(300+n(500))+'px';
+  else e.style.cssText=look()+';'+look();
+  say(i+' '+what);
+ }
+}
+console.log('all steps done');
+</script>

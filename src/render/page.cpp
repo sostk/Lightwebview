@@ -554,11 +554,23 @@ class View : public litehtml::document_container {
             ++looks_version_;
             redo = true;
         }
+        if (match_containers()) redo = true;
         sync_focus();
         sync_pointer();
         if (move_all(page_.b.now_ms(), true)) redo = true;
+        if (match_containers()) redo = true;
         if (redo || looks) restore_scrolls();
         return redo || looks;
+    }
+
+    // @container rules, after what may have been laid out otherwise.
+    uint64_t matched_version_ = ~0ull;
+    bool match_containers() {
+        if (!doc_ || matched_version_ == looks_version_) return false;
+        const bool changed = doc_->match_containers([](const litehtml::position &) {});
+        if (changed) ++looks_version_, ++page_.stats.layouts;
+        matched_version_ = looks_version_;
+        return changed;
     }
 
     // --- what scripts move by and by ---
@@ -1197,6 +1209,7 @@ class View : public litehtml::document_container {
         }
         if (!attrs.empty()) again_all_ = true;
         if (differs) ++looks_version_;
+        if (differs && match_containers()) again_all_ = true;
         return differs;
     }
     // Whether something is to be drawn anew as time goes by.

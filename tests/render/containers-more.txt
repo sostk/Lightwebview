@@ -1,0 +1,10 @@
+load 110 rgb(200, 0, 0)
+many 450
+narrow 600
+wide 450
+vh true
+none ran 
+goes on true
+ended background-color,start background-color,start width,width 10 rgb(0, 0, 0)
+animated 77 300
+resized 1 5

@@ -1,0 +1,1119 @@
+Container queries: @container with size and style() conditions, container-type and container-name, the units cqw, cqh, cqi, cqb, cqmin and cqmax. What is in a container is styled again after a layout that made it another size
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -70,6 +70,7 @@
+         length_vector           m_transform;
+         size_t                  m_transform_own = 0; // where transform's own begin, after translate, rotate and scale
+         length_vector           m_transform_origin; // x, y; empty: the middle
++        std::string             m_container_names;  // with spaces between
+         std::string             m_backface;         // "hidden" or nothing
+         // Animations and transitions, which whoever draws the page runs (document_container knows the time).
+         // moves: the longhands' lists as written, by animation-name...; empty for nearly all elements.
+@@ -577,6 +578,10 @@
+         void         set_caption_side(caption_side side);
+ 
+         container_type get_container_type() const;
++        const std::string& container_names() const
++        {
++            return m_container_names;
++        }
+         void           set_container_type(container_type type);
+ 
+         // A multi-column container is a block container whose column-count or column-width is
+--- a/include/litehtml/css_selector.h
++++ b/include/litehtml/css_selector.h
+@@ -232,6 +232,13 @@
+         void set_tree(int tree);
+         bool is_media_valid() const;
+         void add_media_to_doc(document* doc) const;
++        // Whether the @container rules it is in hold for the element it selects (or is ::before or ::after of).
++        bool in_containers() const
++        {
++            return m_media_query && !m_media_query->containers().empty();
++        }
++        bool containers_hold(const element* el) const;
++        bool is_pseudo_element() const; // ::before, ::after
+         // Whether it tests anywhere what the user's doing changes: :hover, :active, :focus and its kin.
+         bool has_state() const;
+ 
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -305,7 +305,7 @@
+     // CSS units
+     // ==========================================================
+     inline constexpr auto css_units_strings =
+-        split_css_values<19>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch;lh;rlh");
++        split_css_values<24>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch;lh;rlh;cqw;cqh;cqmin;cqmax");
+ 
+     enum css_units : uint8_t // see css_length
+     {
+@@ -327,6 +327,10 @@
+         css_units_ch,
+         css_units_lh,
+         css_units_rlh,
++        css_units_cqw, // of the container around the element (css containment)
++        css_units_cqh,
++        css_units_cqmin,
++        css_units_cqmax,
+     };
+ 
+     // ==========================================================
+@@ -849,12 +853,11 @@
+     // ==========================================================
+     // CSS Property: container-type
+     // ==========================================================
+-    inline constexpr auto container_type_strings = split_css_values<4>("normal;none;size;inline-size");
++    inline constexpr auto container_type_strings = split_css_values<3>("normal;size;inline-size");
+ 
+     enum container_type
+     {
+         container_type_normal,
+-        container_type_none,
+         container_type_size,
+         container_type_inline_size,
+     };
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -258,6 +258,15 @@
+         void                           get_fixed_boxes(position::vector& fixed_boxes);
+         void                           add_fixed_box(const position& pos);
+         void                           add_media_list(const media_query_list_list::ptr& list);
++
++        // The @container rules, and lengths like 1cqw, go by how large the elements around were laid out last. After a
++        // layout this styles again what that is different for, and lays it out, until it all fits. True if anything changed.
++        bool match_containers(const std::function<void(const position&)>& redraw_box);
++        void note_container(element& el);
++        void computing(element* el)
++        {
++            m_computing = el;
++        }
+         bool                           media_changed();
+         bool                           lang_changed();
+         bool                           match_lang(const std::string& lang);
+@@ -366,6 +375,13 @@
+             std::unordered_map<string_id, std::vector<int>>      by_class, by_tag, by_state;
+         };
+         const element*                      m_still = nullptr;
++        std::vector<litehtml::weak_ptr<element>> m_containers; // those that are, or were, a container
++        element*                            m_computing        = nullptr; // whose styles are computed now
++        bool                                m_container_styles = false;   // there are style() queries
++        size                                m_container_media;            // the viewport they were last matched for
++        // Styles elements whose rules came or went.
++        bool restyle(const std::vector<litehtml::shared_ptr<element>>& touched, bool variables, bool layout,
++                     const std::function<void(const position&)>& redraw_box);
+         mutable std::shared_ptr<tree_index> m_tree;
+ 
+       public:
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -54,6 +54,9 @@
+         uint32_t                              m_quote_walk = 0; // the walk that goes through it for quotes in it
+         std::list<litehtml::weak_ptr<render_item>> m_renders;
+         used_selector::vector                 m_used_styles;
++        container_box                         m_container;
++        bool                                  m_in_containers   = false; // the document's list has it
++        bool                                  m_container_units = false; // it has lengths of its container's size
+ 
+         virtual void select_all(const css_selector& selector, elements_list& res);
+         element::ptr _add_before_after(int type, const style& style);
+@@ -75,6 +78,10 @@
+         }
+ 
+         const css_properties& css() const;
++        const container_box&  container() const
++        {
++            return m_container;
++        }
+         css_properties&       css();
+ 
+         bool     in_normal_flow() const;
+--- a/include/litehtml/media_query.h
++++ b/include/litehtml/media_query.h
+@@ -5,6 +5,7 @@
+ #include "css_tokenizer.h"
+ #include "string_id.h"
+ #include "types.h"
++#include "css_length.h"
+ 
+ namespace litehtml
+ {
+@@ -125,6 +126,66 @@
+     media_query_list parse_media_query_list(const css_token_vector& tokens, const litehtml::shared_ptr<document>& doc);
+     media_query_list parse_media_query_list(const std::string& str, const litehtml::shared_ptr<document>& doc);
+ 
++    // What an element is to the @container rules for what is in it: the size of its content box as it was laid out last.
++    struct container_box
++    {
++        bool    laid_out = false;
++        bool    seen     = false; // it has been a container before
++        int     type     = 0;     // container_type
++        pixel_t width    = 0_px;
++        pixel_t height   = 0_px;
++        pixel_t font     = 0_px;
++        std::string names;
++
++        bool same(const container_box& v) const
++        {
++            return laid_out == v.laid_out && type == v.type && width == v.width && height == v.height && font == v.font &&
++                   names == v.names;
++        }
++    };
++
++    class element;
++
++    // https://drafts.csswg.org/css-conditional-5/#container-rule
++    // @container <name>? <condition>?
++    struct container_query
++    {
++        using ptr = litehtml::shared_ptr<const container_query>;
++
++        struct node
++        {
++            enum kind_t
++            {
++                all_of,
++                one_of,
++                none_of,
++                width,
++                height,
++                ratio,
++                orientation,
++                variable
++            };
++            kind_t            kind = all_of;
++            std::vector<node> of;
++            // left op value op2 value2, with what is asked for at the left
++            std::uint16_t    op = 0, op2 = 0;
++            css_length       value, value2;
++            float            number = 0, number2 = 0;
++            string_id        name   = empty_id; // of the variable
++            bool             any    = false;    // whether it has a value at all
++            std::string      text;              // what the variable is to be
++        };
++
++        std::string name;
++        node        condition;
++        bool        unknown = false; // something in it is not known here: it never holds
++        bool        of_width = false, of_height = false, of_style = false;
++
++        static ptr parse(const css_token_vector& prelude);
++        // Whether it holds for what is in `from` (which may be the container itself).
++        bool holds(const element* from) const;
++    };
++
+     class media_query_list_list
+     {
+       public:
+@@ -134,8 +195,18 @@
+       private:
+         std::vector<media_query_list> m_media_query_lists;
+         bool                          m_is_used = false;
++        // The @container rules around, which hold for one element and not for another
++        std::vector<container_query::ptr> m_containers;
+ 
+       public:
++        void add(container_query::ptr query)
++        {
++            m_containers.push_back(std::move(query));
++        }
++        const std::vector<container_query::ptr>& containers() const
++        {
++            return m_containers;
++        }
+         void add(const media_query_list& mq_list)
+         {
+             m_media_query_lists.push_back(mq_list);
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_length.cpp
++++ b/src/css_length.cpp
+@@ -17,7 +17,7 @@
+         {
+             unit.erase(0, 1);
+         }
+-        return css_values(css_units_strings).value_index(unit == "vi" ? "vw" : unit == "vb" ? "vh" : unit);
++        return css_values(css_units_strings).value_index(unit == "vi" ? "vw" : unit == "vb" ? "vh" : unit == "cqi" ? "cqw" : unit == "cqb" ? "cqh" : unit);
+     }
+ 
+     struct css_math_expression
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -229,6 +229,7 @@
+         el->get_property<int>(_caption_side_, true, caption_side_top, offset(m_caption_side)));
+     m_container_type = static_cast<container_type>(
+         el->get_property<int>(_container_type_, false, container_type_normal, offset(m_container_type)));
++    m_container_names = el->get_property<std::string>(_container_name_, false, "", offset(m_container_names));
+ 
+     if(el->tag() == _button_ && !is_one_of(m_display, display_none, display_contents, display_flex, display_inline_flex,
+                                            display_grid, display_inline_grid))
+--- a/src/css_selector.cpp
++++ b/src/css_selector.cpp
+@@ -3,6 +3,7 @@
+ #include "css_parser.h"
+ #include "internal.h"
+ #include "document.h"
++#include "element.h"
+ #include <set>
+ 
+ namespace litehtml
+@@ -106,6 +107,24 @@
+         }
+     }
+ 
++    bool css_selector::is_pseudo_element() const
++    {
++        return std::any_of(m_right.m_attrs.begin(), m_right.m_attrs.end(),
++                           [](const css_attribute_selector& a) { return a.type == select_pseudo_element; });
++    }
++
++    bool css_selector::containers_hold(const element* el) const
++    {
++        if(!in_containers())
++        {
++            return true;
++        }
++        const auto     around = is_pseudo_element() ? nullptr : el->parent();
++        const element* from   = around ? around.get() : is_pseudo_element() ? el : nullptr;
++        const auto&    all    = m_media_query->containers();
++        return std::all_of(all.begin(), all.end(), [from](const auto& q) { return q->holds(from); });
++    }
++
+     void css_selector::add_media_to_doc(document* doc) const
+     {
+         if(m_media_query && doc)
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -1075,6 +1075,38 @@
+         case css_units_vmax:
+             ret = pixel_t(std::max(m_media.height.value(), m_media.width.value()) * val.val() / 100.0f);
+             break;
++        case css_units_cqw:
++        case css_units_cqh:
++        case css_units_cqmin:
++        case css_units_cqmax:
++            {
++                // Of the nearest container that has that size; else of the viewport
++                const auto of = [this](bool width) {
++                    if(m_computing)
++                    {
++                        m_computing->m_container_units = true;
++                        for(auto el = m_computing->parent(); el; el = el->parent())
++                        {
++                            const int type = el->css().get_container_type();
++                            if(type == container_type_size || (width && type == container_type_inline_size))
++                            {
++                                if(!el->m_container.laid_out)
++                                {
++                                    break;
++                                }
++                                return width ? el->m_container.width : el->m_container.height;
++                            }
++                        }
++                    }
++                    return width ? m_media.width : m_media.height;
++                };
++                const bool least = val.units() == css_units_cqmin, most = val.units() == css_units_cqmax;
++                const auto base = least  ? std::min(of(true), of(false))
++                                  : most ? std::max(of(true), of(false))
++                                         : of(val.units() == css_units_cqw);
++                ret = pixel_t(static_cast<float>(base) * val.val() / 100.0f);
++                break;
++            }
+         case css_units_rem:
+             ret = pixel_t(m_root->css().get_font_size().value() * val.val());
+             break;
+@@ -2697,13 +2729,22 @@
+                 }
+             }
+         }
+-        layout = layout && remake.empty();
+         if(touched.empty())
+         {
+             return true;
+         }
+         changed = true;
++        return restyle(touched, variables, layout && remake.empty(), redraw_box);
++    }
+ 
++    bool document::restyle(const std::vector<element::ptr>& touched, bool variables, bool layout,
++                           const std::function<void(const position&)>& redraw_box)
++    {
++        std::set<const element*> touched_set;
++        for(const auto& el : touched)
++        {
++            touched_set.insert(el.get());
++        }
+         styles_update update;
+         const auto    outermost = [&](const element::ptr& el) {
+             for(auto up = el->parent(); up; up = up->parent())
+@@ -2717,9 +2758,28 @@
+         };
+         std::vector<element::ptr> outer;
+         std::vector<std::string>  layouts;
++        // (with ::before and ::after, whose rules are the element's)
++        const auto signature = [](const element::ptr& el) {
++            auto all = el->css().layout_signature();
++            for(const auto& child : el->children())
++            {
++                if(is_one_of(child->tag(), __tag_before_, __tag_after_))
++                {
++                    all += child->css().layout_signature();
++                }
++            }
++            return all;
++        };
+         for(const auto& el : touched)
+         {
+-            layouts.push_back(el->css().layout_signature());
++            layouts.push_back(signature(el));
++            for(const auto& child : el->children())
++            {
++                if(is_one_of(child->tag(), __tag_before_, __tag_after_))
++                {
++                    update.changed_elements.push_back(child);
++                }
++            }
+             if(outermost(el))
+             {
+                 outer.push_back(el);
+@@ -2768,7 +2828,7 @@
+         update.layout_changed      = variables;
+         for(size_t i = 0; i < touched.size() && !update.layout_changed; i++)
+         {
+-            update.layout_changed = touched[i]->css().layout_signature() != layouts[i] ||
++            update.layout_changed = signature(touched[i]) != layouts[i] ||
+                                     touched[i]->css().get_display() == display_contents;
+         }
+         if(!layout)
+@@ -2799,6 +2859,166 @@
+         return true;
+     }
+ 
++    void document::note_container(element& el)
++    {
++        if(!el.m_in_containers && el.css().get_container_type() != container_type_normal)
++        {
++            el.m_in_containers = true;
++            m_containers.push_back(el.shared_from_this());
++        }
++    }
++
++    bool document::match_containers(const std::function<void(const position&)>& redraw_box)
++    {
++        bool any = false;
++        // (each time those in the ones that changed: as often as containers are in one another)
++        for(int times = 0; times < 32 && m_root; times++)
++        {
++            const bool all = m_container_styles || (times == 0 && (m_container_media.width != m_media.width || m_container_media.height != m_media.height));
++            m_container_media = size(m_media.width, m_media.height);
++            std::vector<element::ptr> changed;
++            std::set<const element*>  changed_set, fresh;
++            for(size_t i = 0; i < m_containers.size();)
++            {
++                const auto el = m_containers[i].lock();
++                if(!el)
++                {
++                    m_containers[i] = m_containers.back();
++                    m_containers.pop_back();
++                    continue;
++                }
++                i++;
++                container_box now;
++                const auto&   css = el->css();
++                now.type          = css.get_container_type();
++                if(now.type != container_type_normal)
++                {
++                    now.names = css.container_names();
++                    now.font  = css.get_font_size();
++                    if(!is_one_of(css.get_display(), display_none, display_contents, display_inline))
++                    {
++                        for(const auto& weak : el->m_renders)
++                        {
++                            if(const auto item = weak.lock())
++                            {
++                                now.laid_out = true;
++                                now.width    = item->pos().width;
++                                now.height   = now.type == container_type_size ? item->pos().height : 0_px;
++                                break;
++                            }
++                        }
++                    }
++                }
++                now.seen = el->m_container.seen || now.laid_out;
++                if(!now.same(el->m_container))
++                {
++                    if(!el->m_container.seen)
++                    {
++                        fresh.insert(el.get());
++                    }
++                    el->m_container = now;
++                    changed.push_back(el);
++                    changed_set.insert(el.get());
++                }
++            }
++            if(changed.empty() && !all)
++            {
++                break;
++            }
++            std::vector<element::ptr> touched;
++            bool                      variables = false;
++            const auto                walk      = [&](const auto& self, const element::ptr& el, bool sized) -> void {
++                if(el->is_text() || el->css().get_display() == display_inline_text)
++                {
++                    return;
++                }
++                // (the rules of ::before and ::after are the element's)
++                const auto generated = [](const element::ptr& e) { return is_one_of(e->tag(), __tag_before_, __tag_after_); };
++                const bool within    = sized || changed_set.count(el.get()) != 0;
++                bool       mine = sized && el->m_container_units, pseudo = false;
++                if(within)
++                {
++                    for(const auto& child : el->children())
++                    {
++                        pseudo = pseudo || (child->m_container_units && generated(child));
++                    }
++                    mine = mine || pseudo;
++                }
++                for(const auto& used : el->m_used_styles)
++                {
++                    const auto& sel = *used->m_selector;
++                    if(sel.in_containers() && sel.is_media_valid() &&
++                       (sel.containers_hold(el.get()) && el->select(sel, true) != select_no_match) != used->m_used)
++                    {
++                        mine      = true;
++                        pseudo    = pseudo || sel.is_pseudo_element();
++                        variables = variables || (sel.m_style && sel.m_style->has_variables());
++                    }
++                }
++                if(mine)
++                {
++                    touched.push_back(el);
++                    if(pseudo)
++                    {
++                        for(const auto& child : el->children())
++                        {
++                            if(generated(child))
++                            {
++                                child->refresh_styles(false);
++                            }
++                        }
++                    }
++                }
++                for(const auto& child : el->children())
++                {
++                    if(!generated(child))
++                    {
++                        self(self, child, within);
++                    }
++                }
++            };
++            if(all)
++            {
++                walk(walk, m_root, false);
++            } else
++            {
++                for(const auto& el : changed)
++                {
++                    bool inside = false;
++                    for(auto up = el->parent(); up && !inside; up = up->parent())
++                    {
++                        inside = changed_set.count(up.get()) != 0;
++                    }
++                    if(!inside)
++                    {
++                        walk(walk, el, false);
++                    }
++                }
++            }
++            if(touched.empty())
++            {
++                break;
++            }
++            any              = true;
++            const auto noted = m_transitions.size();
++            restyle(touched, variables, true, redraw_box);
++            // What was only now known to be otherwise did not change
++            const auto first_seen = [&](const changed_look& look) {
++                for(auto up = look.el.lock(); up; up = up->parent())
++                {
++                    if(fresh.count(up.get()))
++                    {
++                        return true;
++                    }
++                }
++                return false;
++            };
++            m_transitions.erase(std::remove_if(m_transitions.begin() + static_cast<std::ptrdiff_t>(std::min(noted, m_transitions.size())), m_transitions.end(), first_seen),
++                                m_transitions.end());
++        }
++        return any;
++    }
++
+     litehtml::shared_ptr<render_item> document::relayout_root_for(const litehtml::shared_ptr<render_item>& item,
+                                                              const styles_update&                update) const
+     {
+@@ -3025,6 +3245,10 @@
+     {
+         if(list && !contains(m_media_lists, list))
+         {
++            for(const auto& q : list->containers())
++            {
++                m_container_styles = m_container_styles || q->of_style;
++            }
+             m_media_lists.push_back(list);
+         }
+     }
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -208,7 +208,7 @@
+             }
+             if(used_style->m_selector->is_media_valid())
+             {
+-                int res = select(*(used_style->m_selector), true);
++                int res = used_style->m_selector->containers_hold(this) ? select(*(used_style->m_selector), true) : select_no_match;
+                 if((res == select_no_match && used_style->m_used) || (res != select_no_match && !used_style->m_used))
+                 {
+                     return true;
+@@ -407,7 +407,8 @@
+                 return true;
+             }
+         }
+-        if(m_css->is_flow_root() || m_css->get_display() == display_inline_block ||
++        if((m_css->get_container_type() != container_type_normal && is_one_of(m_css->get_display(), display_block, display_list_item)) ||
++           m_css->is_flow_root() || m_css->get_display() == display_inline_block ||
+            m_css->get_display() == display_table_cell || m_css->get_display() == display_inline_flex || m_css->get_display() == display_flex ||
+            m_css->get_display() == display_grid || m_css->get_display() == display_inline_grid ||
+            m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -306,7 +306,14 @@
+             {
+                 used_selector::ptr us = std::make_unique<used_selector>(sel, false);
+ 
+-                if(sel->is_media_valid())
++                if(sel->is_media_valid() && !sel->containers_hold(this))
++                {
++                    // What it is for is there all the same, as it may hold once the container is laid out
++                    if((apply & (select_match_with_after | select_match_with_before)) && (sel->m_right.m_attrs.size() > 1 || sel->m_right.m_tag != star_id))
++                    {
++                        (apply & select_match_with_after) ? get_element_after(*sel->m_style, true) : get_element_before(*sel->m_style, true);
++                    }
++                } else if(sel->is_media_valid())
+                 {
+                     auto apply_before_after = [&]() {
+                         const auto& content_property = sel->m_style->get_property(_content_);
+@@ -492,7 +499,10 @@
+         m_style.subst_vars(this);
+ 
+         const auto seen = m_css->get_visibility();
++        doc->computing(this);
+         m_css->compute(this, doc);
++        doc->computing(nullptr);
++        doc->note_container(*this);
+         if(m_css->get_visibility() != seen && !m_renders.empty())
+         {
+             doc->visibility_changed();
+@@ -2211,7 +2221,7 @@
+ 
+             usel->m_used = false;
+ 
+-            if(usel->m_selector->is_media_valid())
++            if(usel->m_selector->is_media_valid() && usel->m_selector->containers_hold(this))
+             {
+                 int apply = select(*usel->m_selector, false);
+ 
+--- a/src/media_query.cpp
++++ b/src/media_query.cpp
+@@ -925,4 +925,338 @@
+         return false;
+     }
+ 
++
++    namespace
++    {
++        using cq_node = container_query::node;
++
++        bool cq_condition(const css_token_vector& tokens, container_query& q, cq_node& out);
++
++        // One value of a range: of tokens [from, to)
++        bool cq_value(const css_token_vector& tokens, size_t from, size_t to, cq_node::kind_t kind, css_length& length, float& number)
++        {
++            if(kind == cq_node::ratio)
++            {
++                const auto part = [&](size_t i) { return tokens[i].type == NUMBER && tokens[i].n.number >= 0; };
++                if(from >= to || !part(from))
++                {
++                    return false;
++                }
++                number = tokens[from].n.number;
++                if(to - from == 1)
++                {
++                    return true;
++                }
++                if(to - from != 3 || tokens[from + 1].ch != '/' || !part(from + 2))
++                {
++                    return false;
++                }
++                number /= tokens[from + 2].n.number;
++                return true;
++            }
++            return to - from == 1 && length.from_token(tokens[from], f_length);
++        }
++
++        bool cq_kind(const std::string& name, cq_node::kind_t& kind)
++        {
++            if(name == "width" || name == "inline-size")
++            {
++                kind = cq_node::width;
++            } else if(name == "height" || name == "block-size")
++            {
++                kind = cq_node::height;
++            } else if(name == "aspect-ratio")
++            {
++                kind = cq_node::ratio;
++            } else
++            {
++                return false;
++            }
++            return true;
++        }
++
++        bool cq_feature(const css_token_vector& tokens, cq_node& out)
++        {
++            if(tokens.empty())
++            {
++                return false;
++            }
++            const std::string first = lowcase(tokens[0].ident());
++            if(tokens.size() == 1)
++            {
++                out.op = '>';
++                if(first == "orientation")
++                {
++                    out.kind = cq_node::all_of; // (it always has one)
++                    return true;
++                }
++                return cq_kind(first, out.kind);
++            }
++            if(!first.empty() && tokens[1].ch == ':')
++            {
++                if(first == "orientation")
++                {
++                    const auto which = tokens.size() == 3 ? lowcase(tokens[2].ident()) : "";
++                    out.kind         = cq_node::orientation;
++                    out.any          = which == "landscape";
++                    return out.any || which == "portrait";
++                }
++                const bool least = first.rfind("min-", 0) == 0, most = first.rfind("max-", 0) == 0;
++                out.op = least ? greater_than_or_equal_to : most ? less_than_or_equal_to : u'=';
++                return cq_kind(least || most ? first.substr(4) : first, out.kind) &&
++                       cq_value(tokens, 2, tokens.size(), out.kind, out.value, out.number);
++            }
++            // a < b, a < b < c
++            struct sign
++            {
++                size_t        from, to;
++                std::uint16_t op;
++            };
++            std::vector<sign> signs;
++            for(size_t i = 0; i < tokens.size(); i++)
++            {
++                if(is_one_of(tokens[i].ch, '<', '>', '='))
++                {
++                    const bool wide = tokens[i].ch != '=' && i + 1 < tokens.size() && tokens[i + 1].ch == '=' && !tokens[i + 1].whitespace_before && !tokens[i].whitespace_after;
++                    signs.push_back({i, i + (wide ? 2 : 1), static_cast<std::uint16_t>(!wide ? tokens[i].ch : tokens[i].ch == '<' ? less_than_or_equal_to : greater_than_or_equal_to)});
++                    i += wide;
++                }
++            }
++            const auto turned = [](std::uint16_t op) -> std::uint16_t {
++                return op == '<' ? '>' : op == '>' ? '<' : op == less_than_or_equal_to ? greater_than_or_equal_to : op == greater_than_or_equal_to ? less_than_or_equal_to : op;
++            };
++            if(signs.size() == 1)
++            {
++                out.op = signs[0].op;
++                if(signs[0].from == 1 && cq_kind(first, out.kind))
++                {
++                    return cq_value(tokens, signs[0].to, tokens.size(), out.kind, out.value, out.number);
++                }
++                out.op = turned(out.op);
++                return signs[0].to + 1 == tokens.size() && cq_kind(lowcase(tokens.back().ident()), out.kind) &&
++                       cq_value(tokens, 0, signs[0].from, out.kind, out.value, out.number);
++            }
++            if(signs.size() != 2 || signs[0].to + 1 != signs[1].from || !cq_kind(lowcase(tokens[signs[0].to].ident()), out.kind))
++            {
++                return false;
++            }
++            const auto less = [](std::uint16_t op) { return op == '<' || op == less_than_or_equal_to; };
++            if(signs[0].op == '=' || signs[1].op == '=' || less(signs[0].op) != less(signs[1].op))
++            {
++                return false;
++            }
++            out.op  = turned(signs[0].op);
++            out.op2 = signs[1].op;
++            return cq_value(tokens, 0, signs[0].from, out.kind, out.value, out.number) &&
++                   cq_value(tokens, signs[1].to, tokens.size(), out.kind, out.value2, out.number2);
++        }
++
++        std::string cq_text(const css_token_vector& tokens)
++        {
++            const auto  bare = normalize(tokens, f_remove_whitespace);
++            std::string all;
++            for(const auto& token : bare)
++            {
++                all += (all.empty() ? "" : " ") + token.get_repr(true);
++            }
++            return all;
++        }
++
++        // (--name), (--name: value), in style()
++        bool cq_variable(const css_token_vector& tokens, cq_node& out)
++        {
++            if(tokens.empty() || tokens[0].type != IDENT || tokens[0].name().rfind("--", 0) != 0)
++            {
++                return false;
++            }
++            out.kind = cq_node::variable;
++            out.name = _id(tokens[0].name());
++            out.any  = tokens.size() == 1;
++            if(!out.any && tokens[1].ch != ':')
++            {
++                return false;
++            }
++            out.text = out.any ? "" : cq_text(slice(tokens, 2));
++            return true;
++        }
++
++        bool cq_in_parens(const css_token& token, container_query& q, cq_node& out, bool style)
++        {
++            if(token.type == CV_FUNCTION)
++            {
++                if(style || lowcase(token.name()) != "style")
++                {
++                    return false;
++                }
++                q.of_style = true;
++                const auto tokens = normalize(token.value, f_componentize | f_remove_whitespace);
++                if(cq_variable(tokens, out))
++                {
++                    return true;
++                }
++                return false;
++            }
++            if(token.type != ROUND_BLOCK)
++            {
++                return false;
++            }
++            cq_node inner;
++            if(cq_condition(token.value, q, inner) || cq_feature(token.value, inner = {}))
++            {
++                q.of_width  = q.of_width || inner.kind == cq_node::width || inner.kind == cq_node::ratio || inner.kind == cq_node::orientation;
++                q.of_height = q.of_height || inner.kind == cq_node::height || inner.kind == cq_node::ratio || inner.kind == cq_node::orientation;
++                out         = std::move(inner);
++                return true;
++            }
++            return false;
++        }
++
++        bool cq_condition(const css_token_vector& tokens, container_query& q, cq_node& out)
++        {
++            if(tokens.empty())
++            {
++                return false;
++            }
++            if(lowcase(tokens[0].ident()) == "not")
++            {
++                out.kind = cq_node::none_of;
++                out.of.emplace_back();
++                return tokens.size() == 2 && cq_in_parens(tokens[1], q, out.of.back(), false);
++            }
++            std::string joined;
++            for(size_t i = 0; i < tokens.size(); i += 2)
++            {
++                if(i > 0)
++                {
++                    const auto word = lowcase(tokens[i - 1].ident());
++                    if((word != "and" && word != "or") || (!joined.empty() && joined != word))
++                    {
++                        return false;
++                    }
++                    joined = word;
++                }
++                out.of.emplace_back();
++                if(!cq_in_parens(tokens[i], q, out.of.back(), false))
++                {
++                    return false;
++                }
++            }
++            out.kind = joined == "or" ? cq_node::one_of : cq_node::all_of;
++            return tokens.size() % 2 == 1;
++        }
++
++        bool cq_compare(float x, std::uint16_t op, float value)
++        {
++            const bool same = std::abs(x - value) < 1.0f / 64; // (as finely as boxes are laid out elsewhere)
++            switch(op)
++            {
++            case 0:
++                return true;
++            case '<':
++                return x < value && !same;
++            case '>':
++                return x > value && !same;
++            case less_than_or_equal_to:
++                return x < value || same;
++            case greater_than_or_equal_to:
++                return x > value || same;
++            default:
++                return same;
++            }
++        }
++
++        bool cq_holds(const cq_node& n, const element& el)
++        {
++            const auto& box    = el.container();
++            const auto  length = [&](const css_length& v) {
++                auto metrics      = el.css().get_font_metrics();
++                metrics.font_size = el.css().get_font_size(); // (that of nothing is still nothing)
++                return static_cast<float>(el.get_document()->to_pixels(v, metrics, 0_px));
++            };
++            const auto in = [&](float x) {
++                const bool ratio = n.kind == cq_node::ratio;
++                return cq_compare(x, n.op, ratio ? n.number : length(n.value)) &&
++                       cq_compare(x, n.op2, n.op2 == 0 ? 0 : ratio ? n.number2 : length(n.value2));
++            };
++            const auto one = [&](const cq_node& m) { return cq_holds(m, el); };
++            const auto w = static_cast<float>(box.width), h = static_cast<float>(box.height);
++            switch(n.kind)
++            {
++            case cq_node::all_of:
++                return std::all_of(n.of.begin(), n.of.end(), one);
++            case cq_node::one_of:
++                return std::any_of(n.of.begin(), n.of.end(), one);
++            case cq_node::none_of:
++                return std::none_of(n.of.begin(), n.of.end(), one);
++            case cq_node::width:
++                return in(w);
++            case cq_node::height:
++                return in(h);
++            case cq_node::ratio:
++                return h > 0 && in(w / h);
++            case cq_node::orientation:
++                return (w > h) == n.any;
++            case cq_node::variable:
++                {
++                    css_token_vector value;
++                    const bool       has = el.get_custom_property(n.name, value);
++                    return n.any ? has : has && cq_text(value) == n.text;
++                }
++            }
++            return false;
++        }
++    } // namespace
++
++    container_query::ptr container_query::parse(const css_token_vector& prelude)
++    {
++        auto keep_whitespace = [](const auto& left_token, const auto& right_token) {
++            return is_one_of(left_token.ch, '<', '>') && right_token.ch == '=';
++        };
++        auto       tokens = normalize(prelude, f_componentize | f_remove_whitespace, keep_whitespace);
++        auto       q      = litehtml::make_shared<container_query>();
++        const auto word   = tokens.empty() || tokens[0].type != IDENT ? "" : tokens[0].name();
++        if(!word.empty() && lowcase(word) != "not")
++        {
++            if(is_one_of(lowcase(word), "none", "and", "or"))
++            {
++                return nullptr;
++            }
++            q->name = word;
++            tokens.erase(tokens.begin());
++        }
++        if(tokens.empty() && q->name.empty())
++        {
++            return nullptr;
++        }
++        q->unknown = !tokens.empty() && !cq_condition(tokens, *q, q->condition);
++        return q;
++    }
++
++    bool container_query::holds(const element* from) const
++    {
++        if(unknown)
++        {
++            return false;
++        }
++        for(auto el = from; el; el = el->parent().get())
++        {
++            const auto& box = el->container();
++            if(!name.empty() && (" " + el->css().container_names() + " ").find(" " + name + " ") == std::string::npos)
++            {
++                continue;
++            }
++            const int type = el->css().get_container_type();
++            if((of_width && type == container_type_normal) || (of_height && type != container_type_size))
++            {
++                continue;
++            }
++            if((of_width || of_height) && !box.laid_out)
++            {
++                return false; // (not yet)
++            }
++            return cq_holds(condition, *el);
++        }
++        return false;
++    }
++
+ } // namespace litehtml
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -292,6 +292,16 @@
+         }
+     }
+ 
++    const auto contained = css().get_container_type();
++    if(contained == container_type_size)
++    {
++        m_pos.height = 0_px; // (whatever is in it)
++    }
++    if(contained != container_type_normal)
++    {
++        ret_width = 0_px;
++    }
++
+     if(self_size.width.type == containing_block_context::cbc_value_type_absolute)
+     {
+         m_pos.width = self_size.render_width;
+@@ -310,7 +320,7 @@
+         {
+             m_pos.height = std::max(m_pos.height, content);
+         }
+-    } else if(src_el()->is_block_formatting_context())
++    } else if(src_el()->is_block_formatting_context() && contained != container_type_size)
+     {
+         // add the floats' height to the block height
+         pixel_t floats_height = fmt_ctx->get_floats_height();
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -331,6 +331,16 @@
+     // Percent based outlines should be calculated to the zero
+     calc_outlines(0_px);
+     calc_intrinsic_size();
++    if(css().get_container_type() != container_type_normal && !src_el()->is_text() && !src_el()->is_replaced() &&
++       !is_one_of(css().get_display(), display_inline, display_table, display_inline_table, display_table_cell))
++    {
++        // What is in a container does not make it wider
++        m_intrinsic_max_size.width = m_intrinsic_min_size.width = content_offset_width();
++        if(css().get_container_type() == container_type_size)
++        {
++            m_intrinsic_max_size.height = m_intrinsic_min_size.height = content_offset_height();
++        }
++    }
+     if(css().has_aspect_ratio() && css().get_width().is_auto_or_none() && !src_el()->is_replaced() &&
+        !css().get_height().is_predefined() && !css().get_height().has_percentage() &&
+        !is_one_of(css().get_display(), display_inline, display_inline_text))
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -310,10 +310,30 @@
+          {_text_decoration_color_, _text_decoration_line_, _text_decoration_style_, _text_decoration_thickness_}          },
+         {_text_emphasis_,       {_text_emphasis_style_, _text_emphasis_color_}                                            },
+ 
++        {_container_,           {_container_name_, _container_type_}                                                      },
+         {_columns_,             {_column_count_, _column_width_}                                                          },
+         {_column_rule_,         {_column_rule_width_, _column_rule_style_, _column_rule_color_}                           },
+     };
+ 
++    // none | <custom-ident>+ ; "" for none
++    static bool container_names(const css_token_vector& value, std::string& names)
++    {
++        for(const auto& token : value)
++        {
++            const auto word = lowcase(token.ident());
++            if(word == "none" && value.size() == 1)
++            {
++                return true;
++            }
++            if(token.type != IDENT || is_one_of(word, "", "none", "and", "or", "not", "initial", "inherit", "unset", "revert", "default"))
++            {
++                return false;
++            }
++            names += (names.empty() ? "" : " ") + token.name();
++        }
++        return !names.empty();
++    }
++
+     void style::add(const std::string& txt, const std::string& baseurl, document_container* container)
+     {
+         auto tokens = normalize(txt, f_componentize);
+@@ -766,7 +786,7 @@
+         if(has_var(value))
+         {
+             if(is_one_of(name, _grid_, _grid_template_, _grid_area_, _grid_column_, _grid_row_, _gap_, _columns_,
+-                         _column_rule_, _overflow_, _place_items_, _place_content_, _place_self_))
++                         _column_rule_, _overflow_, _place_items_, _place_content_, _place_self_, _container_))
+             {
+                 property_value pending(value, important, true);
+                 pending.m_var_shorthand = name;
+@@ -937,6 +957,30 @@
+             }
+             break;
+ 
++        case _container_name_:
++            if(std::string names; container_names(value, names))
++            {
++                add_parsed_property(name, property_value(names, important));
++            }
++            break;
++
++        // <name> [ / <type> ]?
++        case _container_:
++            {
++                const auto  slash = std::find_if(value.begin(), value.end(), [](const css_token& t) { return t.ch == '/'; });
++                std::string names;
++                const auto  type = slash == value.end() ? std::optional<int>(container_type_normal)
++                                   : value.end() - slash == 2
++                                       ? css_values(container_type_strings).value_index(lowcase((slash + 1)->ident()))
++                                       : std::nullopt;
++                if(type && container_names(css_token_vector(value.begin(), slash), names))
++                {
++                    add_parsed_property(_container_name_, property_value(names, important));
++                    add_parsed_property(_container_type_, property_value(static_cast<int>(*type), important));
++                }
++                break;
++            }
++
+         // normal | italic | oblique <angle>?  (there is one kind of slant)
+         case _font_style_:
+             {
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -248,6 +248,21 @@
+                     break;
+                 }
+ 
++            // @container <name>? <condition>? { <stylesheet> }
++            case _container_:
++                if(rule->block.type == CURLY_BLOCK)
++                {
++                    if(auto query = container_query::parse(rule->prelude))
++                    {
++                        auto within = litehtml::make_shared<media_query_list_list>(media ? *media : media_query_list_list());
++                        within->add(std::move(query));
++                        parse_raw_rules(css_parser::parse_stylesheet(std::move(rule->block.value), false), baseurl, doc,
++                                        within, false, layer);
++                    }
++                    import_allowed = false;
++                }
++                break;
++
+             // https://drafts.csswg.org/css-conditional-3/#at-supports
+             // @supports <supports-condition> { <stylesheet> }
+             case _supports_:

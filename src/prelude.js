@@ -582,7 +582,7 @@
     'border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius ' +
     'border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius ' +
     'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear color ' +
-    'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container-type ' +
+    'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container container-name container-type ' +
     'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
     'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
@@ -6566,6 +6566,11 @@
       const own = () => list || (list = arrOf(splitRules(cssText.slice(open + 1, -1)).map((t) => ruleOf(sheet, t, r))));
       r.type = GROUPS[at[1]];
       r.conditionText = at[2].trim();
+      if (at[1] === 'container') {
+        const name = /^(?!not\b)[^\s(]+(?=\s|$)/i.exec(r.conditionText);
+        r.containerName = name ? name[0] : '';
+        r.containerQuery = r.conditionText.slice(r.containerName.length).trim();
+      }
       if (at[1] === 'media') r.media = { mediaText: r.conditionText, length: 1, item: () => r.conditionText };
       define(r, 'cssText', () => (list ? `${cssText.slice(0, open + 1)}${textOf(list)}}` : cssText));
       define(r, 'cssRules', own);

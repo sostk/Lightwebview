@@ -370,7 +370,7 @@ struct Browser::Impl {
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
     // What an element's styles come to: names and values. Empty when it is not in the laid out document.
-    std::function<const std::vector<std::pair<std::string, std::string>> &(Frame *, lxb_dom_node_t *)> computed_style;
+    std::function<const std::vector<std::pair<std::string, std::string>> &(Frame *, lxb_dom_node_t *, int)> computed_style;  // (0; 1: ::before, 2: ::after)
     std::function<bool(const std::string &, const std::string &)> takes_style;  // (property, value): whether a style sheet's would count
     std::function<std::string(Frame *, lxb_dom_node_t *, const std::string &)> custom_property;
     std::function<void(Frame *, double, double)> scroll_to;

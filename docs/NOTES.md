@@ -274,6 +274,13 @@ it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-o
 A style that a script sets counts only if the engine would take it from a style sheet (`takesStyle` in `src/prelude.js`);
 properties unknown here are kept as written. Margins, paddings and the like are kept side by side and written together.
 
+`@container` rules, and lengths like `1cqw`, go by how large the elements around were laid out last
+(`element::container`). `document::match_containers` runs after each layout: where a container has another size it styles
+again what that is different for, lays it out, and looks once more, as containers are in one another. So a page with them
+is laid out twice when it is built. Something in a condition that is not known here (`scroll-state()`) makes it never hold,
+as in Chrome. `random-containers.html` compares that with whole builds; with an `x` after its numbers it leaves out floats,
+margins and lines, and then is within 2 pixels of Chrome. Not done: writing modes (a container's inline size is its width).
+
 `:has()` is looked up in an index of the tree (`document::find_in`) that lives as long as nothing in the tree changes
 (`document::still`): make one around anything that matches many rules.
 
