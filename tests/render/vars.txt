@@ -1,0 +1,9 @@
+x rgb(95, 99, 104) 0px #5f6368 red
+y rgb(0, 0, 255) 0px #5f6368 red
+z rgb(0, 128, 0) 0px #5f6368 red
+w rgb(255, 0, 0) 0px #5f6368 red
+v rgb(0, 0, 255) 0px #5f6368 red
+u rgb(0, 0, 255) 0px #5f6368 red
+t rgb(0, 128, 0) 0px #5f6368 
+s rgb(0, 128, 0) 1px #5f6368 red
+r rgb(0, 128, 0) 12px 24px #5f6368 red

@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset=utf-8><style>
+:root{--a:#5f6368;--b:red;--f:12px}
+.x{--a:var(-other);color:var(--a)} .y{color:blue;color:var(-a)} .z{color:blue;color:var(--none)} .w{color:var(--none,var(--b))}
+.v{color:blue;color:var(--b c)} .u{color:blue;color:rgb(var(b),0,0)} .t{--b:var(--b,);color:var(--b)} .s{padding:1px;padding:var(--f) var(5px)} .r{padding:1px;padding:var(--f) calc(var(--f)*2)}
+</style><div id=o style="color:green"></div><script>
+for(const c of 'xyzwvutsr'){const e=document.createElement('p');e.className=c;o.append(e);const g=getComputedStyle(e);console.log(c,g.color,g.padding,g.getPropertyValue('--a'),g.getPropertyValue('--b'))}
+</script>

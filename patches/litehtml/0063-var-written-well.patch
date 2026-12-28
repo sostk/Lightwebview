@@ -1,0 +1,49 @@
+A declaration whose var() is not written as one, var(-name), is dropped when it is read, so that the one before it counts.
+
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -391,6 +391,24 @@
+         return false;
+     }
+ 
++    static bool check_var_syntax(const css_token_vector& args);
++    // var(-name) and the like: a declaration with one is none at all.
++    static bool vars_written_well(const css_token_vector& tokens)
++    {
++        return std::all_of(tokens.begin(), tokens.end(), [](const css_token& tok) {
++            if(tok.type == CV_FUNCTION && lowcase(tok.name()) == "var")
++            {
++                auto args = tok.value;
++                remove_whitespace(args);
++                if(!check_var_syntax(args))
++                {
++                    return false;
++                }
++            }
++            return !tok.is_component_value() || vars_written_well(tok.value);
++        });
++    }
++
+     void style::set_everywhere(string_id name, const property_value& value)
+     {
+         static const string_id all = _id("all");
+@@ -891,6 +909,10 @@
+     void style::add_property(string_id name, const css_token_vector& value, const std::string& baseurl, bool important,
+                              document_container* container)
+     {
++        if(!vars_written_well(value))
++        {
++            return;
++        }
+         if(name == _grid_gap_)
+         {
+             name = _gap_;
+@@ -4259,7 +4281,7 @@
+     }
+ 
+     // var( <custom-property-name> , <declaration-value>? )
+-    bool check_var_syntax(const css_token_vector& args)
++    static bool check_var_syntax(const css_token_vector& args)
+     {
+         if(args.empty())
+         {
