@@ -369,6 +369,7 @@ struct Browser::Impl {
         double shaped[4] = {0, 0, 0, 0};                        // the border box as transforms turn and scale it: what bounds it
     };
     std::function<LayoutBox(Frame *, lxb_dom_node_t *)> layout_box;
+    std::function<std::vector<double>(Frame *, lxb_dom_node_t *)> line_boxes;  // of text over several lines: x, y, w, h of each, from its layout_box's corner
     // What an element's styles come to: names and values. Empty when it is not in the laid out document.
     std::function<const std::vector<std::pair<std::string, std::string>> &(Frame *, lxb_dom_node_t *, int)> computed_style;  // (0; 1: ::before, 2: ::after)
     std::function<bool(const std::string &, const std::string &)> takes_style;  // (property, value): whether a style sheet's would count

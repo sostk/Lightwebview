@@ -796,7 +796,7 @@
   }
   value(G, 'DOMRectReadOnly', DOMRectReadOnly); value(G, 'DOMRect', DOMRect);
   value(E, 'getBoundingClientRect', function () { return rect(this); });
-  value(E, 'getClientRects', function () { const r = rect(this); return listOf(r.width || r.height ? [r] : []); });
+  value(E, 'getClientRects', function () { const r = rect(this), lines = r.width || r.height ? native.lineRects(this) : [], all = []; for (let i = 0; lines.length > 4 && i < lines.length; i += 4) all.push(new DOMRect(r.x + lines[i], r.y + lines[i + 1], lines[i + 2], lines[i + 3])); return listOf(all.length ? all : r.width || r.height ? [r] : []); });
   // What layoutRect gives: x, y, w, h (border box, in the viewport), the borders (left, top, right, bottom), the
   // size of what is inside, positioned, fixed, then the box as transforms turn and scale it. Null when nothing is laid out: rect()'s made-up box then.
   const rounded = (f, g) => function () { const b = native.layoutRect(this); return Math.round(b ? f.call(this, b) : g ? g(rect(this)) : 0); };

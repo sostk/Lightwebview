@@ -1924,6 +1924,22 @@ class View : public litehtml::document_container {
         litehtml::css_token_vector value;
         return found != el_of_.end() && found->second->get_custom_property(litehtml::_id(name), value) ? litehtml::get_repr(value, 0, -1, true) : std::string();
     }
+    std::vector<double> line_boxes(lxb_dom_node_t *node) const {
+        std::vector<double> out;
+        const auto it = el_of_.find(node);
+        const auto ri = it != el_of_.end() ? it->second->get_render_item() : nullptr;
+        if (!ri) return out;
+        double x = 1e9, y = 1e9;
+        ri->for_inline_boxes([&](const litehtml::position &b, bool, bool) {
+            const double w = static_cast<float>(b.width), h = static_cast<float>(b.height);
+            if (w <= 0 && h <= 0) return true;
+            x = std::min<double>(x, static_cast<float>(b.x)), y = std::min<double>(y, static_cast<float>(b.y));
+            for (double v : {double{static_cast<float>(b.x)}, double{static_cast<float>(b.y)}, w, h}) out.push_back(v);
+            return true;
+        });
+        for (size_t i = 0; i < out.size(); i += 4) out[i] -= x, out[i + 1] -= y;
+        return out;
+    }
     void measure(lxb_dom_node_t *node, Browser::Impl::LayoutBox &out) const {
         const auto &el = el_of_.find(node)->second;
         auto ri = el->get_render_item();
@@ -6143,6 +6159,11 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
+    p->b.line_boxes = [p](Frame *f, lxb_dom_node_t *n) {
+        p->lay_out_for_script(f, n);
+        const auto it = p->views.find(f);
+        return it != p->views.end() ? it->second->line_boxes(n) : std::vector<double>();
+    };
     p->b.want_sheet = [p](Frame *f, const std::string &url, bool *ok) {
         if (p->css.count(url) == 0) {
             if (url.rfind("http", 0) != 0) return *ok = false, true;
@@ -6346,6 +6367,7 @@ Page::~Page() {
     impl_->b.computed_style = nullptr;
     impl_->b.takes_style = nullptr;
     impl_->b.custom_property = nullptr;
+    impl_->b.line_boxes = nullptr;
     impl_->b.laid_out = nullptr;
     impl_->b.new_document = nullptr;
     impl_->b.wait_for_styles = nullptr;
