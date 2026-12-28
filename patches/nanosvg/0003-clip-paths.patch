@@ -1,0 +1,249 @@
+# clip-path and <clipPath>: which clips each shape is cut by, and the shapes of the clips where they cut. Marked as altered in the source.
+
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -163,6 +163,11 @@
+ 	char strokeGradient[64];	// Optional 'id' of stroke gradient
+ 	float xform[6];				// Root transformation for fill/stroke gradient
+ 	NSVGpath* paths;			// Linked list of paths in the image.
++	int clips[4];				// Altered: the clips it is cut by, by number; of a shape in clipShapes, the first is the clip it is of.
++	int clipCount;
++	char clipIds[4][64];		// (while parsing: the ids of these, and the space each is in)
++	float clipXforms[4][6];
++	char clipBox;				// (its units are the box of what it cuts)
+ 	struct NSVGshape* next;		// Pointer to next shape, or NULL if last element.
+ } NSVGshape;
+ 
+@@ -171,6 +176,7 @@
+ 	float width;				// Width of the image.
+ 	float height;				// Height of the image.
+ 	NSVGshape* shapes;			// Linked list of shapes in the image.
++	NSVGshape* clipShapes;		// Altered: the shapes of the clips.
+ } NSVGimage;
+ 
+ // Parses SVG file from a file, returns SVG image as paths.
+@@ -446,6 +452,10 @@
+ 	char hasStroke;
+ 	char visible;
+     unsigned char paintOrder;
++	char clipIds[4][64];
++	int clipLevels[4];			// the attr each was given in
++	int clipCount;
++	char clipRule;
+ } NSVGattrib;
+ 
+ typedef struct NSVGstyleDeclaration
+@@ -472,6 +482,10 @@
+ 	float dpi;
+ 	char pathFlag;
+ 	char defsFlag;
++	char clipFlag;
++	char clipId[64];
++	char clipBox;
++	NSVGshape* clipDefs;		// the shapes in <clipPath> elements
+ 	char styleFlag;
+ } NSVGparser;
+ 
+@@ -1056,6 +1070,23 @@
+ 
+ 	// Set flags
+ 	shape->flags = (attr->visible ? NSVG_FLAGS_VISIBLE : 0x00);
++	memcpy(shape->clipIds, attr->clipIds, sizeof shape->clipIds);
++	shape->clipCount = attr->clipCount;
++	for (i = 0; i < attr->clipCount; i++)
++		memcpy(shape->clipXforms[i], p->attr[attr->clipLevels[i]].xform, sizeof shape->clipXforms[i]);
++
++	if (p->clipFlag) {
++		memcpy(shape->clipIds[0], p->clipId, sizeof p->clipId);
++		shape->clipBox = p->clipBox;
++		shape->fill.type = NSVG_PAINT_COLOR;
++		shape->fill.color = 0xffffffff;
++		shape->stroke.type = NSVG_PAINT_NONE;
++		shape->opacity = 1;
++		shape->fillRule = attr->clipRule;
++		shape->next = p->clipDefs;
++		p->clipDefs = shape;
++		return;
++	}
+ 
+ 	// Add to tail
+ 	if (p->image->shapes == NULL)
+@@ -1924,6 +1955,21 @@
+ 			attr->fillColor = nsvg__paintColor(value);
+ 			if (nsvg__paintAlpha(value) < 1.0f) attr->fillOpacity = nsvg__paintAlpha(value);
+ 		}
++	} else if (strcmp(name, "clip-path") == 0) {
++		if (strncmp(value, "url(", 4) == 0 && attr->clipCount < 4) {
++			const char* from = value + 4;
++			char* to = attr->clipIds[attr->clipCount];
++			int n = 0;
++			while (*from == '"' || *from == '\'' || *from == ' ') from++;
++			if (*from == '#') {
++				from++;
++				while (n < 63 && *from && *from != ')' && *from != '"' && *from != '\'') to[n++] = *from++;
++				to[n] = '\0';
++				attr->clipLevels[attr->clipCount++] = p->attrHead;
++			}
++		}
++	} else if (strcmp(name, "clip-rule") == 0) {
++		attr->clipRule = nsvg__parseFillRule(value);
+ 	} else if (strcmp(name, "opacity") == 0) {
+ 		attr->opacity = nsvg__parseOpacity(value);
+ 	} else if (strcmp(name, "fill-opacity") == 0) {
+@@ -2883,7 +2929,30 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
+-	if (p->defsFlag) {
++	if (strcmp(el, "clipPath") == 0) {
++		int i;
++		if (p->clipFlag) return;
++		p->clipFlag = 1;
++		p->clipBox = 0;
++		p->clipId[0] = '\0';
++		nsvg__pushAttr(p);
++		nsvg__xformIdentity(nsvg__getAttr(p)->xform);
++		nsvg__getAttr(p)->clipCount = 0;
++		nsvg__getAttr(p)->visible = 1;
++		for (i = 0; attr[i]; i += 2) {
++			if (strcmp(attr[i], "id") == 0) {
++				strncpy(p->clipId, attr[i+1], 63);
++				p->clipId[63] = '\0';
++			} else if (strcmp(attr[i], "clipPathUnits") == 0) {
++				p->clipBox = strcmp(attr[i+1], "objectBoundingBox") == 0;
++			} else if (strcmp(attr[i], "clip-path") != 0) {
++				nsvg__parseAttr(p, attr[i], attr[i+1]);
++			}
++		}
++		return;
++	}
++
++	if (p->defsFlag && !p->clipFlag) {
+ 		// Skip everything but gradients and styles in defs
+ 		if (strcmp(el, "linearGradient") == 0) {
+ 			nsvg__parseGradient(p, attr, NSVG_PAINT_LINEAR_GRADIENT);
+@@ -2949,8 +3018,11 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
+-	if (strcmp(el, "g") == 0) {
+-		nsvg__popAttr(p);
++	if (strcmp(el, "clipPath") == 0) {
++		if (p->clipFlag) nsvg__popAttr(p);
++		p->clipFlag = 0;
++	} else if (strcmp(el, "g") == 0) {
++		if (!p->defsFlag || p->clipFlag) nsvg__popAttr(p);
+ 	} else if (strcmp(el, "path") == 0) {
+ 		p->pathFlag = 0;
+ 	} else if (strcmp(el, "defs") == 0) {
+@@ -3151,6 +3223,18 @@
+ 	sx *= us;
+ 	sy *= us;
+ 	avgs = (sx+sy) / 2.0f;
++	for (shape = p->image->clipShapes; shape != NULL; shape = shape->next) {
++		for (i = 0; i < 4; i++)
++			shape->bounds[i] = i % 2 == 0 ? (shape->bounds[i] + tx) * sx : (shape->bounds[i] + ty) * sy;
++		for (path = shape->paths; path != NULL; path = path->next) {
++			for (i = 0; i < 4; i++)
++				path->bounds[i] = i % 2 == 0 ? (path->bounds[i] + tx) * sx : (path->bounds[i] + ty) * sy;
++			for (i = 0; i < path->npts; i++) {
++				path->pts[i*2] = (path->pts[i*2] + tx) * sx;
++				path->pts[i*2+1] = (path->pts[i*2+1] + ty) * sy;
++			}
++		}
++	}
+ 	for (shape = p->image->shapes; shape != NULL; shape = shape->next) {
+ 		shape->bounds[0] = (shape->bounds[0] + tx) * sx;
+ 		shape->bounds[1] = (shape->bounds[1] + ty) * sy;
+@@ -3216,6 +3300,72 @@
+ 	}
+ }
+ 
++// Altered: the shapes of each clip where they cut, once for every place.
++static void nsvg__placeClips(NSVGparser* p)
++{
++	NSVGshape *shape, *def, *made, *seen;
++	NSVGpath *path, *copy;
++	int i, k, n, kept, found, count = 0;
++	float box[6], *xform;
++	for (shape = p->image->shapes; shape != NULL; shape = shape->next) {
++		kept = 0;
++		for (i = 0; i < shape->clipCount; i++) {
++			found = -1;
++			for (def = p->clipDefs; def != NULL; def = def->next) {
++				if (strcmp(def->clipIds[0], shape->clipIds[i]) != 0) continue;
++				xform = shape->clipXforms[i];
++				if (def->clipBox) {
++					xform = box;
++					box[0] = shape->bounds[2] - shape->bounds[0]; box[1] = 0;
++					box[2] = 0; box[3] = shape->bounds[3] - shape->bounds[1];
++					box[4] = shape->bounds[0]; box[5] = shape->bounds[1];
++				}
++				if (found < 0) {
++					for (seen = p->image->clipShapes; seen != NULL && found < 0; seen = seen->next)
++						if (strcmp(seen->clipIds[0], shape->clipIds[i]) == 0 && memcmp(seen->clipXforms[0], xform, sizeof(float)*6) == 0) found = seen->clips[0];
++					if (found >= 0) break;
++					found = count++;
++				}
++				made = (NSVGshape*)malloc(sizeof(NSVGshape));
++				if (made == NULL) return;
++				memcpy(made, def, sizeof(NSVGshape));
++				memcpy(made->clipXforms[0], xform, sizeof(float)*6);
++				made->paths = NULL;
++				made->clips[0] = found;
++				for (path = def->paths; path != NULL; path = path->next) {
++					copy = nsvgDuplicatePath(path);
++					if (copy == NULL) break;
++					for (k = 0; k < copy->npts; k++)
++						nsvg__xformPoint(&copy->pts[k*2], &copy->pts[k*2+1], path->pts[k*2], path->pts[k*2+1], xform);
++					for (k = 0; k < copy->npts; k++)
++						for (n = 0; n < 2; n++) {
++							if (k == 0 || copy->pts[k*2+n] < copy->bounds[n]) copy->bounds[n] = copy->pts[k*2+n];
++							if (k == 0 || copy->pts[k*2+n] > copy->bounds[n+2]) copy->bounds[n+2] = copy->pts[k*2+n];
++						}
++					for (n = 0; n < 4; n++)
++						if (made->paths == NULL || (n < 2 ? copy->bounds[n] < made->bounds[n] : copy->bounds[n] > made->bounds[n])) made->bounds[n] = copy->bounds[n];
++					copy->next = made->paths;
++					made->paths = copy;
++				}
++				made->next = p->image->clipShapes;
++				p->image->clipShapes = made;
++			}
++			if (found >= 0) shape->clips[kept++] = found;
++		}
++		shape->clipCount = kept;
++	}
++}
++
++static void nsvg__deleteShapes(NSVGshape* shape)
++{
++	NSVGshape* next;
++	for (; shape != NULL; shape = next) {
++		next = shape->next;
++		nsvg__deletePaths(shape->paths);
++		free(shape);
++	}
++}
++
+ NSVGimage* nsvgParse(char* input, const char* units, float dpi)
+ {
+ 	NSVGparser* p;
+@@ -3232,6 +3382,10 @@
+ 	// Create gradients after all definitions have been parsed
+ 	nsvg__createGradients(p);
+ 
++	nsvg__placeClips(p);
++	nsvg__deleteShapes(p->clipDefs);
++	p->clipDefs = NULL;
++
+ 	// Scale to viewBox
+ 	nsvg__scaleToViewbox(p, units);
+ 
+@@ -3316,6 +3470,7 @@
+ 		free(shape);
+ 		shape = snext;
+ 	}
++	nsvg__deleteShapes(image->clipShapes);
+ 	free(image);
+ }
+ 

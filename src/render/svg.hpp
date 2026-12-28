@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SVG documents drawn as images: inline <svg> elements and SVG files (img, CSS backgrounds), with nanosvg.
 // nanosvg draws paths, basic shapes, gradients, transforms and presentation attributes; it has no <use>,
-// <style> sheets, masks, clip paths or filters, which then draw nothing. <text> is drawn after it (svg_text.cpp).
+// <style> sheets, masks or filters, which then draw nothing. <text> is drawn after it (svg_text.cpp).
 #pragma once
 
 #include "../canvas.hpp"

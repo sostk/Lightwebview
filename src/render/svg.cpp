@@ -71,6 +71,52 @@ ns::NSVGimage *parse_copy(const std::string &source) {
     return ns::nsvgParse(text.data(), "px", 96.0f);
 }
 
+// Shapes with clip paths are drawn apart, as many at once as have the same, cut and laid on the rest.
+void rasterize(ns::NSVGrasterizer *r, ns::NSVGimage *img, float tx, float ty, float scale, std::vector<uint8_t> &to, int w, int h) {
+    bool any = false;
+    for (const ns::NSVGshape *s = img->shapes; s != nullptr; s = s->next) any = any || s->clipCount > 0;
+    if (!any) {
+        ns::nsvgRasterize(r, img, tx, ty, scale, to.data(), w, h, w * 4);
+        return;
+    }
+    const size_t bytes = to.size();
+    std::map<int, std::vector<uint8_t>> cuts;  // each clip's coverage, as the alpha of a picture
+    const auto cut_of = [&](int number) -> const std::vector<uint8_t> & {
+        auto &cut = cuts[number];
+        if (cut.empty()) {
+            cut.assign(bytes, 0);
+            ns::NSVGimage of = *img;
+            of.shapes = img->clipShapes;
+            for (ns::NSVGshape *s = of.shapes; s != nullptr; s = s->next) s->flags = s->clips[0] == number ? ns::NSVG_FLAGS_VISIBLE : 0;
+            ns::nsvgRasterize(r, &of, tx, ty, scale, cut.data(), w, h, w * 4);
+        }
+        return cut;
+    };
+    const auto same = [](const ns::NSVGshape *a, const ns::NSVGshape *b) { return a->clipCount == b->clipCount && std::equal(a->clips, a->clips + a->clipCount, b->clips); };
+    std::vector<uint8_t> layer(bytes);
+    for (ns::NSVGshape *from = img->shapes; from != nullptr;) {
+        ns::NSVGshape *last = from;
+        while (last->next != nullptr && same(last->next, from)) last = last->next;
+        ns::NSVGshape *const rest = last->next;
+        ns::NSVGimage run = *img;
+        run.shapes = from;
+        last->next = nullptr;
+        ns::nsvgRasterize(r, &run, tx, ty, scale, layer.data(), w, h, w * 4);
+        last->next = rest;
+        for (int i = 0; i < from->clipCount; ++i) {
+            const auto &cut = cut_of(from->clips[i]);
+            for (size_t at = 3; at < bytes; at += 4) layer[at] = static_cast<uint8_t>((layer[at] * cut[at] + 127) / 255);
+        }
+        for (size_t at = 0; at < bytes; at += 4) {
+            const uint32_t a = layer[at + 3], under = to[at + 3] * (255 - a) / 255, all = a + under;
+            if (a == 0) continue;
+            for (size_t c = 0; c < 3; ++c) to[at + c] = static_cast<uint8_t>((layer[at + c] * a + to[at + c] * under + all / 2) / all);
+            to[at + 3] = static_cast<uint8_t>(all);
+        }
+        from = rest;
+    }
+}
+
 }  // namespace
 
 bool Svg::sniff(const std::string &bytes) {
@@ -157,7 +203,7 @@ std::shared_ptr<const Image> Svg::raster(int w, int h, Color current, Fill fill,
             pic->rgba.assign(static_cast<size_t>(w) * h * 4, 0);
             const float iw = img->width > 0 ? img->width : width_, ih = img->height > 0 ? img->height : height_;
             const float scale = std::min(w / iw, h / ih);
-            ns::nsvgRasterize(r, img, (w - iw * scale) / 2, (h - ih * scale) / 2, scale, pic->rgba.data(), w, h, w * 4);
+            rasterize(r, img, (w - iw * scale) / 2, (h - ih * scale) / 2, scale, pic->rgba, w, h);
             ns::nsvgDeleteRasterizer(r);
             out = std::move(pic);
         }
