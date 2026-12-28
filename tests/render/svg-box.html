@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>The size of an inline svg</title>
+<style>body{margin:0;font:16px "Liberation Sans",Arial} svg{background:#eee} .b{display:block} a.f{display:flex;align-items:center;height:32px;padding:0 8px} .r{position:relative;width:300px;height:60px}</style></head><body>
+<svg height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<svg class="b" height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<a class="f"><svg class="b" height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></a>
+<div style="display:flex"><a class="f"><svg class="b" height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></a><i>x</i></div>
+<div style="display:inline-flex"><svg height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<svg class="b" width="100" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<div style="width:200px"><svg viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<div style="width:200px"><svg class="b" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<svg style="height:30px" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<svg style="width:200px;height:20px" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<div class="r"><svg style="position:absolute;top:0;height:100%" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<div style="width:200px;height:20px"><svg width="100%" height="100%" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<svg height="1em" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<svg height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<svg class="b" height="22" style="max-width:40px" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg>
+<div style="display:grid;justify-content:start"><svg height="22" viewBox="0 0 400 100"><path d="M0 0h400v100h-400z" fill="#06c"/></svg></div>
+<script>document.querySelectorAll('svg').forEach((s,i)=>{const r=s.getBoundingClientRect(),c=getComputedStyle(s);console.log(i,+r.width.toFixed(1),+r.height.toFixed(1),c.width,c.height)})</script></body></html>

@@ -163,7 +163,41 @@ bool Svg::sniff(const std::string &bytes) {
     return true;
 }
 
+// With a viewBox and only one of its sizes, the other goes by its shape.
+static void add_size(std::string *source) {
+    const size_t end = root_tag_end(*source), open = lower(source->substr(0, end)).find("<svg");
+    if (end == std::string::npos || open == std::string::npos) return;
+    const std::string tag = lower(source->substr(open, end - open));
+    const auto value = [&tag](const char *name, std::string *out) {
+        for (size_t i = tag.find(name); i != std::string::npos; i = tag.find(name, i + 1)) {
+            if (std::isspace(static_cast<unsigned char>(tag[i - 1])) == 0) continue;
+            const size_t k = tag.find_first_not_of(" \t\r\n", i + std::strlen(name));
+            if (k == std::string::npos || tag[k] != '=') continue;
+            const size_t from = tag.find_first_of("\"'", k), to = from == std::string::npos ? from : tag.find(tag[from], from + 1);
+            if (to == std::string::npos) return true;
+            *out = tag.substr(from + 1, to - from - 1);
+            return true;
+        }
+        return false;
+    };
+    std::string width, height, box;
+    const bool wide = value("width", &width), high = value("height", &height);
+    if (wide == high || !value("viewbox", &box)) return;
+    float b[4] = {0, 0, 0, 0};
+    const char *at = box.c_str();
+    for (float &v : b) {
+        char *next = nullptr;
+        v = std::strtof(at, &next);
+        for (at = next; *at == ',' || std::isspace(static_cast<unsigned char>(*at)) != 0;) ++at;
+    }
+    char *unit = nullptr;
+    const float size = std::strtof(wide ? width.c_str() : height.c_str(), &unit);
+    if (*unit == '%' || !(size > 0) || !(b[2] > 0) || !(b[3] > 0)) return;
+    source->insert(open + 4, " " + std::string(wide ? "height" : "width") + "=\"" + std::to_string(wide ? size * b[3] / b[2] : size * b[2] / b[3]) + unit + "\"");
+}
+
 std::shared_ptr<Svg> Svg::parse(std::string source) {
+    add_size(&source);
     if (source.find("<use") != std::string::npos) source = expand_uses(source);
     ns::NSVGimage *img = parse_copy(source);
     if (img == nullptr) return nullptr;

@@ -1,0 +1,67 @@
+An inline <svg>: its width and height may be CSS lengths; with a viewBox alone it takes the width there is.
+
+--- a/include/litehtml/el_svg.h
++++ b/include/litehtml/el_svg.h
+@@ -21,6 +21,7 @@
+         explicit el_svg(const document::ptr& doc);
+ 
+         bool is_replaced() const override;
++        bool has_only_shape() const override;
+         void parse_attributes() override;
+         void compute_styles(bool recursive = true) override;
+         void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+--- a/src/el_svg.cpp
++++ b/src/el_svg.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ 
+ litehtml::el_svg::el_svg(const document::ptr& doc) :
+     html_tag(doc)
+@@ -155,6 +156,11 @@
+     return out;
+ }
+ 
++bool litehtml::el_svg::has_only_shape() const
++{
++    return (get_attr("viewbox") || get_attr("viewBox")) && !get_attr("width") && !get_attr("height");
++}
++
+ bool litehtml::el_svg::is_replaced() const
+ {
+     return true;
+@@ -164,16 +170,23 @@
+ {
+     html_tag::parse_attributes();
+     // https://www.w3.org/TR/SVG2/struct.html#SVGElementWidthAttribute
+-    const char* str = get_attr("width");
+-    if(str)
+-    {
+-        map_to_dimension_property(_width_, str);
+-    }
+-
+-    str = get_attr("height");
+-    if(str)
++    // (a number, as HTML has it, or a CSS length)
++    const char* str = nullptr;
++    for(const string_id name : {_width_, _height_})
+     {
+-        map_to_dimension_property(_height_, str);
++        str = get_attr(_s(name).c_str());
++        if(!str)
++        {
++            continue;
++        }
++        const char* unit = str + strspn(str, " +-.0123456789");
++        if(*unit && *unit != '%' && *unit != ' ')
++        {
++            add_attr_property(name, normalize(str, f_componentize | f_remove_whitespace));
++        } else
++        {
++            map_to_dimension_property(name, str);
++        }
+     }
+ 
+     // The fill presentation attribute is a presentational hint: stylesheet rules override it.
