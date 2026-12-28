@@ -1,0 +1,13 @@
+0 48  35@0 36@0 balance normal
+1 48  35@7 31@10 balance normal
+2 48  32@18 35@13 balance normal
+3 24  5@0 balance normal
+4 24  72@0 nowrap nowrap
+5 48  35@0 36@0 wrap normal
+6 48  35@0 36@0 wrap normal
+7 48 400 35@0 36@0 balance normal
+8 48  35@0 11@0 pretty normal
+9 72  44@0 36@0 30@0 pretty normal
+10 24  4@0 pretty normal
+unseen true
+true,true,true,true,true,false,false

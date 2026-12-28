@@ -1851,6 +1851,7 @@ class View : public litehtml::document_container {
         if (font.decoration_line & litehtml::text_decoration_line_line_through) lines += " line-through";
         set("text-decoration-line", lines.empty() ? "none" : lines.substr(1));
         set("text-decoration", out.back().second);
+        set("text-wrap", c.text_wrap_mode() == 1 ? "nowrap" : word(litehtml::text_wrap_style_strings, c.text_wrap_style()) == "auto" ? "wrap" : word(litehtml::text_wrap_style_strings, c.text_wrap_style()));
         set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
         {
             const auto &shape = c.get_clip_path();
@@ -4854,6 +4855,8 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
             const bool words = text || tag == "text";
             shapes.push_back(shape);
             into->appendChild(shape);
+            for (const char *paint : {"fill", "stroke", "stop-color", "color", "stroke-width", "fill-opacity", "stroke-opacity", "opacity", "stop-opacity", "stroke-dasharray", "stroke-dashoffset"})
+                if (const auto it = as.find(paint); it != as.end() && it->second.find("var(") != std::string::npos) shape->attribute_hint(paint, it->second);
             inside(c, shape, depth + 1, words);
             source += "</" + tag + '>';
         }

@@ -583,7 +583,7 @@
     'background-position background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius ' +
     'border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius ' +
     'border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius ' +
-    'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear color ' +
+    'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing caption-side clear clip-path color ' +
     'column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width columns column-span column-width container container-name container-type ' +
     'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
@@ -594,7 +594,7 @@
     'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top place-content place-items place-self pointer-events position quotes right rotate row-gap scale ' +
     'stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width ' +
     'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +
-    'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-overflow text-shadow text-transform top transform transform-origin transition transition-delay transition-duration transition-property transition-timing-function translate vertical-align visibility white-space width word-break word-wrap ' +
+    'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-overflow text-shadow text-transform text-wrap text-wrap-mode text-wrap-style top transform transform-origin transition transition-delay transition-duration transition-property transition-timing-function translate vertical-align visibility white-space width word-break word-wrap ' +
     'z-index').split(' '));
   // A style attribute's declarations: name -> [value, whether it is important]. Those a style sheet would not take
   // are left out, as far as it is known here which these are.

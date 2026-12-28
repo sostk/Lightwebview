@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:10px;font:20px/24px Arial}.t{width:400px;margin:0 0 8px;background:#eee}
+.i{background:linear-gradient(#ddf,#ddf)}</style>
+<div class=t style="text-wrap:balance"><span>Financial infrastructure to grow your revenue. Accept payments and more</span></div>
+<div class=t style="text-wrap:balance;text-align:center"><span>Financial infrastructure to grow your revenue. Accept payments and</span></div>
+<div class=t style="text-wrap:balance;text-align:right"><span>One two three four five six seven eight nine ten eleven twelve thirteen</span></div>
+<div class=t style="text-wrap:balance"><span>Short</span></div>
+<div class=t style="text-wrap:nowrap"><span>Financial infrastructure to grow your revenue. Accept payments and more</span></div>
+<div class=t style="white-space:nowrap;text-wrap:wrap"><span>Financial infrastructure to grow your revenue. Accept payments and more</span></div>
+<div class=t style="text-wrap:nowrap"><p style="white-space:normal;margin:0"><span>Financial infrastructure to grow your revenue. Accept payments and more</span></p></div>
+<div style="display:inline-block;max-width:400px;text-wrap:balance;background:#eee" class=f><span>Financial infrastructure to grow your revenue. Accept payments and more</span></div>
+<div class=t style="text-wrap:pretty"><span>Financial infrastructure to grow your revenues it</span></div>
+<div class=t style="text-wrap:pretty"><span>Financial infrastructure to grow your revenue and accept payments and more of it, wherever that may possibly be</span></div>
+<div class=t style="text-wrap:pretty"><span>a&#xfeff;b&#x2060;c</span><span>abc</span></div>
+<svg width=20 height=20 style="--c:#0a0;--w:4;color:red"><rect width=20 height=20 fill="var(--c)" id=r /><path d="M0 10H20" stroke="var(--none,blue)" stroke-width="var(--w)"/></svg>
+<script>
+const round=v=>Math.round(v/3)*3;
+document.querySelectorAll('div').forEach((d,i)=>{const s=d.querySelector('span'),c=getComputedStyle(s);console.log(i,Math.round(d.getBoundingClientRect().height),d.className=='f'?d.offsetWidth:'',[...s.getClientRects()].map(r=>Math.round(r.width/9)+'@'+Math.round((r.left-d.getBoundingClientRect().left)/6)).join(' '),c.textWrap,c.whiteSpace)});
+const s=document.querySelectorAll('div:last-of-type span');console.log('unseen',Math.abs(s[0].offsetWidth-s[1].offsetWidth)<2);
+console.log(['balance','pretty','wrap balance','nowrap','auto','balance balance','x'].map(v=>CSS.supports('text-wrap',v)).join());
+</script>

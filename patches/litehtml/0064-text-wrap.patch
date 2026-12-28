@@ -1,0 +1,353 @@
+text-wrap: nowrap, balance and pretty; presentation attributes of SVG shapes as hints (var() in them).
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -66,6 +66,8 @@
+         float            m_opacity     = 1.0f;
+         std::string      m_filter;                 // empty: none
+         clip_shape       m_clip_path;
++        int              m_text_wrap_mode  = 0; // 1: nowrap, 2: wrap, whatever white-space is
++        int              m_text_wrap_style = 0;
+         bool             m_static_inline = false; // out of flow, and inline before that
+         // Steps of transform_step lengths (style::parse_transform); an empty list is transform:none.
+         length_vector           m_transform;
+@@ -292,6 +294,14 @@
+             return wraps() && (m_overflow_wrap == overflow_wrap_anywhere ||
+                                m_word_break == word_break_break_all || m_word_break == word_break_break_word);
+         }
++        int text_wrap_mode() const
++        {
++            return wraps() ? 0 : 1;
++        }
++        int text_wrap_style() const
++        {
++            return m_text_wrap_style;
++        }
+         int overflow_wrap() const
+         {
+             return m_overflow_wrap;
+--- a/include/litehtml/css_values.h
++++ b/include/litehtml/css_values.h
+@@ -468,6 +468,14 @@
+         object_fit_scale_down
+     };
+     inline constexpr auto text_overflow_strings = split_css_values<2>("clip;ellipsis");
++    inline constexpr auto text_wrap_style_strings = split_css_values<4>("auto;balance;stable;pretty");
++    enum text_wrap_style
++    {
++        text_wrap_style_auto,
++        text_wrap_style_balance,
++        text_wrap_style_stable,
++        text_wrap_style_pretty
++    };
+     inline constexpr auto overflow_wrap_strings = split_css_values<3>("normal;break-word;anywhere");
+     enum overflow_wrap
+     {
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -140,6 +140,8 @@
+         // Sets the source markup for an SVG element.
+         // Keep the owning setter signature used by el_svg.
+         // NOLINTNEXTLINE(performance-unnecessary-value-param)
++        // A presentation attribute (fill="var(--x)") as the style rule it stands for.
++        virtual void attribute_hint(const std::string& /*name*/, const std::string& /*value*/) {}
+         virtual void set_svg_source(std::string /*source*/) {}
+         // The same with the elements inside, which style sheets may paint: the source has svg_style_mark and
+         // the index into shapes (r: this element) and a ';' at the end of each one's start tag, replaced by a style attribute.
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -185,6 +185,7 @@
+         // Adds a presentational-hint declaration. Hints are applied after the UA rules and before the
+         // author rules, both on the first style computation and on refresh_styles().
+         void add_attr_property(string_id prop_name, const css_token_vector& tokens);
++        void attribute_hint(const std::string& name, const std::string& value) override;
+ 
+         void map_to_pixel_length_property(string_id prop_name, const std::string& attr_value);
+         void map_to_pixel_length_property_with_default_value(string_id prop_name, const std::string& attr_value,
+--- a/include/litehtml/line_box.h
++++ b/include/litehtml/line_box.h
+@@ -250,6 +250,10 @@
+         {
+             return m_width;
+         }
++        void room_to(pixel_t right)
++        {
++            m_right = right;
++        }
+         pixel_t line_right() const
+         {
+             return m_right;
+--- a/include/litehtml/render_inline_context.h
++++ b/include/litehtml/render_inline_context.h
+@@ -44,6 +44,10 @@
+         // Line boxes recycled from a previous layout pass, so their item storage is reused.
+         std::vector<litehtml::line_box> m_line_pool;
+         pixel_t                         m_max_line_width;
++        pixel_t                         m_narrow = 0_px; // text-wrap: balance: no line is wider; 0: as wide as there is room
++        size_t                          m_narrow_line = 0; // the only one that is, counted from 1; 0: all
++        pixel_t                         m_room   = 0_px; // where the last line ends without that
++        bool                            m_floats = false;
+         // Out-of-flow boxes among the lines, and what each comes after: an item of a line, and in case that one
+         // goes (a space at the end of a line) the one before that is not a space.
+         struct anchored_box
+@@ -57,6 +61,8 @@
+         };
+         std::vector<anchored_box> m_anchored;
+ 
++        void make_lines(const containing_block_context& self_size, formatting_context* fmt_ctx);
++        void balance(const containing_block_context& self_size, formatting_context* fmt_ctx);
+         void anchor(const litehtml::shared_ptr<render_item>& el);
+         void place_anchored(bool second_pass, const containing_block_context& self_size, formatting_context* fmt_ctx);
+ 
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, _text_wrap_, _text_wrap_mode_, _text_wrap_style_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -206,6 +206,15 @@
+     }
+     m_text_overflow = el->get_property<int>(_text_overflow_, false, 0, offset(m_text_overflow));
+     m_overflow_wrap = el->get_property<int>(_overflow_wrap_, true, overflow_wrap_normal, offset(m_overflow_wrap));
++    m_text_wrap_style = el->get_property<int>(_text_wrap_style_, true, text_wrap_style_auto, offset(m_text_wrap_style));
++    m_text_wrap_mode  = el->get_property<int>(_text_wrap_mode_, true, 0, offset(m_text_wrap_mode));
++    if(m_text_wrap_mode == 1)
++    {
++        m_white_space = m_white_space == white_space_pre_wrap ? white_space_pre : m_white_space == white_space_normal ? white_space_nowrap : m_white_space;
++    } else if(m_text_wrap_mode == 2)
++    {
++        m_white_space = m_white_space == white_space_pre ? white_space_pre_wrap : m_white_space == white_space_nowrap ? white_space_normal : m_white_space;
++    }
+     m_word_break    = el->get_property<int>(_word_break_, true, word_break_normal, offset(m_word_break));
+     m_box_orient    = el->get_property<int>(_box_orient_, false, 0, offset(m_box_orient));
+     m_line_clamp    = el->get_property<int>(_line_clamp_, false, 0, offset(m_line_clamp));
+@@ -1692,6 +1701,7 @@
+ 
+     add_int("white_space", static_cast<int>(m_white_space));
+     add_int("ellipsis", ellipsis());
++    add_int("text_wrap", m_text_wrap_style);
+     add_int("breaks", breaks_all() + 2 * breaks_words() + 4 * breaks_narrow());
+     add_int("line_clamp", line_clamp());
+     add_int("flow_root", m_flow_root);
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -7,6 +7,7 @@
+ #include "document_container.h"
+ #include "html_microsyntaxes.h"
+ #include "html_tag.h"
++#include "css_parser.h"
+ #include "internal.h"
+ #include "iterators.h"
+ #include "line_box.h"
+@@ -2365,6 +2366,11 @@
+     }
+ 
+     // https://html.spec.whatwg.org/multipage/rendering.html#maps-to-the-pixel-length-property
++    void html_tag::attribute_hint(const std::string& name, const std::string& value)
++    {
++        add_attr_property(_id(name), normalize(value, f_componentize | f_remove_whitespace));
++    }
++
+     void html_tag::add_attr_property(string_id prop_name, const css_token_vector& tokens)
+     {
+         if(m_attr_style.empty())
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -135,10 +135,7 @@
+     }
+ }
+ 
+-litehtml::pixel_t litehtml::render_item_inline_context::_render_content(pixel_t /*x*/, pixel_t /*y*/,
+-                                                                        bool second_pass,
+-                                                                        const containing_block_context& self_size,
+-                                                                        formatting_context*             fmt_ctx)
++void litehtml::render_item_inline_context::make_lines(const containing_block_context& self_size, formatting_context* fmt_ctx)
+ {
+     // Keep the previous pass's line boxes for their item storage instead of destroying them.
+     for(auto& line : m_line_boxes)
+@@ -182,6 +179,86 @@
+         /*const_process=*/false);
+ 
+     finish_last_box(true, self_size);
++}
++
++// text-wrap: balance: the narrowest lines that are no more of them. pretty: no word alone on the last one, if the one
++// before it has another to give. Not many lines, nor beside floats.
++void litehtml::render_item_inline_context::balance(const containing_block_context& self_size, formatting_context* fmt_ctx)
++{
++    const bool       pretty = src_el()->css().text_wrap_style() == text_wrap_style_pretty;
++    const size_t     most   = pretty ? 100 : 6;
++    const size_t     count  = m_line_boxes.size();
++    const pixel_t    widest = m_max_line_width;
++    pixel_t          all    = 0_px;
++    for(const auto& line : m_line_boxes)
++    {
++        if(line.line_right() != self_size.render_width)
++        {
++            return;
++        }
++        all += line.width();
++    }
++    if(count < 2 || count > most || m_floats)
++    {
++        return;
++    }
++    if(pretty)
++    {
++        const auto words = [](line_box& line, pixel_t& last) {
++            int n = 0;
++            for(const auto& item : line.items())
++            {
++                if(item.get_type() == line_box_item::type_text_part && !item.get_el()->src_el()->is_white_space())
++                {
++                    n++;
++                    last = item.width();
++                }
++            }
++            return n;
++        };
++        pixel_t alone = 0_px, given = 0_px;
++        if(words(m_line_boxes[count - 1], alone) != 1 || words(m_line_boxes[count - 2], given) < 3)
++        {
++            return;
++        }
++        m_narrow      = m_line_boxes[count - 2].width() - given;
++        m_narrow_line = count - 1;
++        make_lines(self_size, fmt_ctx);
++        m_narrow = 0_px;
++        if(m_line_boxes.size() > count)
++        {
++            make_lines(self_size, fmt_ctx);
++        }
++        m_narrow_line    = 0;
++        m_max_line_width = widest;
++        return;
++    }
++    float low = std::floor(static_cast<float>(all) / static_cast<float>(count)) - 1, high = std::ceil(static_cast<float>(self_size.render_width.value));
++    while(high - low > 1)
++    {
++        const float middle = std::floor((low + high) / 2);
++        m_narrow           = middle;
++        make_lines(self_size, fmt_ctx);
++        (m_line_boxes.size() <= count && static_cast<float>(m_max_line_width) <= middle + 0.5f ? high : low) = middle;
++    }
++    m_narrow = high;
++    make_lines(self_size, fmt_ctx);
++    m_narrow         = 0_px;
++    m_max_line_width = widest;
++}
++
++litehtml::pixel_t litehtml::render_item_inline_context::_render_content(pixel_t /*x*/, pixel_t /*y*/,
++                                                                        bool second_pass,
++                                                                        const containing_block_context& self_size,
++                                                                        formatting_context*             fmt_ctx)
++{
++    m_narrow = 0_px;
++    m_floats = false;
++    make_lines(self_size, fmt_ctx);
++    if(src_el()->css().text_wrap_style() == text_wrap_style_balance || src_el()->css().text_wrap_style() == text_wrap_style_pretty)
++    {
++        balance(self_size, fmt_ctx);
++    }
+ 
+     m_pos.width = self_size.render_width;
+     // A word in pieces has the box around them.
+@@ -387,6 +464,10 @@
+ 
+     if(!m_line_boxes.empty())
+     {
++        if(m_narrow > 0_px)
++        {
++            m_line_boxes.back().room_to(m_room);
++        }
+         ret = m_line_boxes.back().finish(end_of_render, self_size);
+ 
+         if(m_line_boxes.back().is_empty() && end_of_render)
+@@ -672,6 +753,15 @@
+         m_line_pool.pop_back();
+     }
+ 
++    if(m_narrow > 0_px)
++    {
++        m_room = m_line_boxes.back().line_right();
++        if(m_narrow_line == 0 || m_narrow_line == m_line_boxes.size())
++        {
++            m_line_boxes.back().room_to(std::min(m_room, new_pos.left + m_narrow));
++        }
++    }
++
+     // Add items returned by finish_last_box function into the new line
+     m_line_boxes.back().items().reserve(items.size() + 1);
+     for(auto& it : items)
+@@ -697,6 +787,7 @@
+         {
+             line_top = m_line_boxes.back().top();
+         }
++        m_floats         = true;
+         auto rw          = place_float(item.get_el(), line_top, self_size, fmt_ctx);
+         m_max_line_width = std::max(m_max_line_width, rw);
+         return;
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -1125,6 +1125,46 @@
+                 return;
+             }
+ 
++        // <mode> || <style>; white-space says the mode, too, the later one counts.
++        case _text_wrap_:
++        case _text_wrap_mode_:
++        case _text_wrap_style_:
++            {
++                int mode = -1, how = -1;
++                for(const auto& tok : value)
++                {
++                    const std::string word  = tok.ident();
++                    const auto        found = css_values(text_wrap_style_strings).value_index(word);
++                    if(is_one_of(word, "wrap", "nowrap") && mode < 0 && name != _text_wrap_style_)
++                    {
++                        mode = word == "nowrap" ? 1 : 2;
++                    } else if(found && how < 0 && name != _text_wrap_mode_)
++                    {
++                        how = *found;
++                    } else
++                    {
++                        return;
++                    }
++                }
++                if(name != _text_wrap_style_)
++                {
++                    add_parsed_property(_text_wrap_mode_, property_value(mode < 0 ? 2 : mode, important));
++                }
++                if(name != _text_wrap_mode_)
++                {
++                    add_parsed_property(_text_wrap_style_, property_value(how < 0 ? 0 : how, important));
++                }
++                return;
++            }
++
++        case _white_space_:
++            if(const auto index = css_values(white_space_strings).value_index(ident))
++            {
++                add_parsed_property(name, property_value(*index, important));
++                add_parsed_property(_text_wrap_mode_, property_value(0, important));
++            }
++            return;
++
+         case _clip_path_:
+             {
+                 clip_shape shape;
+@@ -1156,7 +1196,6 @@
+ 
+         case _text_align_:
+         case _text_transform_:
+-        case _white_space_:
+         case _text_overflow_:
+         case _object_fit_:
+         case _overflow_wrap_:
