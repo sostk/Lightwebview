@@ -3,4 +3,6 @@ const s=d.style,c=getComputedStyle(d);
 for(const k of ['transform','WebkitTransform','webkitTransform','-webkit-transform','transform-origin','transformOrigin','MozTransform','msTransform','nothing','xPercent','color','cssText','length','item','setProperty','cssFloat','float','filter','willChange','grid','clipPath','objectFit','textWrap','containerType','aspectRatio','position','userSelect','webkitUserSelect','marginInline','insetInlineStart','translate','WebkitMaskImage','WebkitLineClamp','transition','WebkitTransition','animationName','OTransition','0','--x'])
   console.log(k,k in s,k in c,k in document.createElement('i').style);
 console.log('transform' in document.documentElement.style?'yes':'no',Object.keys({...{a:1}}).length);
+{ const e = document.createElement('div'); e.style.marginTop = 'calc(1px + 2px)'; e.style.padding = 'calc(1px + 2px) 0'; e.style.gap = 'calc(4px + 2px)'; e.style.inset = 'calc(100% - 3px)';
+  console.log(e.style.marginTop !== '', e.style.paddingTop !== '', e.style.paddingLeft, e.style.gap !== '', e.style.top !== ''); }
 </script>

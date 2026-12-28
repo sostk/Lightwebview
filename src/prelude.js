@@ -656,7 +656,10 @@
     if (name.startsWith('--')) return v;
     v = v.trim().replace(/(^|[\s(,-])\.(?=\d)/g, '$10.');
     if (/^[a-z-]+$/i.test(v) && !/^(animation|font-family|grid|counter|will-change|transition)/.test(name)) return v.toLowerCase();
-    if (shorthandParts.has(name) && / /.test(v) && /^(margin|padding|inset|border-width|gap)$/.test(name)) return splitOutside(v.replace(/\s+/g, ' '), ' ').map((x) => styleText(name, x)).join(' ');
+    if (shorthandParts.has(name) && / /.test(v) && /^(margin|padding|inset|border-width|gap)$/.test(name)) {
+      const parts = splitOutside(v.replace(/\s+/g, ' '), ' ');  // (calc(1px + 2px) is one, spaces and all)
+      if (parts.length > 1) return parts.map((x) => styleText(name, x)).join(' ');
+    }
     if (/^-?0+$/.test(v) && /^(width|height|(min|max)-(width|height)|top|left|right|bottom|(margin|padding)(-\w+)?|inset|border(-\w+)?-(width|radius)|gap|(row|column)-gap|font-size|letter-spacing|text-indent|flex-basis|outline-(width|offset))$/.test(name)) return '0px';
     if (/color$/.test(name)) {
       const hex = /^#([\da-f]{3,8})$/i.exec(v);
