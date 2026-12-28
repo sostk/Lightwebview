@@ -262,10 +262,10 @@ struct Page::Impl {
         return image;
     }
     std::map<std::string, std::shared_ptr<const Image>> gradients;  // pictures of gradients, by all that makes them
+    size_t turned_bytes = 0;
     struct Turned {
         std::vector<std::shared_ptr<const Image>> sources;  // whose addresses are in its name
         std::shared_ptr<const Image> image;
-    size_t turned_bytes = 0;
     };
     std::map<std::string, Turned> turned;  // pictures of what a transform turns, by all that makes them
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
@@ -313,8 +313,24 @@ struct Page::Impl {
         Frame *asked_by = nullptr;
         uint64_t asked_gen = 0;
         FontBytes file;     // unpacked; kept while other weights may be made of it
-        bool variable = false;
-        std::map<std::pair<int, bool>, int> faces;  // the app's, by weight (0: not variable) and slant; 0: being made, -1: cannot be
+        FontAxes axes;
+        // The app's, by weight and optical size (0: not variable) and slant; 0: being made, -1: cannot be.
+        struct Face {
+            int weight = 0, size = 0;
+            bool slant = false;
+            auto operator<=>(const Face &) const = default;
+        };
+        std::map<Face, int> faces;
+        // Sizes near each other share a font.
+        Face face(int weight, float size, bool slant) const {
+            float at = 0;
+            if (axes.size_high > axes.size_low) {
+                at = std::clamp(size, axes.size_low, axes.size_high);
+                at = at <= 24 ? std::round(at / 2) * 2 : std::exp2(std::round(std::log2(at) * 5) / 5);
+                at = std::clamp(at, axes.size_low, axes.size_high);
+            }
+            return {axes.weight ? weight : 0, static_cast<int>(std::lround(at)), slant};
+        }
     };
     std::map<std::string, WebFont> web_fonts;
     uint64_t fonts_version = 0;  // of what is loaded
@@ -322,7 +338,7 @@ struct Page::Impl {
     bool fonts_arrived = false;
     std::chrono::steady_clock::time_point fonts_arrived_at{};
     void load_font(Frame *f, const FontPart &p);
-    void make_face(const std::string &key, int weight, bool slant);
+    void make_face(const std::string &key, WebFont::Face face);
     void font_arrived();
     int open_part(const FontPart &p, float size, FontInfo *info);
     int part_for(FontEntry &e, char32_t c);
@@ -1835,25 +1851,6 @@ class View : public litehtml::document_container {
         set("text-decoration-line", lines.empty() ? "none" : lines.substr(1));
         set("text-decoration", out.back().second);
         set("white-space", word(litehtml::white_space_strings, c.get_white_space()));
-        set("object-fit", word(litehtml::object_fit_strings, c.get_object_fit()));
-        {
-            const auto type = word(litehtml::container_type_strings, c.get_container_type());
-            const std::string names = c.container_names().empty() ? "none" : c.container_names();
-            set("container-type", type);
-            set("container-name", names);
-            set("container", type == "normal" ? names : names + " / " + type);
-        }
-        set("content", pseudo == 0 ? "normal" : c.get_content().empty() ? "none" : c.get_content());
-        set("text-overflow", c.ellipsis() ? "ellipsis" : "clip");
-        set("overflow-wrap", word(litehtml::overflow_wrap_strings, c.overflow_wrap()));
-        set("word-break", word(litehtml::word_break_strings, c.word_break()));
-        set("-webkit-line-clamp", c.line_clamp() > 0 ? std::to_string(c.line_clamp()) : "none");
-        set("vertical-align", word(litehtml::vertical_align_strings, c.get_vertical_align()));
-        set("direction", word(litehtml::css_direction_strings, c.get_direction()));
-        set("cursor", c.get_cursor().empty() ? "auto" : c.get_cursor());
-        set("flex-direction", word(litehtml::flex_direction_strings, c.get_flex_direction()));
-        set("flex-wrap", word(litehtml::flex_wrap_strings, c.get_flex_wrap()));
-        set("flex-grow", number(c.get_flex_grow()));
         {
             const auto &shape = c.get_clip_path();
             const auto &v = shape.lengths;
@@ -1892,6 +1889,25 @@ class View : public litehtml::document_container {
             const std::string box = shape.kind == litehtml::clip_shape::box && shape.of == litehtml::clip_shape::border ? "border-box" : boxes[shape.of];
             set("clip-path", all.empty() ? box : box.empty() ? all : all + " " + box);
         }
+        set("object-fit", word(litehtml::object_fit_strings, c.get_object_fit()));
+        {
+            const auto type = word(litehtml::container_type_strings, c.get_container_type());
+            const std::string names = c.container_names().empty() ? "none" : c.container_names();
+            set("container-type", type);
+            set("container-name", names);
+            set("container", type == "normal" ? names : names + " / " + type);
+        }
+        set("content", pseudo == 0 ? "normal" : c.get_content().empty() ? "none" : c.get_content());
+        set("text-overflow", c.ellipsis() ? "ellipsis" : "clip");
+        set("overflow-wrap", word(litehtml::overflow_wrap_strings, c.overflow_wrap()));
+        set("word-break", word(litehtml::word_break_strings, c.word_break()));
+        set("-webkit-line-clamp", c.line_clamp() > 0 ? std::to_string(c.line_clamp()) : "none");
+        set("vertical-align", word(litehtml::vertical_align_strings, c.get_vertical_align()));
+        set("direction", word(litehtml::css_direction_strings, c.get_direction()));
+        set("cursor", c.get_cursor().empty() ? "auto" : c.get_cursor());
+        set("flex-direction", word(litehtml::flex_direction_strings, c.get_flex_direction()));
+        set("flex-wrap", word(litehtml::flex_wrap_strings, c.get_flex_wrap()));
+        set("flex-grow", number(c.get_flex_grow()));
         set("flex-shrink", number(c.get_flex_shrink()));
         set("flex-basis", item ? length(c.get_flex_basis(), "auto") : "auto");
         set("z-index", c.get_z_index() != 0 ? std::to_string(c.get_z_index()) : "auto");
@@ -2717,25 +2733,6 @@ class View : public litehtml::document_container {
             }
         }
     }
-    // Any mask over any drawing: colours and pictures become pictures with the mask's alpha in them; a run of
-    // text or a border has the alpha of its middle.
-    struct MaskPart {
-        std::shared_ptr<const Image> image;  // null: nothing of it (yet)
-        Box at, area;                        // one picture; where the mask is
-        bool rx, ry, luminance;
-        litehtml::mask_composite composite;
-        float alpha(float x, float y) const {
-            if (!image || x < area.x || y < area.y || x >= area.x + area.w || y >= area.y + area.h) return 0;
-            float u = (x - at.x) / at.w, v = (y - at.y) / at.h;
-            if (rx) u -= std::floor(u);
-            if (ry) v -= std::floor(v);
-            if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
-            const float px = std::clamp(u * static_cast<float>(image->width) - 0.5f, 0.0f, static_cast<float>(image->width - 1));
-            const float py = std::clamp(v * static_cast<float>(image->height) - 0.5f, 0.0f, static_cast<float>(image->height - 1));
-            const int x0 = static_cast<int>(px), y0 = static_cast<int>(py), x1 = std::min(x0 + 1, image->width - 1), y1 = std::min(y0 + 1, image->height - 1);
-            const auto one = [&](int cx, int cy) {
-                const uint8_t *c = &image->rgba[(static_cast<size_t>(cy) * image->width + cx) * 4];
-                return luminance ? (0.2125f * c[0] + 0.7154f * c[1] + 0.0721f * c[2]) * c[3] / 65025.0f : c[3] / 255.0f;
     // clip-path: of what was drawn between push_clip_path and pop_clip_path, what is all in the shape stays as it is,
     // what is all outside goes, and the rest is drawn on a picture through it (videos and canvases, and what an upright
     // box cuts, are only clipped).
@@ -2897,6 +2894,25 @@ class View : public litehtml::document_container {
             out_->push_back(std::move(made));
         }
     }
+    // Any mask over any drawing: colours and pictures become pictures with the mask's alpha in them; a run of
+    // text or a border has the alpha of its middle.
+    struct MaskPart {
+        std::shared_ptr<const Image> image;  // null: nothing of it (yet)
+        Box at, area;                        // one picture; where the mask is
+        bool rx, ry, luminance;
+        litehtml::mask_composite composite;
+        float alpha(float x, float y) const {
+            if (!image || x < area.x || y < area.y || x >= area.x + area.w || y >= area.y + area.h) return 0;
+            float u = (x - at.x) / at.w, v = (y - at.y) / at.h;
+            if (rx) u -= std::floor(u);
+            if (ry) v -= std::floor(v);
+            if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
+            const float px = std::clamp(u * static_cast<float>(image->width) - 0.5f, 0.0f, static_cast<float>(image->width - 1));
+            const float py = std::clamp(v * static_cast<float>(image->height) - 0.5f, 0.0f, static_cast<float>(image->height - 1));
+            const int x0 = static_cast<int>(px), y0 = static_cast<int>(py), x1 = std::min(x0 + 1, image->width - 1), y1 = std::min(y0 + 1, image->height - 1);
+            const auto one = [&](int cx, int cy) {
+                const uint8_t *c = &image->rgba[(static_cast<size_t>(cy) * image->width + cx) * 4];
+                return luminance ? (0.2125f * c[0] + 0.7154f * c[1] + 0.0721f * c[2]) * c[3] / 65025.0f : c[3] / 255.0f;
             };
             const float fx = px - static_cast<float>(x0), fy = py - static_cast<float>(y0);
             return (one(x0, y0) * (1 - fx) + one(x1, y0) * fx) * (1 - fy) + (one(x0, y1) * (1 - fx) + one(x1, y1) * fx) * fy;
@@ -3209,6 +3225,7 @@ class View : public litehtml::document_container {
         }
         flush();
     }
+    static Box extent(const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; }
     template <class Bounds>
     Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer, const Cut *cut = nullptr) {
         Op made;
@@ -3227,10 +3244,14 @@ class View : public litehtml::document_container {
             Box r = box_of(cl->pos());
             if (!cl->clips_x()) r.x = -1e9f, r.w = 2e9f;
             if (!cl->clips_y()) r.y = -1e9f, r.h = 2e9f;
-    static Box extent(const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; }
             if (!intersect(all, r)) return made;
         }
         if (all.w <= 0 || all.h <= 0) return made;
+        if (cut != nullptr) {
+            if (!intersect(all, cut->bounds)) return made;
+            // (of one very large, what is near the screen)
+            if (std::max(all.w, all.h) > 2048 && !anchors_.back().fixed && !intersect(all, box_of(window_))) return made;
+        }
         all = Box{std::floor(all.x) - 1, std::floor(all.y) - 1, std::ceil(all.w) + 3, std::ceil(all.h) + 3};
         const float scale = std::min({1.5f, 2048 / std::max(all.w, all.h), std::sqrt(2.5e6f / (all.w * all.h))});
         const int w = std::max(1, static_cast<int>(std::lround(all.w * scale))), h = std::max(1, static_cast<int>(std::lround(all.h * scale)));
@@ -3250,11 +3271,6 @@ class View : public litehtml::document_container {
             for (float v : {op.radius, op.width, op.spacing, op.scale, op.uv.x, op.uv.y, op.uv.w, op.uv.h}) add(v);
             const Image *of = op.image.get();
             key.append(reinterpret_cast<const char *>(&of), sizeof of);
-        if (cut != nullptr) {
-            if (!intersect(all, cut->bounds)) return made;
-            // (of one very large, what is near the screen)
-            if (std::max(all.w, all.h) > 2048 && !anchors_.back().fixed && !intersect(all, box_of(window_))) return made;
-        }
             key.append(reinterpret_cast<const char *>(&op.font), sizeof op.font);
             key += op.text, key += '\0';
             if (op.image) sources.push_back(op.image);
@@ -3272,6 +3288,7 @@ class View : public litehtml::document_container {
             kept.sources = std::move(sources);
             canvas::Canvas on(w, h);
             const canvas::Matrix place{scale, 0, 0, scale, -all.x * scale, -all.y * scale}, full = place.times(m);
+            if (cut != nullptr) on.clip(cut->path, place, cut->even_odd);
             for (const Op &op : ops) {
                 on.save();
                 auto &st = on.state();
@@ -3291,7 +3308,6 @@ class View : public litehtml::document_container {
                 st.fill = paint;
                 const auto rounded = [&](canvas::Path &p, const Box &q, double r) {
                     r = std::clamp<double>(r, 0, std::min(q.w, q.h) / 2);
-            if (cut != nullptr) on.clip(cut->path, place, cut->even_odd);
                     if (r > 0) p.round_rect({}, q.x, q.y, q.w, q.h, {canvas::Point{r, r}, {r, r}, {r, r}, {r, r}});
                     else p.rect({}, q.x, q.y, q.w, q.h);
                 };
@@ -3340,6 +3356,7 @@ class View : public litehtml::document_container {
             auto img = std::make_shared<Image>();
             img->width = w, img->height = h;
             img->rgba = on.get(0, 0, w, h);
+            page_.turned_bytes += img->rgba.size();
             kept.image = std::move(img);
         }
         made.box = all;
@@ -3359,7 +3376,6 @@ class View : public litehtml::document_container {
         if (filter.empty()) return;
         for (size_t i = start; i < out_->size(); ++i) {
             Op &op = (*out_)[i];
-            page_.turned_bytes += img->rgba.size();
             if (op.kind == Op::Kind::Video || op.live) continue;
             const bool tinted = op.color.r < 255 || op.color.g < 255 || op.color.b < 255;  // a shape in a colour
             if (op.kind == Op::Kind::Image && !tinted) {
@@ -3974,6 +3990,7 @@ class View : public litehtml::document_container {
         std::vector<litehtml::mask_layer> layers;
     };
     std::vector<MaskScope> masks_;
+    std::vector<std::pair<size_t, litehtml::clip_outline>> cuts_;
     struct Shape {
         size_t start;                                    // where in the list it began
         std::array<float, 8> matrix;
@@ -3993,7 +4010,6 @@ class View : public litehtml::document_container {
         std::vector<Op> ops;          // as it is laid out, not faded
         Anchor anchor;
         Box within;                   // what clips it
-    std::vector<std::pair<size_t, litehtml::clip_outline>> cuts_;
         std::array<float, 2> at{};    // the point it turns about
         bool seen = true, round = false;
     };
@@ -5068,6 +5084,7 @@ void Page::Impl::picture_came(size_t index, std::shared_ptr<const std::string> b
                                                                    Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, text_source(b.main));
             e.decoded = 1;
             e.shape_only = img->shape_only;
+            if (Svg::sniff(*bytes)) e.drawing = bytes, e.drawn = kSvgDensity;
             e.natural_width = static_cast<float>(img->width) / img->density / e.density;
             e.natural_height = static_cast<float>(img->height) / img->density / e.density;
             relayout = true;
@@ -5084,34 +5101,17 @@ std::shared_ptr<const Image> Page::Impl::pixels(size_t index, float w, float h) 
         const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
         const float need = std::max(w * scale / (e.natural_width * e.density), h * scale / (e.natural_height * e.density));
         float part = 1;
-            if (Svg::sniff(*bytes)) e.drawing = bytes, e.drawn = kSvgDensity;
         while (part > 1.0f / 64 && need <= part / 2 && std::min(e.natural_width, e.natural_height) * e.density * part > 32) part /= 2;
         if (part > e.decoded && !e.decoding) decode_picture(index, part);
     }
-    return e.image;
-}
-
-void Page::Impl::decode_picture(size_t index, float part) {
-    ImageEntry &e = images[index];
-    e.decoding = true;
-    std::weak_ptr<bool> live = alive;
-    const int most_w = part < 1 ? static_cast<int>(std::ceil(e.natural_width * e.density * part)) : 0;
-    const int most_h = part < 1 ? static_cast<int>(std::ceil(e.natural_height * e.density * part)) : 0;
-    b.work([this, browser = &b, from = &decoder, live, index, part, most_w, most_h, bytes = e.bytes] {
-        std::shared_ptr<const Image> img = live.expired() ? nullptr : from->decode(*bytes, most_w, most_h);
-        browser->enqueue([this, live, index, part, img] {
-            if (live.expired() || index >= images.size()) return;
-            ImageEntry &e = images[index];
-            e.decoding = false;
-            if (!img || img->width <= 0 || img->height <= 0) {
     if (e.drawing && !e.decoding && e.image && e.natural_width > 0 && e.natural_height > 0) {
         const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
         const float need = std::min(w / e.natural_width, h / e.natural_height) * scale;
         if (need > e.drawn * 1.05f) draw_larger(index, std::exp2(std::ceil(std::log2(need))));
     }
-                e.bytes = nullptr;  // not a picture after all: as one that did not load
-                e.natural_width = e.natural_height = 0;
-                relayout = true;
+    return e.image;
+}
+
 void Page::Impl::draw_larger(size_t index, float pixels) {
     ImageEntry &e = images[index];
     e.decoding = true;
@@ -5132,6 +5132,22 @@ void Page::Impl::draw_larger(size_t index, float pixels) {
     });
 }
 
+void Page::Impl::decode_picture(size_t index, float part) {
+    ImageEntry &e = images[index];
+    e.decoding = true;
+    std::weak_ptr<bool> live = alive;
+    const int most_w = part < 1 ? static_cast<int>(std::ceil(e.natural_width * e.density * part)) : 0;
+    const int most_h = part < 1 ? static_cast<int>(std::ceil(e.natural_height * e.density * part)) : 0;
+    b.work([this, browser = &b, from = &decoder, live, index, part, most_w, most_h, bytes = e.bytes] {
+        std::shared_ptr<const Image> img = live.expired() ? nullptr : from->decode(*bytes, most_w, most_h);
+        browser->enqueue([this, live, index, part, img] {
+            if (live.expired() || index >= images.size()) return;
+            ImageEntry &e = images[index];
+            e.decoding = false;
+            if (!img || img->width <= 0 || img->height <= 0) {
+                e.bytes = nullptr;  // not a picture after all: as one that did not load
+                e.natural_width = e.natural_height = 0;
+                relayout = true;
                 return;
             }
             // Turned as its file says (a photo's orientation): its sides are the other way round.
@@ -5403,19 +5419,19 @@ void Page::Impl::load_font(Frame *f, const FontPart &p) {
     auto take = [this, still, key, part, f](std::string body) {
         b.work([this, browser = &b, still, key, part, f, body = std::move(body)] {
             std::string why;
-            bool variable = false;
+            FontAxes axes;
             const FontBytes file = unpack_font(body, &why);
-            const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), part.slant, &variable, &why) : nullptr;
-            browser->enqueue([this, still, key, part, f, file, face, variable, why] {
+            const FontBytes face = file ? build_font(*file, static_cast<float>(part.weight), 16, part.slant, &axes, &why) : nullptr;
+            browser->enqueue([this, still, key, part, f, file, face, axes, why] {
                 if (still.expired()) return;
                 WebFont &w = web_fonts[key];
                 --fonts_pending;
                 const int id = face ? fonts.add(face) : 0;
                 if (id > 0) {
                     w.state = WebFont::State::Ready;
-                    w.variable = variable;
+                    w.axes = axes;
                     w.file = file;
-                    w.faces[{variable ? part.weight : 0, part.slant}] = id;
+                    w.faces[w.face(part.weight, 16, part.slant)] = id;
                     font_arrived();
                     return;
                 }
@@ -5440,19 +5456,19 @@ void Page::Impl::load_font(Frame *f, const FontPart &p) {
     });
 }
 
-// Another weight or slant of a font that is here.
-void Page::Impl::make_face(const std::string &key, int weight, bool slant) {
+// Another weight, size or slant of a font that is here.
+void Page::Impl::make_face(const std::string &key, WebFont::Face which) {
     WebFont &w = web_fonts[key];
-    w.faces[{weight, slant}] = 0;
+    w.faces[which] = 0;
     ++fonts_pending;
     std::weak_ptr<bool> still = alive;
-    b.work([this, browser = &b, still, key, weight, slant, file = w.file] {
-        const FontBytes face = file ? build_font(*file, static_cast<float>(weight), slant, nullptr, nullptr) : nullptr;
-        browser->enqueue([this, still, key, weight, slant, face] {
+    b.work([this, browser = &b, still, key, which, file = w.file] {
+        const FontBytes face = file ? build_font(*file, static_cast<float>(which.weight), static_cast<float>(which.size), which.slant, nullptr, nullptr) : nullptr;
+        browser->enqueue([this, still, key, which, face] {
             if (still.expired()) return;
             --fonts_pending;
             const int id = face ? fonts.add(face) : 0;
-            web_fonts[key].faces[{weight, slant}] = id > 0 ? id : -1;
+            web_fonts[key].faces[which] = id > 0 ? id : -1;
             font_arrived();
         });
     });
@@ -5473,11 +5489,17 @@ int Page::Impl::open_part(const FontPart &p, float size, FontInfo *info) {
     if (!w.file) {
         handle = fonts.open(p.rule.sources[w.source].local, size, p.thicken ? 700 : p.weight, p.slant || p.rule.italic, info);
     } else {
-        const std::pair<int, bool> which{w.variable ? p.weight : 0, p.slant};
+        const WebFont::Face which = w.face(p.weight, size, p.slant);
         auto face = w.faces.find(which);
         if (face == w.faces.end()) {
-            make_face(key, which.first, which.second);
-            return 0;
+            make_face(key, which);
+            face = w.faces.find(which);
+        }
+        // Until it is made, one like it: letters of the right kind, and nearly as wide.
+        if (face->second == 0) {
+            const auto near = [&](const WebFont::Face &f) { return (f.slant != which.slant ? 100000 : 0) + std::abs(f.weight - which.weight) * 10 + std::abs(f.size - which.size); };
+            for (auto it = w.faces.begin(); it != w.faces.end(); ++it)
+                if (it->second > 0 && (face->second <= 0 || near(it->first) < near(face->first))) face = it;
         }
         if (face->second <= 0) return 0;
         handle = fonts.open_added(face->second, size, info);

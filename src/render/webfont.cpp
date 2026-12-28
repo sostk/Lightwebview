@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -265,8 +266,8 @@ struct Table {
     }
 };
 
-// Where a weight is on each axis of a variable font (the others at their defaults), from -1 to 1.
-std::vector<float> axis_position(const Table &t, float weight) {
+// Where a weight and an optical size are on each axis of a variable font (the others at their defaults), from -1 to 1.
+std::vector<float> axis_position(const Table &t, float weight, float size_shown, FontAxes *axes_found) {
     const Span fvar = t.get(tag("fvar"));
     if (!fvar) return {};
     const size_t axes = fvar.u16(4), n = fvar.u16(8), size = fvar.u16(10);
@@ -275,11 +276,14 @@ std::vector<float> axis_position(const Table &t, float weight) {
     bool any = false;
     for (size_t i = 0; i < n; ++i) {
         const Span a = fvar.at(axes + i * size, 20);
-        if (a.u32(0) != tag("wght")) continue;
+        const bool sized = a.u32(0) == tag("opsz");
+        if (a.u32(0) != tag("wght") && !sized) continue;
         auto fixed = [&](size_t o) { return static_cast<float>(static_cast<int32_t>(a.u32(o))) / 65536; };
-        const float lo = fixed(4), mid = fixed(8), hi = fixed(12), v = std::clamp(weight, std::min(lo, hi), std::max(lo, hi));
+        const float lo = fixed(4), mid = fixed(8), hi = fixed(12), v = std::clamp(!sized ? weight : size_shown > 0 ? size_shown : mid, std::min(lo, hi), std::max(lo, hi));
         at[i] = v < mid && mid > lo ? (v - mid) / (mid - lo) : v > mid && hi > mid ? (v - mid) / (hi - mid) : 0;
         any = true;
+        if (axes_found != nullptr && !sized) axes_found->weight = true;
+        if (axes_found != nullptr && sized && hi > lo) axes_found->size_low = std::max(1.0f, lo), axes_found->size_high = hi;
     }
     if (!any) return {};
     if (const Span avar = t.get(tag("avar")); avar && avar.u16(6) == n) {
@@ -922,6 +926,204 @@ std::map<uint32_t, uint16_t> read_cmap(Span cmap, size_t glyphs) {
     return out;
 }
 
+// --- kerning ------------------------------------------------------------------------------------------
+
+// How far glyphs that follow each other are moved together or apart: pairs of the characters below, from GPOS's kern
+// feature or an old kern table. (left, right) -> font units.
+class Kerning {
+ public:
+    Kerning(const Table &t, const std::vector<float> &at, const std::map<uint32_t, uint16_t> &chars) : at_(at) {
+        // Letters of one script with each other, and with digits and marks.
+        for (const auto &[c, g] : chars) {
+            const int script = c < 0x20 ? -1 : c < 0x41 || (c >= 0x2010 && c < 0x2070) || c == 0x20AC ? 0 : c < 0x250 || (c >= 0x1E00 && c < 0x1F00) ? 1 : c >= 0x370 && c < 0x400 ? 2 : c >= 0x400 && c < 0x500 ? 3 : -1;
+            if (script >= 0 && place_.emplace(g, glyphs_.size()).second) glyphs_.push_back({g, script});
+        }
+        if (glyphs_.size() > 900) glyphs_.resize(900);
+        for (auto it = place_.begin(); it != place_.end();) it = it->second >= glyphs_.size() ? place_.erase(it) : std::next(it);
+        by_.assign(glyphs_.size() * glyphs_.size(), 0);
+        try {
+            if (const Span gpos = t.get(tag("GPOS")); gpos && has_kern(gpos)) {
+                if (const Span gdef = t.get(tag("GDEF")); gdef && gdef.n >= 18 && gdef.u16(2) >= 3 && gdef.u32(14) != 0) store_ = gdef.at(gdef.u32(14));
+                read_gpos(gpos);
+            } else if (const Span kern = t.get(tag("kern"))) {
+                read_kern(kern);
+            }
+        } catch (const Bad &) {  // what was read until then
+        }
+    }
+    std::vector<uint8_t> table() const {
+        std::vector<std::array<int, 3>> pairs;
+        for (size_t l = 0; l < glyphs_.size(); ++l)
+            for (size_t r = 0; r < glyphs_.size(); ++r)
+                if (const long v = std::lround(by_[l * glyphs_.size() + r]); v != 0) pairs.push_back({glyphs_[l].first, glyphs_[r].first, static_cast<int>(std::clamp(v, -32768l, 32767l))});
+        if (pairs.empty()) return {};
+        if (pairs.size() > 65000) pairs.resize(65000);
+        std::sort(pairs.begin(), pairs.end());
+        std::vector<uint8_t> out;
+        for (unsigned v : {0u, 1u, 0u, 0u, 1u, static_cast<unsigned>(pairs.size()), 0u, 0u, 0u}) put16(out, v);
+        for (const auto &p : pairs)
+            for (int v : p) put16(out, static_cast<uint16_t>(v));
+        return out;
+    }
+
+ private:
+    // The lookups of the kern features, whatever the script.
+    std::vector<size_t> lookups(Span gpos) const {
+        std::set<size_t> all;
+        const Span features = gpos.at(gpos.u16(6));
+        for (size_t i = 0, n = features.u16(0); i < n; ++i) {
+            if (features.u32(2 + i * 6) != tag("kern")) continue;
+            const Span f = features.at(features.u16(6 + i * 6));
+            for (size_t k = 0, m = f.u16(2); k < m; ++k) all.insert(f.u16(4 + k * 2));
+        }
+        return {all.begin(), all.end()};
+    }
+    bool has_kern(Span gpos) const { return !lookups(gpos).empty(); }
+    void read_gpos(Span gpos) {
+        const Span list = gpos.at(gpos.u16(8));
+        size_t work = 0;
+        for (size_t index : lookups(gpos)) {
+            if (index >= list.u16(0)) continue;
+            const Span lookup = list.at(list.u16(2 + index * 2));
+            std::vector<uint8_t> done(by_.size());  // the first subtable that knows a pair has it
+            for (size_t i = 0, n = lookup.u16(4); i < n && ++work < 2000; ++i) {
+                Span s = lookup.at(lookup.u16(6 + i * 2));
+                unsigned type = lookup.u16(0);
+                if (type == 9) type = s.u16(2), s = s.at(s.u32(4));
+                if (type == 2) pairs(s, done);
+            }
+        }
+    }
+    static int covered(Span coverage, size_t glyph) {
+        const size_t n = coverage.u16(2);
+        const bool ranges = coverage.u16(0) == 2;
+        size_t lo = 0, hi = n;
+        while (lo < hi) {
+            const size_t mid = (lo + hi) / 2, o = 4 + mid * (ranges ? 6 : 2), first = coverage.u16(o), last = ranges ? coverage.u16(o + 2) : first;
+            if (glyph < first) hi = mid;
+            else if (glyph > last) lo = mid + 1;
+            else return static_cast<int>(ranges ? coverage.u16(o + 4) + (glyph - first) : mid);
+        }
+        return -1;
+    }
+    static size_t class_of(Span classes, size_t glyph) {
+        if (classes.u16(0) == 1) {
+            const size_t first = classes.u16(2);
+            return glyph >= first && glyph - first < classes.u16(4) ? classes.u16(6 + (glyph - first) * 2) : 0;
+        }
+        size_t lo = 0, hi = classes.u16(2);
+        while (lo < hi) {
+            const size_t mid = (lo + hi) / 2, o = 4 + mid * 6;
+            if (glyph < classes.u16(o)) hi = mid;
+            else if (glyph > classes.u16(o + 2)) lo = mid + 1;
+            else return classes.u16(o + 4);
+        }
+        return 0;
+    }
+    static size_t values(unsigned format) {  // in 16 bits
+        size_t n = 0;
+        for (; format != 0; format &= format - 1) ++n;
+        return n;
+    }
+    // How much a value makes the first glyph wider; of: what the offsets in it are from.
+    float advance(Span of, Span value, unsigned format) const {
+        if ((format & 4) == 0) return 0;
+        float v = value.i16(values(format & 3) * 2);
+        if ((format & 0x40) != 0 && store_)
+            if (const size_t device = value.u16(values(format & 0x3F) * 2); device != 0 && of.u16(device + 4) == 0x8000) v += varies(of.u16(device), of.u16(device + 2));
+        return v;
+    }
+    // What the variation store adds at the axis position.
+    float varies(size_t outer, size_t inner) const {
+        if (at_.empty() || outer >= store_.u16(6)) return 0;
+        const Span regions = store_.at(store_.u32(2)), data = store_.at(store_.u32(8 + outer * 4));
+        const size_t axes = regions.u16(0), n = data.u16(4), words = data.u16(2) & 0x7FFF;
+        const bool wide = (data.u16(2) & 0x8000) != 0;
+        if (axes != at_.size() || inner >= data.u16(0) || words > n) return 0;
+        const size_t row = (words * 2 + (n - words)) * (wide ? 2 : 1);
+        size_t o = 6 + n * 2 + inner * row;
+        float sum = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const bool large = i < words;
+            const float d = large ? (wide ? static_cast<float>(static_cast<int32_t>(data.u32(o))) : data.i16(o)) : wide ? data.i16(o) : static_cast<int8_t>(data.u8(o));
+            o += (large ? 2u : 1u) * (wide ? 2 : 1);
+            if (d == 0) continue;
+            const size_t region = data.u16(6 + i * 2);
+            if (region >= regions.u16(2)) continue;
+            float scale = 1;
+            for (size_t a = 0; a < axes && scale != 0; ++a) {
+                const size_t r = 4 + (region * axes + a) * 6;
+                const float lo = regions.f2dot14(r), p = regions.f2dot14(r + 2), hi = regions.f2dot14(r + 4), v = at_[a];
+                if (p == 0 || v == p || lo > p || p > hi || (lo < 0 && hi > 0)) continue;
+                if (v <= lo || v >= hi) scale = 0;
+                else scale *= v < p ? (v - lo) / (p - lo) : (hi - v) / (hi - p);
+            }
+            sum += d * scale;
+        }
+        return sum;
+    }
+    bool together(size_t l, size_t r) const { return glyphs_[l].second == glyphs_[r].second || glyphs_[l].second == 0 || glyphs_[r].second == 0; }
+    void set(size_t l, size_t r, std::vector<uint8_t> &done, float v) {
+        const size_t at = l * glyphs_.size() + r;
+        if (done[at] != 0 || !together(l, r)) return;
+        done[at] = 1;
+        by_[at] += v;
+    }
+    void pairs(Span s, std::vector<uint8_t> &done) {
+        const Span coverage = s.at(s.u16(2));
+        const unsigned f1 = s.u16(4), f2 = s.u16(6);
+        const size_t size = (values(f1) + values(f2)) * 2, all = glyphs_.size();
+        if (s.u16(0) == 1) {
+            for (size_t l = 0; l < all; ++l) {
+                const int c = covered(coverage, glyphs_[l].first);
+                if (c < 0 || c >= s.u16(8)) continue;
+                const Span set_of = s.at(s.u16(10 + static_cast<size_t>(c) * 2));
+                for (size_t k = 0, n = set_of.u16(0); k < n; ++k) {
+                    const size_t o = 2 + k * (2 + size);
+                    if (const auto r = place_.find(static_cast<uint16_t>(set_of.u16(o))); r != place_.end()) set(l, r->second, done, advance(set_of, set_of.at(o + 2, size), f1));
+                }
+            }
+        } else if (s.u16(0) == 2) {
+            const Span first = s.at(s.u16(8)), second = s.at(s.u16(10));
+            const size_t n1 = s.u16(12), n2 = s.u16(14);
+            std::vector<size_t> rights(all);
+            for (size_t r = 0; r < all; ++r) rights[r] = class_of(second, glyphs_[r].first);
+            std::vector<float> row(n2);
+            for (size_t l = 0; l < all; ++l) {
+                if (covered(coverage, glyphs_[l].first) < 0) continue;
+                const size_t c = class_of(first, glyphs_[l].first);
+                if (c >= n1) continue;
+                for (size_t k = 0; k < n2; ++k) row[k] = advance(s, s.at(16 + (c * n2 + k) * size, size), f1);
+                for (size_t r = 0; r < all; ++r)
+                    if (rights[r] < n2) set(l, r, done, row[rights[r]]);
+            }
+        }
+    }
+    void read_kern(Span kern) {
+        if (kern.u16(0) != 0) return;
+        size_t o = 4;
+        for (size_t i = 0, n = kern.u16(2); i < n; ++i) {
+            const size_t length = kern.u16(o + 2);
+            if ((kern.u16(o + 4) & 0xFF07) == 1) {  // horizontal, in pairs
+                std::vector<uint8_t> done(by_.size());
+                for (size_t k = 0, m = kern.u16(o + 6); k < m; ++k) {
+                    const size_t p = o + 14 + k * 6;
+                    const auto l = place_.find(static_cast<uint16_t>(kern.u16(p))), r = place_.find(static_cast<uint16_t>(kern.u16(p + 2)));
+                    if (l != place_.end() && r != place_.end()) set(l->second, r->second, done, kern.i16(p + 4));
+                }
+            }
+            if (length < 6) break;
+            o += length;
+        }
+    }
+
+    std::vector<float> at_;
+    Span store_;
+    std::vector<std::pair<uint16_t, int>> glyphs_;  // and their script
+    std::map<uint16_t, size_t> place_;
+    std::vector<float> by_;  // rows of the left one
+};
+
 int16_t whole(float v) { return static_cast<int16_t>(std::clamp(std::lround(std::isfinite(v) ? v : 0.0f), -32768l, 32767l)); }
 
 // A simple glyph, without hints.
@@ -946,7 +1148,7 @@ void write_glyph(std::vector<uint8_t> &out, const Outline &o, int16_t *left) {
     if (out.size() % 2 != 0) out.push_back(0);
 }
 
-FontBytes build(Span f, float weight, bool slant, bool *variable) {
+FontBytes build(Span f, float weight, float size, bool slant, FontAxes *axes) {
     Table t;
     const uint32_t kind = f.u32(0);
     if (kind != 0x00010000 && kind != tag("true") && kind != tag("OTTO")) throw Bad("not a font");
@@ -965,8 +1167,9 @@ FontBytes build(Span f, float weight, bool slant, bool *variable) {
         const size_t at = i < widths ? i * 4 + 2 : widths * 4 + (i - widths) * 2;
         metrics[i].second = at + 2 <= hmtx.n ? hmtx.i16(at) : 0;
     }
-    const auto at = axis_position(t, weight);
-    if (variable != nullptr) *variable = !at.empty() && t.get(tag("gvar"));
+    FontAxes found;
+    const auto at = axis_position(t, weight, size, &found);
+    if (axes != nullptr) *axes = t.get(tag("gvar")) ? found : FontAxes{};
     std::unique_ptr<Glyphs> source;
     if (const Span cff = t.get(tag("CFF "))) source = std::make_unique<CffGlyphs>(cff, static_cast<float>(upem));
     else source = std::make_unique<TrueTypeGlyphs>(t, glyphs, head.i16(50) != 0, at, metrics);
@@ -1023,6 +1226,8 @@ FontBytes build(Span f, float weight, bool slant, bool *variable) {
     for (const auto &g : groups)
         for (uint32_t v : g) put32(cm, v);
 
+    if (auto kern = Kerning(t, at, chars).table(); !kern.empty()) out[tag("kern")] = std::move(kern);
+
     auto &hd = out[tag("head")];
     hd.resize(54);
     auto set16 = [](std::vector<uint8_t> &d, size_t o, unsigned v) { d[o] = static_cast<uint8_t>(v >> 8), d[o + 1] = static_cast<uint8_t>(v); };
@@ -1072,9 +1277,9 @@ FontBytes unpack_font(std::string_view file, std::string *error) {
     }
 }
 
-FontBytes build_font(const std::vector<uint8_t> &font, float weight, bool slant, bool *variable, std::string *error) {
+FontBytes build_font(const std::vector<uint8_t> &font, float weight, float size, bool slant, FontAxes *axes, std::string *error) {
     try {
-        return build(Span{font.data(), font.size()}, weight, slant, variable);
+        return build(Span{font.data(), font.size()}, weight, size, slant, axes);
     } catch (const std::exception &e) {
         if (error != nullptr) *error = e.what();
         return nullptr;

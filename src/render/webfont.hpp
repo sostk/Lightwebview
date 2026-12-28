@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // A site's font file made into one any renderer may trust: WOFF2, WOFF, TrueType or OpenType (CFF) in, a plain
 // TrueType font out. Nothing of the file is passed on: its outlines, widths and character map are read with every
-// offset checked, and written anew, with a variable font's weight applied and composite glyphs taken apart. Hints,
-// kerning and layout features (ligatures) are dropped.
+// offset checked, and written anew, with a variable font's weight and optical size applied and composite glyphs taken
+// apart. Kerning is written as a list of pairs; hints and other layout features (ligatures) are dropped.
 #pragma once
 
 #include <cstdint>
@@ -19,8 +19,12 @@ using FontBytes = std::shared_ptr<const std::vector<uint8_t>>;
 FontBytes unpack_font(std::string_view file, std::string *error);
 
 // A clean TrueType font from what unpack_font() gave. weight: for a variable font, its place on the wght axis.
-// slant: leaned over, for italics of a family that has none.
-// *variable: whether there is one (another weight then makes another font).
-FontBytes build_font(const std::vector<uint8_t> &font, float weight, bool slant, bool *variable, std::string *error);
+// size: the same for the opsz axis (0: the font's own). slant: leaned over, for italics of a family that has none.
+// *axes: which there are: another weight or size then makes another font.
+struct FontAxes {
+    bool weight = false;
+    float size_low = 0, size_high = 0;
+};
+FontBytes build_font(const std::vector<uint8_t> &font, float weight, float size, bool slant, FontAxes *axes, std::string *error);
 
 }  // namespace lwv::render

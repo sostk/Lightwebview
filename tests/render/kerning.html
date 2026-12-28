@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset=utf-8><style>
+@font-face{font-family:comfortaa;src:url(fonts/comfortaa.woff2);font-weight:300 700}
+@font-face{font-family:dm;src:url(fonts/dm-sans.woff2);font-weight:100 1000}
+@font-face{font-family:serif2;src:url(fonts/serif.woff)}
+span{white-space:nowrap}</style><div id=o></div><script>
+// Widths in Chrome: letters are moved together (kerning), and large text has the narrower shapes of the optical size axis.
+const all=[], want=[151,182.9,458.9,556.6,603.8,731.4,140,161.9,415.8,473.9,512.1,577.2,143.3,154.8,429.9,464.3,573.2,619.1];
+for(const f of ['comfortaa','dm','serif2'])for(const [w,s] of [[400,16],[700,48],[400,64]])for(const t of ['AVATAR To. We, Yes','Agentic Infrastructure']){
+  const e=document.createElement('span');e.style.cssText=`font:${w} ${s}px ${f}`;e.textContent=t;const d=document.createElement('div');d.append(e);o.append(d);all.push([`${f} ${w} ${s} ${t}`,e]);}
+setTimeout(()=>{const got=all.map(([,e])=>+e.getBoundingClientRect().width.toFixed(1));
+  if(!want.length)console.log(JSON.stringify(got));
+  all.forEach(([n],i)=>console.log(n,Math.abs(got[i]-want[i])<=want[i]*.01?'as in Chrome':got[i]+' for '+want[i]))},1500);
+</script>

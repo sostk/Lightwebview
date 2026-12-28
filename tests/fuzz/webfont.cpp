@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
             if (rnd() % 20 == 0) d.resize(rnd() % d.size() + 1);
             const auto t0 = std::chrono::steady_clock::now();
             const auto font = packed ? lwv::render::unpack_font(d, nullptr) : std::make_shared<const std::vector<uint8_t>>(d.begin(), d.end());
-            const auto ttf = font ? lwv::render::build_font(*font, static_cast<float>(rnd() % 1000), rnd() % 4 == 0, nullptr, nullptr) : nullptr;
+            const auto ttf = font ? lwv::render::build_font(*font, static_cast<float>(rnd() % 1000), static_cast<float>(rnd() % 100), rnd() % 4 == 0, nullptr, nullptr) : nullptr;
             slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             if (!ttf) {
                 ++refused;

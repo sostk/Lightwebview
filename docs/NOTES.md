@@ -111,8 +111,8 @@ or stop the page when a URL it wants appears.
   making them (the `lwv` tool's default; `--images` turns loading on).
 * **SVG:** inline `<svg>` elements, SVG files in `<img>` and CSS backgrounds,
   and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
-  transforms; `currentColor` and the CSS `fill` apply). No `<use>`, `<text>`,
-  `<style>` inside SVG, masks, clip paths or filters.
+  transforms; `currentColor` and the CSS `fill` apply). `<clipPath>`s cut
+  shapes. SVG files are drawn again when shown larger than before. No masks or filters.
 * **Web components:** custom elements (upgrades and lifecycle callbacks),
   shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
   and `adoptedStyleSheets` (each tree's styles are its own; `:host`, `::slotted()` and
@@ -157,14 +157,16 @@ or stop the page when a URL it wants appears.
 - **Colours:** `oklch()`, `oklab()`, `lab()`, `lch()`, `hwb()`, `color()`, `color-mix()`, `light-dark()` (the light one), relative
   colours; cut to sRGB as browsers do. `currentcolor` mixes only with something transparent. `initial`, `unset` and `all:`
   work, `revert` is ignored. **Box shadows** are one small picture per shape, stretched from its middle. `aspect-ratio`
-  works on boxes and pictures. Not yet: `letter-spacing`, `clip-path`, a radius of its own for each corner.
+  works on boxes and pictures. Not yet: a radius of its own for each corner.
 - **Fonts.** The view's: Liberation 2.1.5 (`tools/fetch-deps.sh`; 4.4 MB in a package), as wide as Arial, Times and
   Courier; text without a font is serif, as in browsers. Pages' (`src/render/faces.cpp` reads `@font-face` and picks,
   `src/render/webfont.cpp` makes the font): a file is loaded when a text needs one of its characters and the text is in
   the next font until then. It becomes a plain TrueType font: unpacked (Google's WOFF2 decoder, our inflate), a
   variable font's weight applied, CFF curves made quadratic, composites taken apart. stb_truetype, which the kit draws with,
-  checks nothing, so nothing of the file itself reaches it. `tests/fuzz/run.sh` damages fonts under the sanitizers. Not yet: kerning
-  and ligatures, axes other than weight, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
+  checks nothing, so nothing of the file itself reaches it. `tests/fuzz/run.sh` damages fonts under the sanitizers. Kerning
+  (GPOS pairs, or an old `kern` table) becomes a plain `kern` table for Latin, Greek and Cyrillic; the optical size axis
+  follows the font size, in steps that share a font. Not yet: kerning with a space (words are
+  measured one by one), ligatures, axes other than these two, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
   Letters are placed one by one, as the layout measured them: the kit draws at whole pixel sizes.
 
 Not yet: text selection, seeking from the media controls,
@@ -266,10 +268,15 @@ What scripts move for each frame (another `transform` or `opacity` in the inline
 `random-moves.html` compares that with whole builds. `requestAnimationFrame` runs once per drawn frame, 60 a second at
 most (`Browser::set_frame_ms`).
 
+`clip-path` (every shape but `shape()`): `render_item::clip_path` works out where the shape is, `pop_clip_path` in
+`page.cpp` keeps what is all inside it, drops what is all outside, and draws the rest on a picture through it. Text, too,
+only becomes a picture where the edge goes through it. Upright insets are plain clipping. Videos and canvases are cut to the
+shape's box only. It counts for hit tests and glides between shapes of one kind.
+
 What of a text is drawn, if not all of it in its place, is its item's `shown_text`: a word's pieces where lines break within
 it (`place_pieces`), or what is left before an ellipsis (`cut_line`, for `text-overflow` and `-webkit-line-clamp`). Text over
 `background-clip: text` is drawn letter by letter in strips of the ground's colours (`draw_text_on_ground`), and a blurred
-`text-shadow` is many faint copies. Not done: `clip-path`, the text of an ellipsis in right-to-left lines, `hyphens`.
+`text-shadow` is many faint copies. Not done: the text of an ellipsis in right-to-left lines, `hyphens`.
 
 A style that a script sets counts only if the engine would take it from a style sheet (`takesStyle` in `src/prelude.js`);
 properties unknown here are kept as written. Margins, paddings and the like are kept side by side and written together.
