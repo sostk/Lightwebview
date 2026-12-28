@@ -2757,14 +2757,16 @@ JSValue Browser::Impl::wrap(Frame *f, lxb_dom_node_t *node) {
         JS_SetOpaque(obj, node);
         return obj;
     }
-    const std::string key = std::to_string(node->type) + ":" + tag_name(node);
+    const bool element = node->type == LXB_DOM_NODE_TYPE_ELEMENT;
+    const int space = !element || node->ns == LXB_NS_HTML ? 0 : node->ns == LXB_NS_SVG ? 1 : node->ns == LXB_NS_MATH ? 2 : 3;
+    const std::string key = std::to_string(node->type) + ":" + std::to_string(space) + tag_name(node);
     JSValue proto;
     if (auto p = f->protos.find(key); p != f->protos.end()) {
         proto = p->second;
     } else {
         JSValue fn = JS_GetPropertyStr(f->ctx, f->hooks, "proto");
-        JSValue args[2] = {JS_NewInt32(f->ctx, node->type), JS_NewString(f->ctx, tag_name(node).c_str())};
-        proto = JS_Call(f->ctx, fn, JS_UNDEFINED, 2, args);
+        JSValue args[3] = {JS_NewInt32(f->ctx, node->type), JS_NewString(f->ctx, tag_name(node).c_str()), JS_NewInt32(f->ctx, space)};
+        proto = JS_Call(f->ctx, fn, JS_UNDEFINED, 3, args);
         JS_FreeValue(f->ctx, args[1]);
         JS_FreeValue(f->ctx, fn);
         if (JS_IsException(proto)) {

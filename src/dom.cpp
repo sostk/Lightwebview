@@ -10,6 +10,9 @@
 
 #include "impl.hpp"
 
+// (not in a header of lexbor, whose own files declare it so)
+extern "C" lxb_status_t lxb_dom_element_qualified_name_set(lxb_dom_element_t *element, const lxb_char_t *prefix, size_t prefix_len, const lxb_char_t *lname, size_t lname_len);
+
 namespace lwv {
 
 namespace {
@@ -154,7 +157,7 @@ JSValue array_of(JSContext *ctx, const std::vector<lxb_dom_node_t *> &nodes) {
 // --- accessors -----------------------------------------------------------------------------------
 
 enum Get {
-    G_TYPE, G_NAME, G_TAG, G_LOCAL, G_PARENT, G_PARENT_EL, G_FIRST, G_LAST, G_NEXT, G_PREV, G_FIRST_EL, G_LAST_EL,
+    G_TYPE, G_NAME, G_TAG, G_LOCAL, G_NS, G_PREFIX, G_PARENT, G_PARENT_EL, G_FIRST, G_LAST, G_NEXT, G_PREV, G_FIRST_EL, G_LAST_EL,
     G_NEXT_EL, G_PREV_EL, G_CHILD_NODES, G_CHILDREN, G_TEXT, G_VALUE, G_INNER, G_OUTER, G_OWNER, G_CONNECTED,
     G_DOC_ELEMENT, G_HEAD, G_BODY, G_ATTR_NAMES, G_CONTENT
 };
@@ -168,7 +171,7 @@ JSValue get(JSContext *ctx, JSValueConst this_val, int magic) {
         case G_TAG: {
             if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
                 size_t len = 0;
-                const lxb_char_t *name = lxb_dom_element_qualified_name_upper(lxb_dom_interface_element(n), &len);
+                const lxb_char_t *name = lxb_dom_element_tag_name(lxb_dom_interface_element(n), &len);
                 return JS_NewStringLen(ctx, reinterpret_cast<const char *>(name), len);
             }
             if (magic == G_TAG) return JS_NULL;
@@ -181,7 +184,27 @@ JSValue get(JSContext *ctx, JSValueConst this_val, int magic) {
                 default: return str(ctx, "");
             }
         }
-        case G_LOCAL: return n->type == LXB_DOM_NODE_TYPE_ELEMENT ? str(ctx, tag_name(n)) : JS_NULL;
+        case G_LOCAL: {
+            if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_NULL;
+            if (n->ns == LXB_NS_HTML) return str(ctx, tag_name(n));
+            size_t len = 0;  // (an SVG element's has capitals)
+            const lxb_char_t *name = lxb_dom_element_qualified_name(lxb_dom_interface_element(n), &len);
+            const std::string all(reinterpret_cast<const char *>(name), len);
+            return str(ctx, all.substr(all.find(':') == std::string::npos ? 0 : all.find(':') + 1));
+        }
+        case G_NS: {
+            if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_NULL;
+            size_t len = 0;
+            const lxb_char_t *link = lxb_ns_by_id(n->owner_document->ns, n->ns, &len);
+            return link != nullptr && len > 0 ? JS_NewStringLen(ctx, reinterpret_cast<const char *>(link), len) : JS_NULL;
+        }
+        case G_PREFIX: {
+            if (n->type != LXB_DOM_NODE_TYPE_ELEMENT || n->ns == LXB_NS_HTML) return JS_NULL;
+            size_t len = 0;
+            const lxb_char_t *name = lxb_dom_element_qualified_name(lxb_dom_interface_element(n), &len);
+            const std::string all(reinterpret_cast<const char *>(name), len);
+            return all.find(':') == std::string::npos ? JS_NULL : str(ctx, all.substr(0, all.find(':')));
+        }
         case G_PARENT: return maybe(ctx, n->parent);
         case G_PARENT_EL: return maybe(ctx, is_element(n->parent) ? n->parent : nullptr);
         case G_FIRST: return maybe(ctx, n->first_child);
@@ -577,11 +600,13 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
         case M_SET_ATTR: {
             if (el == nullptr) return JS_UNDEFINED;
             std::string name = arg(0), value = arg(1);
-            for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (n->ns == LXB_NS_HTML)  // (SVG's have capitals: viewBox)
+                for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             const std::string was = f->observed ? attr(n, name.c_str()) : std::string();
             const bool had = f->observed && has_attr(n, name.c_str());
             lxb_dom_element_set_attribute(el, u(name), name.size(), u(value), value.size());
             mutation(f, "attributes", n, {}, {}, nullptr, nullptr, name, had ? &was : nullptr);
+            for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             b->attribute_changed(f, n, name);
             return JS_UNDEFINED;
         }
@@ -705,8 +730,17 @@ JSValue call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
             }
             return JS_NULL;
         }
-        case M_CREATE_ELEMENT: {
+        case M_CREATE_ELEMENT: {  // (name[, namespace]): with one that is not HTML's, the name as it is written
             std::string tag = arg(0);
+            if (argc > 1 && JS_IsString(argv[1])) {
+                const std::string ns = arg(1);
+                const size_t colon = tag.find(':');
+                const std::string prefix = colon == std::string::npos ? "" : tag.substr(0, colon), local = colon == std::string::npos ? tag : tag.substr(colon + 1);
+                if (local.empty()) return JS_ThrowTypeError(ctx, "InvalidCharacterError");
+                lxb_dom_element_t *e = lxb_dom_element_create(lxb_dom_interface_document(f->doc), u(local), local.size(), u(ns), ns.size(), nullptr, 0, nullptr, 0, true);
+                if (e != nullptr) lxb_dom_element_qualified_name_set(e, prefix.empty() ? nullptr : u(prefix), prefix.size(), u(local), local.size());
+                return maybe(ctx, e != nullptr ? lxb_dom_interface_node(e) : nullptr);
+            }
             for (char &c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (tag.empty()) return JS_ThrowTypeError(ctx, "InvalidCharacterError");
             lxb_dom_element_t *e = lxb_dom_document_create_element(lxb_dom_interface_document(f->doc), u(tag), tag.size(), nullptr);
@@ -829,6 +863,8 @@ const JSCFunctionListEntry kNodeProto[] = {
     JS_CGETSET_MAGIC_DEF("nodeName", get, nullptr, G_NAME),
     JS_CGETSET_MAGIC_DEF("tagName", get, nullptr, G_TAG),
     JS_CGETSET_MAGIC_DEF("localName", get, nullptr, G_LOCAL),
+    JS_CGETSET_MAGIC_DEF("namespaceURI", get, nullptr, G_NS),
+    JS_CGETSET_MAGIC_DEF("prefix", get, nullptr, G_PREFIX),
     JS_CGETSET_MAGIC_DEF("parentNode", get, nullptr, G_PARENT),
     JS_CGETSET_MAGIC_DEF("parentElement", get, nullptr, G_PARENT_EL),
     JS_CGETSET_MAGIC_DEF("firstChild", get, nullptr, G_FIRST),

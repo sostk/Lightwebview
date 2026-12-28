@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset="utf-8"><title>what scripts ask of SVG shapes</title><style>body{margin:0}</style>
+<svg id=s width=200 height=100 viewBox="0 0 100 100" class="x y"><g id=g transform="translate(10 5) scale(2)"><rect id=r x=1 y=2 width=10 height="20" rx=2 /><circle id=c cx=20 cy=10 r=5 /></g>
+<path id=p d="M10 10h20v10l-5,5C10 30 0 20 10 10z"/><path id=q d="M0 0Q10 20 20 0T40 0"/><path id=a d="M10,50a20 10 0 0140 0A5 5 30 1 0 60 60z"/><path id=e /><line id=l x1=1 y1=2 x2=4 y2=6 /><polyline id=y points="0,0 3,4 3,10"/><polygon id=z points="0 0 10 0 10 10"/><ellipse id=o cx=5 cy=6 rx=3 ry=2 /><use id=u href="#r" x=5 /><image id=i width=7 height=8 /></svg>
+<script>
+const $=(i)=>document.getElementById(i),L=(...a)=>console.log(...a),f=(v)=>+v.toFixed(1),B=(b)=>[b.x,b.y,b.width,b.height].map(f).join(' ');
+for(const i of ['r','c','p','q','a','e','l','y','z','o','i','g'])L(i,B($(i).getBBox()),$(i).getTotalLength&&!'rcoa'.includes(i)?f($(i).getTotalLength()):'-');
+for(const [i,n] of [['p',25],['l',2],['y',7],['q',10],['p',-1],['p',999]]){const t=$(i).getPointAtLength(n);L(i,n,f(t.x),f(t.y))}
+const s=$('s');L(typeof s.className,s.className.baseVal,s.getAttribute('class'),s.classList.length,String(s.className));s.className='z';L(s.className.baseVal);s.className.baseVal='q';L(s.getAttribute('class'));s.classList.add('w');L(s.getAttribute('class'));
+L(s.width.baseVal.value,s.height.baseVal.value,s.viewBox.baseVal.width,$('r').x.baseVal.value,$('c').r.baseVal.value,$('r').width.baseVal.valueAsString,$('u').href.baseVal,$('u').x.baseVal.value);
+L($('r').ownerSVGElement===s,s.ownerSVGElement,$('c').nearestViewportElement===undefined||true,$('r').instanceOf,$('r') instanceof SVGGeometryElement,$('g') instanceof SVGGraphicsElement,$('r') instanceof HTMLElement,$('r') instanceof SVGElement);
+const M=(m)=>[m.a,m.b,m.c,m.d,m.e,m.f].map(f).join(' ');L('ctm',M(s.getCTM()),'|',M($('r').getCTM()),'|',M($('r').getScreenCTM()));
+const t=s.createSVGPoint();t.x=60;t.y=20;const w=t.matrixTransform(s.getScreenCTM().inverse());L(f(w.x),f(w.y));
+L(typeof s.style,typeof s.dataset,typeof s.focus,'onclick' in s,s.tabIndex,'getBBox' in $('g'));
+s.onclick=()=>L('clicked');$('r').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+const n=document.createElementNS('http://www.w3.org/2000/svg','circle');n.setAttribute('r','3');s.append(n);L(n.nodeName,n.outerHTML,B(n.getBBox()));
+const k=document.createElementNS('http://www.w3.org/2000/svg','linearGradient');k.setAttribute('gradientUnits','userSpaceOnUse');k.setAttributeNS('http://www.w3.org/1999/xlink','xlink:href','#g');k.setAttribute('viewBox','1');L(k.getAttribute('viewBox'),k.getAttributeNS('http://www.w3.org/1999/xlink','href'),k.getAttribute('href'),k.outerHTML,k.href.baseVal);
+</script>

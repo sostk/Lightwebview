@@ -1,0 +1,25 @@
+a svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+g linearGradient linearGradient linearGradient null http://www.w3.org/2000/svg SVGLinearGradientElement
+l a a a null http://www.w3.org/2000/svg SVGAElement
+f foreignObject foreignObject foreignObject null http://www.w3.org/2000/svg SVGForeignObjectElement
+d DIV DIV div null http://www.w3.org/1999/xhtml HTMLDivElement
+sc script script script null http://www.w3.org/2000/svg SVGScriptElement
+m math math math null http://www.w3.org/1998/Math/MathML MathMLElement
+mi mi mi mi null http://www.w3.org/1998/Math/MathML MathMLElement
+made svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+made foreignObject foreignObject foreignObject null http://www.w3.org/2000/svg SVGForeignObjectElement
+html SVG SVG svg null http://www.w3.org/1999/xhtml HTMLUnknownElement
+xhtml DIV DIV div null http://www.w3.org/1999/xhtml HTMLDivElement
+other p:Abc p:Abc Abc p urn:x Element
+tpl svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+tpl path path path null http://www.w3.org/2000/svg SVGPathElement
+tpl P P p null http://www.w3.org/1999/xhtml HTMLParagraphElement
+clone svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+import svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+inner svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+inner circle circle circle null http://www.w3.org/2000/svg SVGCircleElement
+in svg rect rect rect null http://www.w3.org/2000/svg SVGRectElement
+in svg clipPath clipPath clipPath null http://www.w3.org/2000/svg SVGClipPathElement
+parsed svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+xml svg svg svg null http://www.w3.org/2000/svg SVGSVGElement
+true true 1 1 <svg><rect></rect><clipPath></clipPath></svg> true

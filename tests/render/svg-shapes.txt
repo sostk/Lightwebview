@@ -1,0 +1,30 @@
+r 1 2 10 20 -
+c 15 5 10 10 -
+p 6 10 24 16.3 69.8
+q 0 -10 40 20 59.2
+a 10 40 50 22.1 -
+e 0 0 0 0 0
+l 1 2 3 4 5
+y 0 0 3 10 11
+z 0 0 10 10 34.1
+o 2 4 6 4 -
+i 0 0 7 8 -
+g 1 2 24 20 -
+p 25 30 15
+l 2 2.2 3.6
+y 7 3 6
+q 10 5.7 8.1
+p -1 10 10
+p 999 10 10
+object x y x y 2 [object SVGAnimatedString]
+x y
+q
+q w
+200 100 100 1 5 10 #r 5
+true null true undefined true true false true
+ctm 1 0 0 1 50 0 | 2 0 0 2 60 5 | 2 0 0 2 60 5
+10 20
+object object function true -1 true
+clicked
+circle <circle r="3"></circle> -3 -3 6 6
+1 #g null <linearGradient gradientUnits="userSpaceOnUse" xlink:href="#g" viewBox="1"></linearGradient> #g

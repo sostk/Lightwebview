@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>names of SVG elements</title><svg id=a viewBox="0 0 1 1"><linearGradient id=g></linearGradient><a id=l><title>t</title></a><foreignObject id=f><div id=d></div></foreignObject><script id=sc type=x></script></svg><math id=m><mi id=mi></mi></math>
+<script>
+const L=(...a)=>console.log(...a),n=(t,e)=>L(t,e.nodeName,e.tagName,e.localName,e.prefix,e.namespaceURI,e.constructor.name);
+for(const i of ['a','g','l','f','d','sc','m','mi'])n(i,document.getElementById(i));
+const N='http://www.w3.org/2000/svg';n('made',document.createElementNS(N,'svg'));n('made',document.createElementNS(N,'foreignObject'));n('html',document.createElement('svg'));n('xhtml',document.createElementNS('http://www.w3.org/1999/xhtml','div'));n('other',document.createElementNS('urn:x','p:Abc'));
+const t=document.createElement('template');t.innerHTML='<svg><path/></svg><p></p>';n('tpl',t.content.firstChild);n('tpl',t.content.firstChild.firstChild);n('tpl',t.content.lastChild);n('clone',t.content.firstChild.cloneNode(true));n('import',document.importNode(t.content,true).firstChild);
+const d=document.createElement('div');d.innerHTML='<svg><g><circle/></g></svg>';n('inner',d.firstChild);n('inner',d.querySelector('circle'));d.firstChild.innerHTML='<rect/><clipPath/>';n('in svg',d.firstChild.firstChild);n('in svg',d.firstChild.lastChild);
+const p=new DOMParser();n('parsed',p.parseFromString('<svg><path/></svg>','text/html').body.firstChild);n('xml',p.parseFromString('<svg xmlns="'+N+'"><path/></svg>','image/svg+xml').documentElement);
+L(!!d.querySelector('RECT'),!!d.querySelector('clipPath'),d.getElementsByTagName('rect').length,d.getElementsByTagName('clipPath').length,d.firstChild.outerHTML,d.firstChild.firstChild.matches('rect'));
+</script>

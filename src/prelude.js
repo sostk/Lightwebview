@@ -523,9 +523,11 @@
     if (on) { if (!this.hasAttribute(n)) this.setAttribute(n, ''); } else this.removeAttribute(n);
     return on;
   });
-  value(E, 'getAttributeNS', function (ns, n) { return this.getAttribute(n); });
-  value(E, 'setAttributeNS', function (ns, n, v) { this.setAttribute(n.replace(/^.*:/, ''), v); });
-  value(E, 'removeAttributeNS', function (ns, n) { this.removeAttribute(n); });
+  const inSpace = (ns, n) => (ns === 'http://www.w3.org/1999/xlink' ? 'xlink:' : ns === 'http://www.w3.org/XML/1998/namespace' ? 'xml:' : '') + n;
+  value(E, 'getAttributeNS', function (ns, n) { return this.getAttribute(inSpace(ns, n)); });
+  value(E, 'setAttributeNS', function (ns, n, v) { n = String(n); this.setAttribute(ns && !n.includes(':') ? inSpace(ns, n) : n, v); });
+  value(E, 'hasAttributeNS', function (ns, n) { return this.hasAttribute(inSpace(ns, n)); });
+  value(E, 'removeAttributeNS', function (ns, n) { this.removeAttribute(inSpace(ns, n)); });
   value(E, 'hasAttributes', function () { return this.getAttributeNames().length > 0; });
   value(E, 'insertAdjacentElement', function (where, el) {
     switch (String(where).toLowerCase()) {
@@ -1823,6 +1825,8 @@
   }
   const HTMLUnknownElement = sub('HTMLUnknownElement', HTMLElement);
   const SVGElement = sub('SVGElement', Element);
+  const MathMLElement = sub('MathMLElement', Element);
+  const svgTags = new Map();  // by lower-case names
 
   // --- <canvas>: the 2D context. Its drawing is native (canvas.hpp); here are the canvases, the images drawn
   // on them and what may be read back. No WebGL: getContext gives null for it, as where there is none.
@@ -2237,7 +2241,10 @@
   value(D, 'elementsFromPoint', function (x, y) { const all = []; for (let e = this.elementFromPoint(x, y); e; e = e.parentElement) all.push(e); return all; });
   value(D, 'exitFullscreen', () => Promise.resolve());
   value(D, 'getSelection', () => G.getSelection());
-  value(D, 'createElementNS', function (ns, name) { return this.createElement(String(name).replace(/^.*:/, '')); });
+  value(D, 'createElementNS', function (ns, name) {
+    name = String(name); ns = ns === null || ns === undefined ? '' : String(ns);
+    return ns === 'http://www.w3.org/1999/xhtml' ? this.createElement(name.replace(/^.*:/, '')) : rawCreateElement.call(document, name, ns);
+  });
   value(D, 'createEvent', (type) => {
     const t = String(type).toLowerCase();
     const C = t.startsWith('custom') ? CustomEvent : t.startsWith('mouse') ? MouseEvent : t.startsWith('keyboard') ? KeyboardEvent : t.startsWith('message') ? MessageEvent : Event;
@@ -2591,15 +2598,16 @@
     // The document over it: what belongs to the page's own document (memory, events) stays with that one.
     const doc = Object.create(HTMLDocument.prototype);
     const own = (name, v) => Object.defineProperty(doc, name, typeof v === 'function' ? { value: v, configurable: true, writable: true } : { get: v.get, set: v.set || (() => {}), configurable: true });
+    const drawing = type === 'image/svg+xml' ? body.querySelector('svg') : null;  // parsed as HTML is, but it is all there is
     const all = (sel) => (holder.matches(sel) ? [holder] : []).concat(Array.from(holder.querySelectorAll(sel)));
     const fixed = { nodeType: 9, nodeName: '#document', nodeValue: null, textContent: null, ownerDocument: null, parentNode: null, parentElement: null, nextSibling: null, previousSibling: null, isConnected: true,
-      documentElement: holder, firstChild: holder, lastChild: holder, firstElementChild: holder, lastElementChild: holder, childElementCount: 1, defaultView: null, location: null, contentType: type || 'text/html',
+      documentElement: drawing || holder, firstChild: drawing || holder, lastChild: drawing || holder, firstElementChild: drawing || holder, lastElementChild: drawing || holder, childElementCount: 1, defaultView: null, location: null, contentType: type || 'text/html',
       readyState: 'complete', URL: 'about:blank', documentURI: 'about:blank', compatMode: 'CSS1Compat', characterSet: 'UTF-8', charset: 'UTF-8', cookie: '', referrer: '', doctype: null, currentScript: null,
       activeElement: body, hidden: true, visibilityState: 'hidden', designMode: 'off' };
     for (const k in fixed) own(k, { get: () => fixed[k] });
     own('head', { get: () => holder.querySelector('head') });
     own('body', { get: () => holder.querySelector('body'), set: (b) => holder.querySelector('body').replaceWith(b) });
-    for (const k of ['childNodes', 'children']) own(k, { get: () => listOf([holder]) });
+    for (const k of ['childNodes', 'children']) own(k, { get: () => listOf([drawing || holder]) });
     own('title', { get: () => { const t = holder.querySelector('title'); return t ? t.textContent.trim() : ''; }, set: (v) => { let t = holder.querySelector('title'); if (!t) t = doc.head.appendChild(document.createElement('title')); t.textContent = toStr(v); } });
     own('implementation', { get: () => document.implementation });
     own('baseURI', { get: () => { const b = holder.querySelector('base[href]'); return b ? b.href : document.baseURI; } });
@@ -7179,11 +7187,156 @@
     value(EP, 'removeAttribute', function (name) { const r = remove.call(this, name); watch(this, name); return r; });
   }
 
+  // --- SVG's elements: their classes, what their attributes say, and the lengths and boxes of shapes ------
+  {
+    const animated = (name, make) => { const C = { [name]: class { constructor() { illegal(); } } }[name]; W(name, C); return (el, attr) => Object.defineProperties(Object.create(C.prototype), Object.getOwnPropertyDescriptors(make(el, attr))); };
+    const both = (o) => Object.defineProperty(Object.defineProperty({}, 'baseVal', { ...o, enumerable: true }), 'animVal', { get: o.get, enumerable: true });
+    const text = animated('SVGAnimatedString', (el, attr) => both({ get: () => el.getAttribute(attr) ?? (attr === 'href' ? el.getAttribute('xlink:href') : null) ?? '', set: (v) => el.setAttribute(attr, toStr(v)) }));
+    const amount = animated('SVGAnimatedLength', (el, attr) => both({ get: () => {
+      const read = () => /^\s*([-+.\de]+)\s*([a-z%]*)/i.exec(el.getAttribute(attr) ?? (/^(width|height)$/.test(attr) ? '100%' : '0')) || ['', '0', ''];
+      return { get value() {
+        const [, n, unit] = read(), svg = el.localName === 'svg' ? null : el.ownerSVGElement, box = svg && viewBox(svg);
+        if (unit === '%') { const b = box || (el.localName === 'svg' ? el : svg || el).getBoundingClientRect(); return n / 100 * (/^(y|cy|y1|y2|height|ry)$/.test(attr) ? b.height : b.width); }
+        return +n * ({ em: 16, rem: 16, cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 96 / 72, pc: 16 }[unit] || 1);
+      }, set value(v) { el.setAttribute(attr, String(v)); }, get valueInSpecifiedUnits() { return +read()[1]; }, get valueAsString() { return read()[1] + read()[2]; }, set valueAsString(v) { el.setAttribute(attr, v); },
+      get unitType() { return Math.max(1, ['', '', '%', 'em', 'ex', 'px', 'cm', 'mm', 'in', 'pt', 'pc'].indexOf(read()[2])); } };
+    } }));
+    const viewBox = (el) => { const v = (el.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number); return v.length === 4 && v.every(isFinite) ? { x: v[0], y: v[1], width: v[2], height: v[3] } : null; };
+    const Graphics = sub('SVGGraphicsElement', SVGElement), Geometry = sub('SVGGeometryElement', Graphics), TextContent = sub('SVGTextContentElement', Graphics), Positioned = sub('SVGTextPositioningElement', TextContent), Gradient = sub('SVGGradientElement', SVGElement), Animation = sub('SVGAnimationElement', SVGElement);
+    const kinds = [[Graphics, 'svg:SVG g:G defs:Defs use:Use image:Image switch:Switch foreignObject:ForeignObject a:A symbol:Symbol'], [Geometry, 'path:Path rect:Rect circle:Circle ellipse:Ellipse line:Line polyline:Polyline polygon:Polygon'],
+      [Positioned, 'text:Text tspan:TSpan'], [TextContent, 'textPath:TextPath'], [Gradient, 'linearGradient:LinearGradient radialGradient:RadialGradient'], [Animation, 'animate:Animate animateTransform:AnimateTransform animateMotion:AnimateMotion set:Set'],
+      [SVGElement, 'stop:Stop clipPath:ClipPath mask:Mask pattern:Pattern marker:Marker style:Style script:Script title:Title desc:Desc metadata:Metadata view:View filter:Filter mpath:MPath ' +
+        'Blend ColorMatrix ComponentTransfer Composite ConvolveMatrix DiffuseLighting DisplacementMap DistantLight DropShadow Flood FuncA FuncB FuncG FuncR GaussianBlur Image Merge MergeNode Morphology Offset PointLight SpecularLighting SpotLight Tile Turbulence'.split(' ').map((n) => `fe${n}:FE${n}`).join(' ')]];
+    for (const [parent, names] of kinds) for (const [tag, name] of names.split(' ').map((n) => n.split(':'))) svgTags.set(tag.toLowerCase(), sub(`SVG${name}Element`, parent).prototype);
+
+    const S = SVGElement.prototype;
+    define(S, 'className', function () { return text(this, 'class'); }, () => {});
+    define(S, 'classList', function () { return new DOMTokenList(this, 'class'); }, function (v) { this.setAttribute('class', toStr(v)); });
+    define(S, 'ownerSVGElement', function () { for (let e = this.parentNode; e && e.nodeType === 1; e = e.parentNode) if (e.localName === 'svg') return e; return null; });
+    define(S, 'viewportElement', function () { return this.ownerSVGElement; });
+    define(S, 'tabIndex', function () { const n = parseInt(this.getAttribute('tabindex'), 10); return isNaN(n) ? (this.localName === 'a' && this.href.baseVal ? 0 : -1) : n; }, function (v) { this.setAttribute('tabindex', String(+v || 0)); });
+    for (const k of ['nonce', 'autofocus']) { const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, k); if (d) Object.defineProperty(S, k, d); }
+    for (const k of Object.getOwnPropertyNames(HTMLElement.prototype)) if (k.startsWith('on')) Object.defineProperty(S, k, Object.getOwnPropertyDescriptor(HTMLElement.prototype, k));
+    const has = (tags, attrs, make) => { for (const t of tags.split(' ')) for (const k of attrs.split(' ')) define(svgTags.get(t), k, function () { return make(this, k); }, () => {}); };
+    has('svg rect image foreignobject use mask pattern filter', 'x y width height', amount);
+    has('rect ellipse', 'rx ry', amount); has('circle ellipse radialgradient', 'cx cy', amount); has('circle radialgradient', 'r', amount); has('radialgradient', 'fx fy', amount); has('line lineargradient', 'x1 y1 x2 y2', amount);
+    has('a use image lineargradient radialgradient pattern textpath script mpath', 'href', text); has('a', 'target', text);
+    has('svg symbol pattern marker view', 'viewBox', (el) => both({ get: () => viewBox(el) || new G.DOMRect(0, 0, 0, 0) }));
+    define(svgTags.get('style'), 'sheet', Object.getOwnPropertyDescriptor(byTag.get('style'), 'sheet').get);
+
+    // A shape as lines: lists of points, one for each part of it. Curves are cut finely enough to measure.
+    const flat = (d) => {
+      const out = [], t = String(d).match(/[a-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) || [];
+      let i = 0, x = 0, y = 0, sx = 0, sy = 0, cx = 0, cy = 0, cmd = '', last = '', line = null;
+      const to = (a, b) => { if (!line) out.push(line = [[x, y]]); line.push([x = a, y = b]); };
+      const curve = (at) => { for (let k = 1; k <= 64; k++) { const [a, b] = at(k / 64); to(a, b); } };
+      const number = () => +t[i++];
+      const flag = () => { const s = t[i]; if (s.length > 1 && /^[01]/.test(s)) { t[i] = s.slice(1); return +s[0]; } i++; return +s; };  // ("a1 1 0 0110 10")
+      while (i < t.length) {
+        if (/[a-z]/i.test(t[i])) cmd = t[i++]; else if (cmd === 'M') cmd = 'L'; else if (cmd === 'm') cmd = 'l'; else if (!cmd || /z/i.test(cmd)) break;
+        const c = cmd.toUpperCase(), rel = c !== cmd, ox = rel ? x : 0, oy = rel ? y : 0, p = () => [number() + ox, number() + oy];
+        if (c === 'Z') { if (line) to(sx, sy); x = sx; y = sy; line = null; } else if (c === 'M') { [x, y] = p(); sx = x; sy = y; out.push(line = [[x, y]]); } else if (c === 'L') to(...p());
+        else if (c === 'H') to(number() + ox, y); else if (c === 'V') to(x, number() + oy);
+        else if (c === 'C' || c === 'S') {
+          const [a, b] = [x, y], [x1, y1] = c === 'C' ? p() : /[CS]/.test(last) ? [2 * x - cx, 2 * y - cy] : [x, y], [x2, y2] = p(), [x3, y3] = p();
+          curve((k) => { const m = 1 - k; return [m * m * m * a + 3 * m * m * k * x1 + 3 * m * k * k * x2 + k * k * k * x3, m * m * m * b + 3 * m * m * k * y1 + 3 * m * k * k * y2 + k * k * k * y3]; }); cx = x2; cy = y2;
+        } else if (c === 'Q' || c === 'T') {
+          const [a, b] = [x, y], [x1, y1] = c === 'Q' ? p() : /[QT]/.test(last) ? [2 * x - cx, 2 * y - cy] : [x, y], [x2, y2] = p();
+          curve((k) => { const m = 1 - k; return [m * m * a + 2 * m * k * x1 + k * k * x2, m * m * b + 2 * m * k * y1 + k * k * y2]; }); cx = x1; cy = y1;
+        } else if (c === 'A') {
+          let rx = Math.abs(number()), ry = Math.abs(number()); const f = number() * Math.PI / 180, large = flag(), sweep = flag(), [a, b] = [x, y], [x2, y2] = p();
+          if (!rx || !ry) to(x2, y2); else if (a !== x2 || b !== y2) {
+            const cs = Math.cos(f), sn = Math.sin(f), u = cs * (a - x2) / 2 + sn * (b - y2) / 2, v = -sn * (a - x2) / 2 + cs * (b - y2) / 2, l = u * u / rx / rx + v * v / ry / ry;
+            if (l > 1) { rx *= Math.sqrt(l); ry *= Math.sqrt(l); }
+            const q = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, (rx * rx * ry * ry - rx * rx * v * v - ry * ry * u * u) / (rx * rx * v * v + ry * ry * u * u))), uc = q * rx * v / ry, vc = -q * ry * u / rx;
+            const from = Math.atan2((v - vc) / ry, (u - uc) / rx); let turn = Math.atan2((-v - vc) / ry, (-u - uc) / rx) - from;
+            if (sweep && turn < 0) turn += 2 * Math.PI; else if (!sweep && turn > 0) turn -= 2 * Math.PI;
+            const mx = cs * uc - sn * vc + (a + x2) / 2, my = sn * uc + cs * vc + (b + y2) / 2;
+            curve((k) => { const w = from + turn * k, h = rx * Math.cos(w), j = ry * Math.sin(w); return [mx + cs * h - sn * j, my + sn * h + cs * j]; });
+          }
+        } else break;
+        last = c;
+      }
+      return out;
+    };
+    const val = (el, k) => el[k].baseVal.value;
+    const linesOf = (el) => {
+      const tag = el.localName, v = (k) => val(el, k);
+      if (tag === 'path') return flat(el.getAttribute('d') || '');
+      if (tag === 'line') return [[[v('x1'), v('y1')], [v('x2'), v('y2')]]];
+      if (tag === 'polyline' || tag === 'polygon') { const n = (el.getAttribute('points') || '').match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) || []; const p = []; for (let i = 0; i + 1 < n.length; i += 2) p.push([+n[i], +n[i + 1]]); if (tag === 'polygon' && p.length) p.push(p[0]); return p.length ? [p] : []; }
+      if (tag === 'rect') {
+        const x = v('x'), y = v('y'), w = el.hasAttribute('width') ? v('width') : 0, h = el.hasAttribute('height') ? v('height') : 0, a = el.hasAttribute('rx') ? v('rx') : v('ry'), rx = Math.min(a, w / 2), ry = Math.min(el.hasAttribute('ry') ? v('ry') : a, h / 2), arc = (dx, dy) => (rx && ry ? `a${rx} ${ry} 0 0 1 ${dx} ${dy}` : '');
+        return flat(`M${x + rx} ${y}h${w - 2 * rx}${arc(rx, ry)}v${h - 2 * ry}${arc(-rx, ry)}h${2 * rx - w}${arc(-rx, -ry)}v${2 * ry - h}${arc(rx, -ry)}z`);
+      }
+      if (tag === 'circle' || tag === 'ellipse') { const x = v('cx'), y = v('cy'), rx = tag === 'circle' ? v('r') : v('rx'), ry = tag === 'circle' ? rx : v('ry'); return flat(`M${x + rx} ${y}A${rx} ${ry} 0 0 1 ${x} ${y + ry}A${rx} ${ry} 0 0 1 ${x - rx} ${y}A${rx} ${ry} 0 0 1 ${x} ${y - ry}A${rx} ${ry} 0 0 1 ${x + rx} ${y}z`); }
+      return [];
+    };
+    const matrixOf = (el) => { const m = (el.getAttribute('transform') || '').replace(/(\d)\s+(?=[-+.\d])/g, '$1,').replace(/rotate\(\s*([^,)]+),([^,)]+),([^)]+)\)/g, 'translate($2,$3) rotate($1) translate(calc-$2,calc-$3)').replace(/calc-\s*(-?)/g, (_, s) => (s ? '' : '-'));
+      try { return m ? new G.DOMMatrix(m.replace(/translate\(([^,)]+)(?:,([^)]+))?\)/g, (_, a, b) => `translate(${parseFloat(a)}px,${parseFloat(b) || 0}px)`).replace(/(rotate|skewX|skewY)\(([^)]+)\)/g, (_, f, a) => `${f}(${parseFloat(a)}deg)`)) : new G.DOMMatrix(); } catch (e) { return new G.DOMMatrix(); } };
+    const around = (points) => {
+      let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+      for (const [x, y] of points) { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); }
+      return l <= r ? new G.DOMRect(l, t, r - l, b - t) : null;
+    };
+    const boxOf = (el) => {
+      const tag = el.localName;
+      if (el instanceof Geometry) return around(linesOf(el).flat());
+      if (tag === 'image' || tag === 'foreignObject') return new G.DOMRect(val(el, 'x'), val(el, 'y'), val(el, 'width'), val(el, 'height'));
+      if (el instanceof TextContent) {
+        const c = getComputedStyle(el), size = parseFloat(el.getAttribute('font-size') || c.fontSize) || 16, ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = `${el.getAttribute('font-weight') || 400} ${size}px ${el.getAttribute('font-family') || 'sans-serif'}`;
+        const w = ctx.measureText(el.textContent.trim()).width, x = (parseFloat(el.getAttribute('x')) || 0) - ({ middle: 0.5, end: 1 }[el.getAttribute('text-anchor')] || 0) * w;
+        return new G.DOMRect(x, (parseFloat(el.getAttribute('y')) || 0) - size * 0.9, w, size * 1.15);
+      }
+      const points = [];
+      for (const c of el.children) {
+        if (!(c instanceof Graphics) || /^(defs|symbol)$/.test(c.localName)) continue;
+        const b = boxOf(c), m = matrixOf(c);
+        if (b) for (const [x, y] of [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]) points.push([m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
+      }
+      return around(points);
+    };
+    value(Graphics.prototype, 'getBBox', function () { return boxOf(this) || new G.DOMRect(0, 0, 0, 0); });
+    value(Geometry.prototype, 'getTotalLength', function () { let n = 0; for (const p of linesOf(this)) for (let i = 1; i < p.length; i++) n += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); return n; });
+    value(Geometry.prototype, 'getPointAtLength', function (at) {
+      let left = Math.max(0, +at || 0), end = [0, 0];
+      for (const p of linesOf(this)) for (let i = 0; i < p.length; i++) {
+        if (i) { const n = Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); if (n && n >= left) return new G.DOMPoint(p[i - 1][0] + (p[i][0] - p[i - 1][0]) * left / n, p[i - 1][1] + (p[i][1] - p[i - 1][1]) * left / n); left -= n; }
+        end = p[i];
+      }
+      return new G.DOMPoint(...end);
+    });
+    value(TextContent.prototype, 'getComputedTextLength', function () { return boxOf(this).width; });
+    value(TextContent.prototype, 'getNumberOfChars', function () { return this.textContent.length; });
+    // From an element's own coordinates to those of its <svg>, and to the window's.
+    value(Graphics.prototype, 'getCTM', function () {
+      let m = new G.DOMMatrix(), e = this;
+      for (; e && e.localName !== 'svg'; e = e.parentElement) m = matrixOf(e).multiply(m);
+      const box = e && viewBox(e);
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      if (!box || !box.width || !box.height) return m;
+      const how = (e.getAttribute('preserveAspectRatio') || 'xMidYMid').trim(), none = /^none/.test(how), sx = r.width / box.width, sy = r.height / box.height, k = /slice/.test(how) ? Math.max(sx, sy) : Math.min(sx, sy), a = none ? sx : k, d = none ? sy : k;
+      const side = (n) => ({ i: 0, d: 0.5, x: 1, a: 1 }[n] ?? 0.5), fx = /xMin/.test(how) ? 0 : /xMax/.test(how) ? 1 : side('d'), fy = /YMin/.test(how) ? 0 : /YMax/.test(how) ? 1 : side('d');
+      return new G.DOMMatrix([a, 0, 0, d, (r.width - box.width * a) * fx - box.x * a, (r.height - box.height * d) * fy - box.y * d]).multiply(m);
+    });
+    value(Graphics.prototype, 'getScreenCTM', function () { const m = this.getCTM(), svg = this.localName === 'svg' ? this : this.ownerSVGElement; if (!m) return null; const r = svg.getBoundingClientRect(); return new G.DOMMatrix([1, 0, 0, 1, r.x, r.y]).multiply(m); });
+    const root = svgTags.get('svg');
+    value(root, 'createSVGPoint', () => new G.DOMPoint()); value(root, 'createSVGRect', () => new G.DOMRect(0, 0, 0, 0)); value(root, 'createSVGMatrix', () => new G.DOMMatrix());
+    value(root, 'getElementById', function (id) { return this.querySelector('#' + CSS.escape(String(id))); });
+    for (const k of ['pauseAnimations', 'unpauseAnimations', 'setCurrentTime', 'forceRedraw']) value(root, k, () => {});
+    value(root, 'animationsPaused', () => false); value(root, 'getCurrentTime', () => native.now() / 1000);
+    for (const k of ['beginElement', 'endElement', 'beginElementAt', 'endElementAt']) value(Animation.prototype, k, () => {});
+  }
+
   // --- hooks for the C++ side ------------------------------------------------------------------
   const plainTags = new Set('abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr'.split(' '));
-  const protoFor = (type, tag) => {
+  const protoFor = (type, tag, space) => {
     switch (type) {
-      case 1: return byTag.get(tag) || (tag.includes('-') || plainTags.has(tag) ? HTMLElement.prototype : tag === 'svg' || tag === 'path' ? SVGElement.prototype : HTMLUnknownElement.prototype);
+      case 1:
+        if (space) return space === 1 ? svgTags.get(tag) || SVGElement.prototype : space === 2 ? MathMLElement.prototype : Element.prototype;
+        return byTag.get(tag) || (tag.includes('-') || plainTags.has(tag) ? HTMLElement.prototype : HTMLUnknownElement.prototype);
       case 3: return Text.prototype;
       case 4: return Text.prototype;
       case 8: return Comment.prototype;
@@ -7661,10 +7814,6 @@
     W('LockManager', LockManager);
     if (!navigator.locks) navigator.locks = Object.create(LockManager.prototype);
     if (G.crossOriginIsolated === undefined) W('crossOriginIsolated', false);
-
-    define(E, 'namespaceURI', function () {
-      return this instanceof G.SVGElement ? 'http://www.w3.org/2000/svg' : this.localName === 'math' || (this.closest && this.closest('math')) ? 'http://www.w3.org/1998/Math/MathML' : 'http://www.w3.org/1999/xhtml';
-    });
 
     // XPath 1.0
     class XPathResult {
