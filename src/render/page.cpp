@@ -205,6 +205,8 @@ struct Page::Impl {
         float density = 1;       // the file's pixels for one of CSS (srcset)
         float decoded = 0;       // image's part of the file's size: 1, 1/2, 1/4, ...
         bool decoding = false;
+        std::shared_ptr<const std::string> drawing;  // an SVG document, drawn again when it is shown larger than it was drawn for
+        float drawn = 0;         // pixels for one of CSS that was asked for
         uint64_t used = 0;       // the last recording that drew it
         bool shape_only = false;
         int media = 0;
@@ -215,6 +217,7 @@ struct Page::Impl {
     std::shared_ptr<const Image> pixels(size_t index, float w, float h);
     void picture_came(size_t index, std::shared_ptr<const std::string> bytes);
     void decode_picture(size_t index, float part);
+    void draw_larger(size_t index, float pixels);
     void let_go();
     std::map<std::string, size_t> image_index;
     // What <canvas> elements show.
@@ -5081,6 +5084,7 @@ std::shared_ptr<const Image> Page::Impl::pixels(size_t index, float w, float h) 
         const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
         const float need = std::max(w * scale / (e.natural_width * e.density), h * scale / (e.natural_height * e.density));
         float part = 1;
+            if (Svg::sniff(*bytes)) e.drawing = bytes, e.drawn = kSvgDensity;
         while (part > 1.0f / 64 && need <= part / 2 && std::min(e.natural_width, e.natural_height) * e.density * part > 32) part /= 2;
         if (part > e.decoded && !e.decoding) decode_picture(index, part);
     }
@@ -5100,9 +5104,34 @@ void Page::Impl::decode_picture(size_t index, float part) {
             ImageEntry &e = images[index];
             e.decoding = false;
             if (!img || img->width <= 0 || img->height <= 0) {
+    if (e.drawing && !e.decoding && e.image && e.natural_width > 0 && e.natural_height > 0) {
+        const float scale = std::max(1.0f, 1920.0f / static_cast<float>(std::max(1, b.opt.viewport_width)));
+        const float need = std::min(w / e.natural_width, h / e.natural_height) * scale;
+        if (need > e.drawn * 1.05f) draw_larger(index, std::exp2(std::ceil(std::log2(need))));
+    }
                 e.bytes = nullptr;  // not a picture after all: as one that did not load
                 e.natural_width = e.natural_height = 0;
                 relayout = true;
+void Page::Impl::draw_larger(size_t index, float pixels) {
+    ImageEntry &e = images[index];
+    e.decoding = true;
+    e.drawn = pixels;
+    const float k = std::min(pixels, 2048 / std::max(e.natural_width, e.natural_height));  // (as large as they get)
+    std::weak_ptr<bool> live = alive;
+    b.work([this, browser = &b, live, index, k, bytes = e.drawing, w = e.natural_width, h = e.natural_height] {
+        const auto svg = live.expired() ? nullptr : Svg::parse(*bytes);
+        const auto img = svg ? svg->raster(static_cast<int>(std::ceil(w * k)), static_cast<int>(std::ceil(h * k)), Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, k) : nullptr;
+        browser->enqueue([this, live, index, img, bytes] {
+            if (live.expired() || index >= images.size()) return;
+            ImageEntry &e = images[index];
+            e.decoding = false;
+            if (!img || !e.image || img->width <= e.image->width) return;
+            e.image = !Svg::has_text(*bytes) ? img : Svg::lettered(img, *bytes, e.natural_width * e.density, e.natural_height * e.density, Color{0, 0, 0, 255}, Svg::Fill::Keep, {}, text_source(b.main));
+            rerecord = true;
+        });
+    });
+}
+
                 return;
             }
             // Turned as its file says (a photo's orientation): its sides are the other way round.
