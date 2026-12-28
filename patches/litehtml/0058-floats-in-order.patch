@@ -1,0 +1,47 @@
+A float is placed no higher than the floats before it (CSS 2.1 9.5.1, rule 5), which also spares a search from the top for each of many
+
+--- a/include/litehtml/formatting_context.h
++++ b/include/litehtml/formatting_context.h
+@@ -110,6 +110,8 @@
+         new_position place_to_right(const el_position& el_pos) const;
+         pixel_t      get_floats_height(element_float el_float = float_none) const;
+         pixel_t      get_left_floats_height() const;
++        // The top of the lowest one; far above if there is none.
++        pixel_t      lowest_float_top() const;
+         pixel_t      get_right_floats_height() const;
+         pixel_t      get_line_left(pixel_t y);
+         void         get_line_left_right(pixel_t y, pixel_t def_right, pixel_t& ln_left, pixel_t& ln_right)
+--- a/src/formatting_context.cpp
++++ b/src/formatting_context.cpp
+@@ -228,6 +228,19 @@
+     return h - m_current_top;
+ }
+ 
++litehtml::pixel_t litehtml::formatting_context::lowest_float_top() const
++{
++    pixel_t top = std::numeric_limits<float>::lowest();
++    for(const auto* floats : {&m_floats_left, &m_floats_right})
++    {
++        for(const auto& fb : *floats)
++        {
++            top = std::max(top, fb.pos.top() - m_current_top);
++        }
++    }
++    return top;
++}
++
+ litehtml::pixel_t litehtml::formatting_context::get_left_floats_height() const
+ {
+     pixel_t h = 0_px;
+--- a/src/render_block.cpp
++++ b/src/render_block.cpp
+@@ -14,7 +14,8 @@
+                                                            const containing_block_context& self_size,
+                                                            formatting_context*             fmt_ctx)
+ {
+-    pixel_t line_top  = fmt_ctx->get_cleared_top(el, top);
++    // No higher than the floats before it (CSS 2.1 9.5.1, rule 5)
++    pixel_t line_top  = std::max(fmt_ctx->get_cleared_top(el, top), fmt_ctx->lowest_float_top());
+     pixel_t line_left = 0_px;
+ 
+     // What percentages are of: the width within this box's paddings, which width is not for a border-box one.
