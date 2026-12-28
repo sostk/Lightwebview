@@ -596,6 +596,15 @@
     'table-layout text-align text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-emphasis ' +
     'text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-overflow text-shadow text-transform text-wrap text-wrap-mode text-wrap-style top transform transform-origin transition transition-delay transition-duration transition-property transition-timing-function translate vertical-align visibility white-space width word-break word-wrap ' +
     'z-index').split(' '));
+  // More that style sheets may have here, or that do no harm: for `'filter' in element.style`, how pages ask what there is.
+  const moreProperties = new Set(('all background-position-x background-position-y border-block border-inline border-inline-end border-inline-start filter font-display font-feature-settings ' +
+    'font-stretch font-variant-ligatures font-variation-settings font-kerning font-optical-sizing inset-block inset-inline inset-inline-end inset-inline-start line-clamp margin-block margin-block-end margin-block-start margin-inline margin-inline-end margin-inline-start ' +
+    'padding-block padding-block-end padding-block-start padding-inline padding-inline-end padding-inline-start scroll-behavior tab-size touch-action user-select will-change').split(' '));
+  const knowsStyle = (k) => {
+    if (typeof k !== 'string' || k.startsWith('--')) return false;
+    const name = cssName(k), plain = name.replace(/^-webkit-/, '');
+    return cssProperties.has(plain) || moreProperties.has(plain);
+  };
   // A style attribute's declarations: name -> [value, whether it is important]. Those a style sheet would not take
   // are left out, as far as it is known here which these are.
   const takenStyles = new Map();
@@ -763,6 +772,7 @@
       else styleSet(el, cssName(k), v);
       return true;
     },
+    has: (t, k) => k in t || (typeof k === 'string' && (k === 'cssText' || k === 'length' || Object.hasOwn(styleFunctions, k) || (/^\d+$/.test(k) ? +k < styleMap(el).size : knowsStyle(k)))),
   });
   G.CSSStyleDeclaration = CSSStyleDeclaration;
   define(E, 'style', function () { return styleProxy(this); }, function (v) { this.setAttribute('style', toStr(v)); });
@@ -3335,7 +3345,7 @@
         return read(k === 'cssFloat' ? 'float' : cssName(k));
       },
       set: readOnlyStyle,
-      has: (t, k) => k in t || (typeof k === 'string' && (/^\d+$/.test(k) ? k < all().size : cssProperties.has(cssName(k)))),
+      has: (t, k) => k in t || (typeof k === 'string' && (k === 'cssText' || k === 'length' || Object.hasOwn(functions, k) || /^\d+$/.test(k) ? !/^\d/.test(k) || k < all().size : knowsStyle(k))),
     });
   });
   // Media queries, for what this is: a screen, seen from the sofa, with a pointer (and a remote).
@@ -6570,7 +6580,7 @@
         return base.getPropertyValue(k === 'cssFloat' ? 'float' : cssName(k));
       },
       set(o, k, v) { if (k === 'cssText') { parse(toStr(v)); changed(text()); } else base.setProperty(k === 'cssFloat' ? 'float' : cssName(String(k)), v); return true; },
-      has: (o, k) => k in o || k in base || (typeof k === 'string' && cssProperties.has(cssName(k))),
+      has: (o, k) => k in o || k in base || knowsStyle(k),
     });
     define(rule, 'style', () => style, (v) => { style.cssText = v; });
   };
