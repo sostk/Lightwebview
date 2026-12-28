@@ -588,7 +588,7 @@
     'content counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float font font-family font-size font-style font-variant font-weight gap grid grid-area grid-auto-columns ' +
     'grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'backdrop-filter filter grid-template-columns grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
+    'backdrop-filter border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width filter grid-template-columns grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-bottom margin-left margin-right margin-top mask mask-clip mask-composite mask-image mask-mode ' +
     'mask-origin mask-position mask-repeat mask-size max-height max-width min-height min-width mix-blend-mode object-fit object-position opacity order outline outline-color outline-offset ' +
     'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top place-content place-items place-self pointer-events position quotes right rotate row-gap scale ' +

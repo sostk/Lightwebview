@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>border-image, pathLength, long boxes with round corners, shadows in a group</title>
+<style>body{margin:0;background:#111;color:#fff;height:9000px;position:relative} div,svg{position:absolute;box-sizing:border-box} .t>div{top:20px;width:80px;height:100px}</style></head><body><div class="t">
+<div style="left:20px;border-right:1px solid;border-image:linear-gradient(#0000,#f00 25% 75%,#0000) 1"></div>
+<div style="left:120px;border:10px solid #0f0;border-image:linear-gradient(90deg,#f00,#00f) 1"></div>
+<div style="left:220px;border:10px solid #0f0;border-image:linear-gradient(90deg,#f00,#00f) 20% / 4px"></div>
+<div style="left:320px;border-bottom:4px solid transparent;border-image:linear-gradient(90deg,#f00,#00f) 0 0 4 0 fill"></div>
+<div style="left:420px;border-image:linear-gradient(red,blue) 1;border:4px solid #0f0"></div>
+<div style="left:520px;border:10px solid;border-image:url(border.svg) 10 round;width:95px"></div>
+<div style="left:640px;border:16px solid;border-image:url(border.svg) 33.4% fill / 1 / 4px stretch;width:90px"></div>
+<div style="left:760px;border:10px solid #0f0;border-image:url(nothing-here.svg) 10"></div></div>
+<svg style="left:20px;top:160px" width="200" height="60" viewBox="0 0 200 60" fill="none" stroke="#0f0" stroke-width="4"><path pathLength="1" d="M10 10H190" stroke-dasharray="1 2" stroke-dashoffset="1"/><path pathLength="1" d="M10 25H190" stroke-dasharray="1" stroke-dashoffset=".5"/><path pathLength="100" d="M10 40H190" stroke-dasharray="10 10"/><path d="M10 55H190" stroke-dasharray="20 20" stroke-dashoffset="-20"/></svg>
+<div style="left:260px;top:160px;width:300px;height:8800px;background:#a33;clip-path:inset(20px 8px 0 round 32px 32px 0 0)"></div>
+<div style="left:600px;top:160px;width:300px;height:8800px;background:linear-gradient(#3a3,#33a);border-radius:40px"></div>
+<div style="left:20px;top:260px;width:200px;height:200px;isolation:isolate"><div style="left:20px;top:20px;width:140px;height:60px;border-radius:30px;background:#333;box-shadow:0 0 0 6px #08f"></div><div style="left:100px;top:40px;width:80px;height:80px;background:#fff;mix-blend-mode:difference"></div></div>
+<script>
+const s = document.createElement('i').style;
+console.log('borderImage' in s, CSS.supports('border-image', 'linear-gradient(red, blue) 1'), CSS.supports('border-image-slice', '10 fill'), CSS.supports('border-image-source', 'nothing'));
+</script></body></html>

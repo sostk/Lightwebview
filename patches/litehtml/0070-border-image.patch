@@ -1,0 +1,346 @@
+border-image: read here, drawn by the container.
+
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -168,6 +168,9 @@
+         std::optional<uint_ptr> m_list_style_image_id;
+         background              m_bg;
+         mask                    m_mask;
++        std::vector<image>      m_border_image; // empty: none
++        std::string             m_border_image_url;
++        std::string             m_border_image_slice, m_border_image_width, m_border_image_outset, m_border_image_repeat;
+         box_decoration_break    m_box_decoration_break = box_decoration_break_slice;
+         box_shadow_vector       m_box_shadows;
+         size_vector             m_box_shadow_offsets;
+@@ -380,6 +383,15 @@
+             return m_filter;
+         }
+ 
++        // One image, or none; the others as they are written: slice, width, outset, repeat.
++        const std::vector<image>& get_border_image() const
++        {
++            return m_border_image;
++        }
++        std::array<const std::string*, 4> border_image_parts() const
++        {
++            return {&m_border_image_slice, &m_border_image_width, &m_border_image_outset, &m_border_image_repeat};
++        }
+         const std::string& get_backdrop_filter() const
+         {
+             return m_backdrop_filter;
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -39,6 +39,19 @@
+     class render_item;
+ 
+     class element;
++    // A border image to be drawn. Of each side: top, right, bottom, left.
++    struct border_image
++    {
++        const image*         source;
++        position             area;
++        std::array<float, 4> width{};         // as wide as the side of the box
++        std::array<float, 4> slice{};         // in pixels of the image, or in fractions of it
++        std::array<bool, 4>  fraction{};
++        std::array<bool, 4>  natural{};       // as wide as its slice
++        bool                 fill = false;    // the middle too
++        std::array<bool, 2>  repeat{};        // across and down: in as many whole ones as fit
++    };
++
+     class document_container
+     {
+       public:
+@@ -157,6 +170,12 @@
+                                  const std::array<const clipping*, 4>& /*outer*/) {}
+         virtual void pop_filter(litehtml::uint_ptr /*hdc*/) {}
+ 
++        // border-image: false when it is not (yet) there, and the borders are to be drawn.
++        virtual bool draw_border_image(litehtml::uint_ptr /*hdc*/, const border_image& /*how*/, const clipping* /*clip*/)
++        {
++            return false;
++        }
++
+         // backdrop-filter: what is drawn already in the box (with round corners) goes through a filter.
+         virtual void draw_backdrop(litehtml::uint_ptr /*hdc*/, const std::string& /*filter*/, const position& /*box*/,
+                                    const border_radiuses& /*radius*/, const clipping* /*clip*/)
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -110,6 +110,7 @@
+         void compute_styles(bool recursive = true) override;
+         void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                   const litehtml::shared_ptr<render_item>& ri) override;
++        bool draw_border_image(uint_ptr hdc, const position& box, const margins& widths, const clipping* clip);
+         void draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
+                              const litehtml::shared_ptr<render_item>& ri) override;
+ 
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, _text_wrap_, _text_wrap_mode_, _text_wrap_style_, _mix_blend_mode_, _isolation_, _backdrop_filter_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, _text_wrap_, _text_wrap_mode_, _text_wrap_style_, _mix_blend_mode_, _isolation_, _backdrop_filter_, _border_image_, _border_image_source_, _border_image_slice_, _border_image_width_, _border_image_outset_, _border_image_repeat_, _border_image_baseurl_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/include/litehtml/style.h
++++ b/include/litehtml/style.h
+@@ -168,6 +168,8 @@
+         void parse_mask_position(const css_token_vector& tokens, bool important);
+         void parse_mask_size(const css_token_vector& tokens, bool important);
+ 
++        void parse_border_image(string_id name, const css_token_vector& tokens, const std::string& baseurl,
++                                bool important, document_container* container);
+         void parse_border(const css_token_vector& tokens, bool important, document_container* container);
+         void parse_border_side(string_id name, const css_token_vector& tokens, bool important,
+                                document_container* container);
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -1503,8 +1503,21 @@
+         doc->cvt_units(size.height, m_font_metrics, 0_px);
+     }
+ 
+-    for(auto& image : m_mask.m_image)
++    m_border_image     = el->get_property<std::vector<image>>(_border_image_source_, false, {}, offset(m_border_image));
++    m_border_image_url = el->get_property<std::string>(_border_image_baseurl_, false, "", offset(m_border_image_url));
++    if(!m_border_image.empty())
+     {
++        m_border_image_slice =
++            el->get_property<std::string>(_border_image_slice_, false, "", offset(m_border_image_slice));
++        m_border_image_width =
++            el->get_property<std::string>(_border_image_width_, false, "", offset(m_border_image_width));
++        m_border_image_outset =
++            el->get_property<std::string>(_border_image_outset_, false, "", offset(m_border_image_outset));
++        m_border_image_repeat =
++            el->get_property<std::string>(_border_image_repeat_, false, "", offset(m_border_image_repeat));
++    }
++
++    const auto load = [&](image& image, const std::string& baseurl) {
+         image.image_id.reset();
+         switch(image.type)
+         {
+@@ -1513,7 +1526,7 @@
+         case image::type_url:
+             if(!image.url.empty())
+             {
+-                image.image_id = doc->container()->load_image(image.url, m_mask.m_baseurl, true);
++                image.image_id = doc->container()->load_image(image.url, baseurl, true);
+             }
+             break;
+         case image::type_gradient:
+@@ -1526,6 +1539,14 @@
+             }
+             break;
+         }
++    };
++    for(auto& image : m_mask.m_image)
++    {
++        load(image, m_mask.m_baseurl);
++    }
++    for(auto& image : m_border_image)
++    {
++        load(image, m_border_image_url);
+     }
+ }
+ 
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -1636,7 +1636,10 @@
+         inner_radius                 -= border_widths;
+         draw_box_shadows(hdc, padding_box, inner_radius, true, clip_chain);
+ 
+-        if(bdr.is_visible())
++        const auto& picture = m_css->get_border_image();
++        if(!picture.empty() && !inline_box && draw_border_image(hdc, box, border_widths, clip_chain))
++        {
++        } else if(bdr.is_visible())
+         {
+             borders b = bdr;
+             b.radius  = bdr.radius.calc_percents(box.width, box.height);
+@@ -1647,6 +1650,88 @@
+                      inline_box ? last : true, clip_chain);
+     }
+ 
++    // https://drafts.csswg.org/css-backgrounds/#border-images
++    bool litehtml::html_tag::draw_border_image(uint_ptr hdc, const position& box, const margins& widths,
++                                               const clipping* clip)
++    {
++        border_image                how;
++        const std::array<float, 4>  sides{static_cast<float>(widths.top), static_cast<float>(widths.right),
++                                         static_cast<float>(widths.bottom), static_cast<float>(widths.left)};
++        const auto                  parts = m_css->border_image_parts();
++        // One to four values, for the sides
++        const auto four = [&](const std::string& text, const auto& each) {
++            css_token_vector values;
++            for(const auto& tok : normalize(text, f_componentize | f_remove_whitespace))
++            {
++                if(tok.ident() == "fill")
++                {
++                    how.fill = true;
++                } else
++                {
++                    values.push_back(tok);
++                }
++            }
++            if(values.empty())
++            {
++                return false;
++            }
++            static const size_t from[4][4] = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 1, 2, 1}, {0, 1, 2, 3}};
++            for(size_t i = 0; i < 4; i++)
++            {
++                each(i, values[from[std::min<size_t>(values.size(), 4) - 1][i]]);
++            }
++            return true;
++        };
++        const auto length = [&](const css_token& tok, pixel_t of) {
++            css_length value;
++            if(!value.from_token(tok, f_length_percentage))
++            {
++                return 0.0f;
++            }
++            get_document()->cvt_units(value, m_css->get_font_metrics(), 0_px);
++            return static_cast<float>(value.calc_percent(of));
++        };
++        how.source = &m_css->get_border_image()[0];
++        how.area   = box;
++        four(*parts[2], [&](size_t i, const css_token& tok) {
++            const float by = tok.type == NUMBER ? tok.n.number * sides[i] : length(tok, 0_px);
++            if(i == 0)
++            {
++                how.area.y -= by, how.area.height += by;
++            } else if(i == 1)
++            {
++                how.area.width += by;
++            } else if(i == 2)
++            {
++                how.area.height += by;
++            } else
++            {
++                how.area.x -= by, how.area.width += by;
++            }
++        });
++        how.width = sides;
++        four(*parts[1], [&](size_t i, const css_token& tok) {
++            how.natural[i] = tok.ident() == "auto";
++            how.width[i]   = tok.type == NUMBER ? tok.n.number * sides[i]
++                                                : length(tok, i % 2 == 0 ? how.area.height : how.area.width);
++        });
++        if(!four(*parts[0], [&](size_t i, const css_token& tok) {
++               how.fraction[i] = tok.type == PERCENTAGE;
++               how.slice[i]    = how.fraction[i] ? tok.n.number / 100 : tok.n.number;
++           }))
++        {
++            how.fraction.fill(true);
++            how.slice.fill(1);
++        }
++        const std::string& repeat = *parts[3];
++        const size_t       second = repeat.find(' ');
++        how.repeat[0] = !repeat.empty() && repeat.compare(0, 7, "stretch") != 0;
++        how.repeat[1] = second == std::string::npos || second + 1 >= repeat.size()
++                            ? how.repeat[0]
++                            : repeat.compare(second + 1, 7, "stretch") != 0;
++        return get_document()->container()->draw_border_image(hdc, how, clip);
++    }
++
+     void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
+                                              const clipping* clip_chain, const litehtml::shared_ptr<render_item>& ri)
+     {
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -1760,6 +1760,15 @@
+             parse_border(value, important, container);
+             break;
+ 
++        case _border_image_:
++        case _border_image_source_:
++        case _border_image_slice_:
++        case _border_image_width_:
++        case _border_image_outset_:
++        case _border_image_repeat_:
++            parse_border_image(name, value, baseurl, important, container);
++            break;
++
+         case _border_left_:
+         case _border_right_:
+         case _border_top_:
+@@ -2577,6 +2586,78 @@
+         {
+             add_parsed_property(name, property_value(color, important));
+         }
++        if(find_property(_border_image_source_))
++        {
++            add_parsed_property(_border_image_source_, property_value(std::vector<image>(), important));
++        }
++    }
++
++    // https://drafts.csswg.org/css-backgrounds/#border-images: <source> || <slice> [ / <width>? [ / <outset> ]? ]? || <repeat>.
++    // All but the source are kept as they are written.
++    void style::parse_border_image(string_id name, const css_token_vector& tokens, const std::string& baseurl,
++                                   bool important, document_container* container)
++    {
++        static const string_id parts[] = {_border_image_slice_, _border_image_width_, _border_image_outset_,
++                                          _border_image_repeat_};
++        std::vector<image>     source;
++        std::string            texts[4];
++        const bool             all = name == _border_image_;
++        // which part the numbers are of
++        size_t part = 0;
++        for(size_t i = 0; i < 4; i++)
++        {
++            part = name == parts[i] ? i : part;
++        }
++        for(const auto& tok : tokens)
++        {
++            const std::string word = tok.ident();
++            if(is_one_of(word, "initial", "unset"))
++            {
++                continue;
++            }
++            image one;
++            if((all || name == _border_image_source_) && source.empty() && parse_bg_image(tok, one, container))
++            {
++                source.push_back(one);
++                continue;
++            }
++            if(name == _border_image_source_)
++            {
++                return;
++            }
++            if(is_one_of(word, "stretch", "repeat", "round", "space") && (all || name == _border_image_repeat_))
++            {
++                texts[3] += word + " ";
++                continue;
++            }
++            if(all && tok.type == '/' && part < 2)
++            {
++                part++;
++                continue;
++            }
++            const bool number = is_one_of(tok.type, NUMBER, PERCENTAGE, DIMENSION, CV_FUNCTION);
++            if(part > 2 || !(number || (word == "fill" && part == 0) || (word == "auto" && part == 1)))
++            {
++                return;
++            }
++            texts[part] += tok.get_repr(true) + " ";
++        }
++        if(all || name == _border_image_source_)
++        {
++            if(!source.empty() && source[0].type == image::type_none)
++            {
++                source.clear();
++            }
++            add_parsed_property(_border_image_source_, property_value(source, important));
++            add_parsed_property(_border_image_baseurl_, property_value(baseurl, important));
++        }
++        for(size_t i = 0; i < 4; i++)
++        {
++            if(all || name == parts[i])
++            {
++                add_parsed_property(parts[i], property_value(texts[i], important));
++            }
++        }
+     }
+ 
+     // https://drafts.csswg.org/css-backgrounds/#border-shorthands

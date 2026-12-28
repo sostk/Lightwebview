@@ -2493,12 +2493,15 @@ class View : public litehtml::document_container {
             return;
         }
         op.box = b;
-        op.image = gradient_picture(kind, g, at, b, ground_made_ != nullptr ? litehtml::border_radiuses{} : layer.border_radius);
+        // (the corners of a large one are cut from it as it is drawn: they are sharp then)
+        const RoundBox own = round_of(layer.border_box, layer.border_radius);
+        const bool apart = b.h > 1024 && std::any_of(own.r.begin(), own.r.end(), [](float r) { return r > 0.5f; });
+        op.image = gradient_picture(kind, g, at, b, ground_made_ != nullptr || apart ? litehtml::border_radiuses{} : layer.border_radius);
         if (ground_made_ != nullptr) {
             if (op.image) ground_made_->push_back({b, b, op.color, op.image});
             return;
         }
-        if (op.image) push(op, clip, &layer.clip_box);
+        if (op.image) push(op, clip, &layer.clip_box, apart ? &own : nullptr);
     }
     // Where the picture at `o` is again and again within `area`.
     static std::vector<Box> tiles_of(const Box &o, const Box &area, litehtml::background_repeat repeat) {
@@ -2580,6 +2583,48 @@ class View : public litehtml::document_container {
             image = std::move(img);
         }
         return image;
+    }
+    // Nine pieces of a picture: corners, sides, and the middle if it is asked for.
+    bool draw_border_image(litehtml::uint_ptr, const litehtml::border_image &how, const litehtml::clipping *clip) override {
+        litehtml::mask_layer layer;
+        layer.source = *how.source;
+        layer.origin_box = layer.border_box = layer.clip_box = how.area;
+        const Box p = box_of(how.area);
+        const auto image = p.w > 0 && p.h > 0 ? mask_picture(layer) : nullptr;
+        if (!image || image->width <= 0 || image->height <= 0) return false;
+        const bool drawn = how.source->type != litehtml::image::type_url;  // (as large as the area)
+        const float density = image->density > 0 ? image->density : 1;
+        const float natural[2] = {drawn ? p.w : static_cast<float>(image->width) / density, drawn ? p.h : static_cast<float>(image->height) / density};
+        std::array<float, 4> slice{}, width = how.width;
+        for (size_t i = 0; i < 4; ++i) {
+            slice[i] = std::clamp(how.fraction[i] ? how.slice[i] : how.slice[i] / natural[i % 2 == 0 ? 1 : 0], 0.0f, 1.0f);
+            if (how.natural[i]) width[i] = slice[i] * natural[i % 2 == 0 ? 1 : 0];
+        }
+        const float fit = std::min({1.0f, p.w / std::max(0.01f, width[1] + width[3]), p.h / std::max(0.01f, width[0] + width[2])});
+        for (float &w : width) w *= fit;
+        const float xs[4] = {p.x, p.x + width[3], p.x + p.w - width[1], p.x + p.w}, ys[4] = {p.y, p.y + width[0], p.y + p.h - width[2], p.y + p.h};
+        const float us[4] = {0, slice[3], 1 - slice[1], 1}, vs[4] = {0, slice[0], 1 - slice[2], 1};
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 3; ++i) {
+                if (i == 1 && j == 1 && !how.fill) continue;
+                const Box to{xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]}, from{us[i], vs[j], us[i + 1] - us[i], vs[j + 1] - vs[j]};
+                if (to.w <= 0 || to.h <= 0 || from.w <= 0.0001f || from.h <= 0.0001f) continue;
+                int across = 1, down = 1;
+                const float sx = from.w * natural[0], sy = from.h * natural[1];
+                if (i == 1 && how.repeat[0]) across = std::clamp(static_cast<int>(std::lround(to.w / (j == 1 ? sx : sx * to.h / sy))), 1, 200);
+                if (j == 1 && how.repeat[1]) down = std::clamp(static_cast<int>(std::lround(to.h / (i == 1 ? sy : sy * to.w / sx))), 1, 200);
+                for (int y = 0; y < down; ++y)
+                    for (int x = 0; x < across; ++x) {
+                        Op op;
+                        op.kind = Op::Kind::Image;
+                        op.image = image;
+                        op.color = Color{255, 255, 255, static_cast<uint8_t>(std::lround(255 * opacity()))};
+                        op.box = Box{to.x + to.w * static_cast<float>(x) / static_cast<float>(across), to.y + to.h * static_cast<float>(y) / static_cast<float>(down), to.w / static_cast<float>(across), to.h / static_cast<float>(down)};
+                        op.uv = from;
+                        push(std::move(op), clip);
+                    }
+            }
+        return true;
     }
     void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &pos, bool,
                       const litehtml::clipping *clip) override {
@@ -2975,8 +3020,7 @@ class View : public litehtml::document_container {
                 continue;
             }
             if (shape.kind == litehtml::clip_shape::inset && (op.kind == Op::Kind::Fill || op.kind == Op::Kind::Image) && op.radius <= 0) {
-                this->cut(&op, {round});
-                out_->push_back(std::move(op));
+                cut_and_add(std::move(op), {round});
                 continue;
             }
             Op made = turned({op}, {}, [](const Box &q) { return q; }, nullptr, &cut);
@@ -3445,6 +3489,10 @@ class View : public litehtml::document_container {
                         if (fx < 0) uv.x += uv.w, uv.w = -uv.w;
                         if (fy < 0) uv.y += uv.h, uv.h = -uv.h;
                     }
+                    // (one row or column of it, all along: the straight sides of a shadow)
+                    const float one_w = 1 / static_cast<float>(op.image->width), one_h = 1 / static_cast<float>(op.image->height);
+                    if (uv.w <= 0) uv.x = std::clamp(uv.x - one_w / 2, 0.0f, 1 - one_w), uv.w = one_w;
+                    if (uv.h <= 0) uv.y = std::clamp(uv.y - one_h / 2, 0.0f, 1 - one_h), uv.h = one_h;
                     on.draw_image(picture, uv.x * op.image->width, uv.y * op.image->height, uv.w * op.image->width, uv.h * op.image->height, q.x, q.y, q.w, q.h);
                 }
                 on.restore();
@@ -3963,6 +4011,31 @@ class View : public litehtml::document_container {
                 {static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y), static_cast<float>(r.top_right_x), static_cast<float>(r.top_right_y),
                  static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y), static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)}};
     }
+    // One that is long is cut in bands: only those with a corner are made pictures.
+    void cut_and_add(Op op, const std::vector<RoundBox> &rounds) {
+        Box seen = op.box;
+        if (op.clipped) intersect(seen, op.clip);
+        const bool can = (op.kind == Op::Kind::Fill || (op.kind == Op::Kind::Image && op.image && !op.live)) && op.radius <= 0 && op.box.w > 0 && op.box.h > 0;
+        if (!can || seen.h <= 1024) {
+            cut(&op, rounds);
+            out_->push_back(std::move(op));
+            return;
+        }
+        std::vector<float> at{seen.y, seen.y + seen.h};
+        for (const RoundBox &r : rounds)
+            for (const float y : {r.box.y + std::ceil(std::max(r.r[1], r.r[3])), r.box.y + r.box.h - std::ceil(std::max(r.r[5], r.r[7]))})
+                if (y > seen.y && y < seen.y + seen.h) at.push_back(y);
+        std::sort(at.begin(), at.end());
+        for (size_t i = 0; i + 1 < at.size(); ++i) {
+            if (at[i + 1] - at[i] < 0.01f) continue;
+            Op band = op;
+            band.box = Box{seen.x, at[i], seen.w, at[i + 1] - at[i]};
+            band.clipped = false;
+            band.uv = Box{op.uv.x + (band.box.x - op.box.x) / op.box.w * op.uv.w, op.uv.y + (band.box.y - op.box.y) / op.box.h * op.uv.h, band.box.w / op.box.w * op.uv.w, band.box.h / op.box.h * op.uv.h};
+            cut(&band, rounds);
+            out_->push_back(std::move(band));
+        }
+    }
     // Round corners cut what is in their box: a fill of it all is a round fill, the others are made pictures.
     // (Text, borders and moving pictures are left as they are.)
     void cut(Op *op, const std::vector<RoundBox> &rounds) {
@@ -4052,7 +4125,7 @@ class View : public litehtml::document_container {
             op.clipped = true;
             op.clip = c;
         }
-        if (!rounds.empty()) cut(&op, rounds);
+        if (!rounds.empty()) return cut_and_add(std::move(op), rounds);
         out_->push_back(std::move(op));
     }
 

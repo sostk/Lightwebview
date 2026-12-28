@@ -1,0 +1,70 @@
+# pathLength: dashes in parts of a path; a dash offset below zero.
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -442,6 +442,7 @@
+ 	float strokeDashOffset;
+ 	float strokeDashArray[NSVG_MAX_DASHES];
+ 	int strokeDashCount;
++	float pathLength;
+ 	char strokeLineJoin;
+ 	char strokeLineCap;
+ 	float miterLimit;
+@@ -1012,6 +1013,27 @@
+ 	}
+ }
+ 
++// How long the paths are, as they are drawn.
++static float nsvg__pathsLength(const NSVGpath* path)
++{
++	float all = 0;
++	int i, k;
++	for (; path != NULL; path = path->next) {
++		for (i = 0; i + 3 < path->npts; i += 3) {
++			const float* q = &path->pts[i * 2];
++			float x = q[0], y = q[1];
++			for (k = 1; k <= 16; k++) {
++				float t = k / 16.0f, u = 1 - t;
++				float a = u*u*u, b = 3*u*u*t, c = 3*u*t*t, d = t*t*t;
++				float nx = a*q[0] + b*q[2] + c*q[4] + d*q[6], ny = a*q[1] + b*q[3] + c*q[5] + d*q[7];
++				all += sqrtf((nx - x)*(nx - x) + (ny - y)*(ny - y));
++				x = nx, y = ny;
++			}
++		}
++	}
++	return all;
++}
++
+ static void nsvg__addShape(NSVGparser* p)
+ {
+ 	NSVGattrib* attr = nsvg__getAttr(p);
+@@ -1042,6 +1064,21 @@
+ 	shape->strokeDashCount = (char)attr->strokeDashCount;
+ 	for (i = 0; i < attr->strokeDashCount; i++)
+ 		shape->strokeDashArray[i] = attr->strokeDashArray[i] * scale;
++	if (shape->strokeDashCount > 0) {
++		float all = 0;
++		if (attr->pathLength > 0) {	// dashes are in parts of it
++			float by = nsvg__pathsLength(p->plist) / (attr->pathLength * scale);
++			shape->strokeDashOffset *= by;
++			for (i = 0; i < attr->strokeDashCount; i++)
++				shape->strokeDashArray[i] *= by;
++		}
++		for (i = 0; i < attr->strokeDashCount; i++)
++			all += shape->strokeDashArray[i];
++		if (attr->strokeDashCount & 1)
++			all *= 2;
++		if (shape->strokeDashOffset < 0 && all > 0)
++			shape->strokeDashOffset = fmodf(shape->strokeDashOffset, all) + all;
++	}
+ 	shape->strokeLineJoin = attr->strokeLineJoin;
+ 	shape->strokeLineCap = attr->strokeLineCap;
+ 	shape->miterLimit = attr->miterLimit;
+@@ -2020,6 +2057,8 @@
+ 		attr->strokeWidth = nsvg__parseCoordinate(p, value, 0.0f, nsvg__actualLength(p));
+ 	} else if (strcmp(name, "stroke-dasharray") == 0) {
+ 		attr->strokeDashCount = nsvg__parseStrokeDashArray(p, value, attr->strokeDashArray);
++	} else if (strcmp(name, "pathLength") == 0 || strcmp(name, "pathlength") == 0) {
++		attr->pathLength = (float)nsvg__atof(value);
+ 	} else if (strcmp(name, "stroke-dashoffset") == 0) {
+ 		attr->strokeDashOffset = nsvg__parseCoordinate(p, value, 0.0f, nsvg__actualLength(p));
+ 	} else if (strcmp(name, "stroke-opacity") == 0) {
