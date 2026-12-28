@@ -214,6 +214,10 @@ class Reader {
                 }
                 continue;
             }
+            if (name == "lwv-mask") {  // (only_mask in svg.cpp)
+                inside_ = !leaves;
+                if (inside_) hidden = 0;
+            }
             if (hides) {
                 if (!closed) ++hidden;
                 if (!closed) open.emplace_back(name, open.empty() ? base_ : open.back().second);
@@ -222,6 +226,7 @@ class Reader {
             Look look = open.empty() ? base_ : open.back().second;
             const bool root = open.empty() && name == "svg";
             style(look, attrs);
+            if (root) only_ = std::any_of(attrs.begin(), attrs.end(), [](const auto &a) { return a.first == "lwv-only"; });
             if (root) look.matrix = base_.matrix.times(view(attrs, w, h));
             if (name == "text") {
                 if (!closed && ++in_text_ == 1) chunks_.assign(1, Chunk{});
@@ -271,7 +276,8 @@ class Reader {
         return out;
     }
     // The root's viewBox in the w x h it is shown in, as nanosvg places it.
-    static Matrix view(const Attrs &attrs, double w, double h) {
+    Matrix view(const Attrs &attrs, double w, double h) {
+        wide_ = w, high_ = h;
         std::vector<double> box;
         std::string keep;
         for (const auto &[name, v] : attrs) {
@@ -279,6 +285,7 @@ class Reader {
             if (name == "preserveaspectratio") keep = lower(v);
         }
         if (box.size() != 4 || !(box[2] > 0) || !(box[3] > 0)) return {};
+        wide_ = box[2], high_ = box[3];
         double sx = w / box[2], sy = h / box[3];
         if (keep.find("none") == std::string::npos) sx = sy = keep.find("slice") != std::string::npos ? std::max(sx, sy) : std::min(sx, sy);
         const auto spare = [&](double all, double used, const char *low, const char *high) { return keep.find(low) != std::string::npos ? 0 : keep.find(high) != std::string::npos ? all - used : (all - used) / 2; };
@@ -289,10 +296,10 @@ class Reader {
         std::optional<double> x, y;
         for (const auto &[name, v] : attrs) {
             if (v.empty()) continue;
-            if (name == "x") x = length(v, look.font.size);
-            else if (name == "y") y = length(v, look.font.size);
-            else if (name == "dx") dx_ += length(v, look.font.size);
-            else if (name == "dy") dy_ += length(v, look.font.size);
+            if (name == "x") x = length(v, look.font.size, wide_);
+            else if (name == "y") y = length(v, look.font.size, high_);
+            else if (name == "dx") dx_ += length(v, look.font.size, wide_);
+            else if (name == "dy") dy_ += length(v, look.font.size, high_);
         }
         if (first) {
             chunks_.back().x = x.value_or(0), chunks_.back().y = y.value_or(0);
@@ -337,7 +344,7 @@ class Reader {
             for (size_t i = 0; i < c.pieces.size(); ++i) {
                 const Piece &p = c.pieces[i];
                 x += p.dx, y += p.dy;
-                if (p.look.shown && use(p.look)) on_.draw_text(source_, p.text, x, y, std::numeric_limits<double>::infinity(), false);
+                if (p.look.shown && (!only_ || inside_) && use(p.look)) on_.draw_text(source_, p.text, x, y, std::numeric_limits<double>::infinity(), false);
                 x += widths[i];
             }
             end_x = x, end_y = y;
@@ -366,6 +373,8 @@ class Reader {
     canvas::Canvas &on_;
     const canvas::TextSource &source_;
     Look base_;
+    double wide_ = 0, high_ = 0;  // what percentages are of
+    bool only_ = false, inside_ = false;  // only what is in <lwv-mask>
     int in_text_ = 0;
     std::vector<Chunk> chunks_;
     double dx_ = 0, dy_ = 0;

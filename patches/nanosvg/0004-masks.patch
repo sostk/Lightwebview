@@ -1,0 +1,123 @@
+# Masks: which each shape is seen through; what is in a <mask> is no part of the picture; with lwv-only on the <svg>, only what is in <lwv-mask> is. Marked as altered in the source.
+
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -168,6 +168,8 @@
+ 	char clipIds[4][64];		// (while parsing: the ids of these, and the space each is in)
+ 	float clipXforms[4][6];
+ 	char clipBox;				// (its units are the box of what it cuts)
++	char maskIds[2][64];		// Altered: the masks it is seen through.
++	int maskCount;
+ 	struct NSVGshape* next;		// Pointer to next shape, or NULL if last element.
+ } NSVGshape;
+ 
+@@ -455,6 +457,8 @@
+ 	char clipIds[4][64];
+ 	int clipLevels[4];			// the attr each was given in
+ 	int clipCount;
++	char maskIds[2][64];
++	int maskCount;
+ 	char clipRule;
+ } NSVGattrib;
+ 
+@@ -482,6 +486,9 @@
+ 	float dpi;
+ 	char pathFlag;
+ 	char defsFlag;
++	int maskDepth;				// in a <mask>, whose shapes are no part of the picture
++	char only;					// lwv-only on the <svg>: a picture of what is in <lwv-mask>
++	char onlyIn;
+ 	char clipFlag;
+ 	char clipId[64];
+ 	char clipBox;
+@@ -1009,6 +1016,11 @@
+ 
+ 	if (p->plist == NULL)
+ 		return;
++	if (p->maskDepth > 0 || (p->only && !p->onlyIn && !p->clipFlag)) {
++		nsvg__deletePaths(p->plist);
++		p->plist = NULL;
++		return;
++	}
+ 
+ 	shape = (NSVGshape*)malloc(sizeof(NSVGshape));
+ 	if (shape == NULL) goto error;
+@@ -1070,6 +1082,8 @@
+ 
+ 	// Set flags
+ 	shape->flags = (attr->visible ? NSVG_FLAGS_VISIBLE : 0x00);
++	memcpy(shape->maskIds, attr->maskIds, sizeof shape->maskIds);
++	shape->maskCount = attr->maskCount;
+ 	memcpy(shape->clipIds, attr->clipIds, sizeof shape->clipIds);
+ 	shape->clipCount = attr->clipCount;
+ 	for (i = 0; i < attr->clipCount; i++)
+@@ -1968,6 +1982,17 @@
+ 				attr->clipLevels[attr->clipCount++] = p->attrHead;
+ 			}
+ 		}
++	} else if (strcmp(name, "mask") == 0) {
++		if (strncmp(value, "url(", 4) == 0 && attr->maskCount < 2) {
++			const char* from = value + 4;
++			int n = 0;
++			while (*from == '"' || *from == '\'' || *from == ' ') from++;
++			if (*from == '#') {
++				from++;
++				while (n < 63 && *from && *from != ')' && *from != '"' && *from != '\'') attr->maskIds[attr->maskCount][n++] = *from++;
++				attr->maskIds[attr->maskCount++][n] = '\0';
++			}
++		}
+ 	} else if (strcmp(name, "clip-rule") == 0) {
+ 		attr->clipRule = nsvg__parseFillRule(value);
+ 	} else if (strcmp(name, "opacity") == 0) {
+@@ -2762,6 +2787,7 @@
+ {
+ 	int i;
+ 	for (i = 0; attr[i]; i += 2) {
++		if (strcmp(attr[i], "lwv-only") == 0) p->only = 1;
+ 		if (!nsvg__parseAttr(p, attr[i], attr[i + 1])) {
+ 			if (strcmp(attr[i], "width") == 0) {
+ 				p->image->width = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, 0.0f);
+@@ -2929,6 +2955,15 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
++	if (strcmp(el, "mask") == 0) {
++		p->maskDepth++;
++	} else if (strcmp(el, "lwv-mask") == 0) {
++		p->onlyIn = 1;
++		nsvg__pushAttr(p);
++		nsvg__parseAttribs(p, attr);
++		nsvg__getAttr(p)->maskCount = 0;
++		return;
++	}
+ 	if (strcmp(el, "clipPath") == 0) {
+ 		int i;
+ 		if (p->clipFlag) return;
+@@ -2952,7 +2987,7 @@
+ 		return;
+ 	}
+ 
+-	if (p->defsFlag && !p->clipFlag) {
++	if (p->defsFlag && !p->clipFlag && !p->onlyIn) {
+ 		// Skip everything but gradients and styles in defs
+ 		if (strcmp(el, "linearGradient") == 0) {
+ 			nsvg__parseGradient(p, attr, NSVG_PAINT_LINEAR_GRADIENT);
+@@ -3018,11 +3053,16 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
+-	if (strcmp(el, "clipPath") == 0) {
++	if (strcmp(el, "mask") == 0) {
++		if (p->maskDepth > 0) p->maskDepth--;
++	} else if (strcmp(el, "lwv-mask") == 0) {
++		if (p->onlyIn) nsvg__popAttr(p);
++		p->onlyIn = 0;
++	} else if (strcmp(el, "clipPath") == 0) {
+ 		if (p->clipFlag) nsvg__popAttr(p);
+ 		p->clipFlag = 0;
+ 	} else if (strcmp(el, "g") == 0) {
+-		if (!p->defsFlag || p->clipFlag) nsvg__popAttr(p);
++		if (!p->defsFlag || p->clipFlag || p->onlyIn) nsvg__popAttr(p);
+ 	} else if (strcmp(el, "path") == 0) {
+ 		p->pathFlag = 0;
+ 	} else if (strcmp(el, "defs") == 0) {

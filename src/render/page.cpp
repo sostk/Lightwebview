@@ -177,6 +177,7 @@ struct Page::Impl {
     std::atomic<float> doc_height{0}, doc_width{0};
     Page::Stats stats;
     std::vector<std::shared_ptr<Svg>> svgs;  // inline <svg> markup parsed, by id - 1 (null: unreadable)
+    std::map<std::tuple<size_t, long, long>, std::shared_ptr<Svg>> svgs_in_boxes;  // those without a viewBox, by the size they are shown at
     std::unordered_map<std::string, litehtml::uint_ptr> svg_ids;
     static std::shared_ptr<const Image> decode(ImageDecoder &decoder, const std::string &bytes);  // any thread
 
@@ -2314,10 +2315,25 @@ class View : public litehtml::document_container {
             fc = fill.color.is_current_color ? cur : color_of(fill.color, 1);
         }
         // Twice the CSS size: sharp at the 1.5x a 1280 px page is shown at on a 1920 px screen.
-        auto pic = page_.svgs[id - 1]->raster(static_cast<int>(std::ceil(pw * kSvgDensity)), static_cast<int>(std::ceil(ph * kSvgDensity)),
-                                              cur, mode, fc, kSvgDensity);
+        std::shared_ptr<Svg> own = page_.svgs[id - 1];
+        if (std::fabs(own->width() - pw) > 0.5f || std::fabs(own->height() - ph) > 0.5f) {
+            if (page_.svgs_in_boxes.size() > 300) page_.svgs_in_boxes.clear();
+            auto &in = page_.svgs_in_boxes[{id, std::lround(pw * 4), std::lround(ph * 4)}];
+            if (!in && !(in = own->in_box(pw, ph))) in = own;
+            own = in;
+        }
+        const Svg &drawing = *own;
+        const int sw = static_cast<int>(std::ceil(pw * kSvgDensity)), sh = static_cast<int>(std::ceil(ph * kSvgDensity));
+        std::shared_ptr<const Image> pic;
+        if (Svg::text_in_mask(drawing.source())) {
+            std::string how = "svg " + std::to_string(id) + " " + std::to_string(sw) + " " + std::to_string(sh) + " " + std::to_string(static_cast<int>(mode)) + " " + std::to_string(page_.fonts_version);
+            for (const Color &c : {cur, fc}) how += {static_cast<char>(c.r), static_cast<char>(c.g), static_cast<char>(c.b), static_cast<char>(c.a)};
+            pic = page_.change(page_.plain, how, [&] { const auto text = page_.text_source(frame_); return drawing.raster(sw, sh, cur, mode, fc, kSvgDensity, &text); });
+        } else {
+            pic = drawing.raster(sw, sh, cur, mode, fc, kSvgDensity);
+        }
         if (!pic) return;
-        if (const Svg &svg = *page_.svgs[id - 1]; Svg::has_text(svg.source())) {
+        if (const Svg &svg = drawing; Svg::has_text(svg.source())) {
             pic = page_.change(pic, "letters " + std::to_string(page_.fonts_version), [&] {
                 return Svg::lettered(pic, svg.source(), svg.width(), svg.height(), cur, mode, fc, page_.text_source(frame_));
             });

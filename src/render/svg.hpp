@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SVG documents drawn as images: inline <svg> elements and SVG files (img, CSS backgrounds), with nanosvg.
 // nanosvg draws paths, basic shapes, gradients, transforms and presentation attributes; it has no <use>,
-// <style> sheets, masks or filters, which then draw nothing. <text> is drawn after it (svg_text.cpp).
+// <style> sheets or filters, which then draw nothing. <text> is drawn after it (svg_text.cpp).
 #pragma once
 
 #include "../canvas.hpp"
@@ -32,11 +32,15 @@ class Svg {
     bool sized() const { return sized_; }
 
     enum class Fill { Keep, None, Color };
+    // An <svg> of a page without a viewBox: its units are the page's, in a box of any size. Null: it has one.
+    std::shared_ptr<Svg> in_box(float w, float h) const;
     // The picture at w x h pixels, letterboxed as preserveAspectRatio="xMidYMid meet" does. currentColor
     // becomes `current`; fill (Fill::None, Fill::Color) is given to the root element, so shapes without a
     // fill of their own take it. Results are cached. Null if it cannot be drawn.
     std::shared_ptr<const Image> raster(int w, int h, Color current, Fill fill = Fill::Keep, Color fill_color = {},
-                                        float density = 1) const;
+                                        float density = 1, const canvas::TextSource *text = nullptr) const;
+    // Whether a mask has text in it: raster() needs `text` then, and keeps nothing.
+    static bool text_in_mask(const std::string &source);
 
     // pic, a picture of the document source (of width x height CSS pixels), with its text on it.
     static bool has_text(const std::string &source);

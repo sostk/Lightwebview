@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 // nanosvg in a namespace of its own, and under other link names (it declares its functions extern "C",
@@ -71,10 +72,34 @@ ns::NSVGimage *parse_copy(const std::string &source) {
     return ns::nsvgParse(text.data(), "px", 96.0f);
 }
 
-// Shapes with clip paths are drawn apart, as many at once as have the same, cut and laid on the rest.
-void rasterize(ns::NSVGrasterizer *r, ns::NSVGimage *img, float tx, float ty, float scale, std::vector<uint8_t> &to, int w, int h) {
+// Coverages by the id of a mask; an empty one: it does not count.
+using MaskOf = std::function<const std::vector<uint8_t> &(const std::string &id)>;
+
+// The document with only what is in one of its masks to be drawn; empty: it has no such mask. *alpha: mask-type.
+std::string only_mask(const std::string &source, const std::string &id, bool *alpha) {
+    const std::string low = lower(source);
+    for (size_t at = low.find("<mask"); at != std::string::npos; at = low.find("<mask", at + 1)) {
+        const size_t end = source.find('>', at), close = low.find("</mask", at);
+        if (end == std::string::npos || close == std::string::npos || source[end - 1] == '/') continue;
+        const std::string tag = source.substr(at, end - at);
+        if (tag.find("id=\"" + id + "\"") == std::string::npos && tag.find("id='" + id + "'") == std::string::npos) continue;
+        std::string inside = low.substr(end, close - end);
+        if (inside.find("<use") != std::string::npos) return {};
+        const size_t type = tag.find("mask-type");
+        *alpha = type != std::string::npos && tag.find("alpha", type) != std::string::npos && tag.find("alpha", type) < type + 14;
+        std::string out = source;
+        out.replace(close, 6, "</lwv-mask");
+        out.replace(at, 5, "<lwv-mask");
+        out.insert(root_tag_end(out), " lwv-only=\"1\"");
+        return out;
+    }
+    return {};
+}
+
+// Shapes with clip paths and masks are drawn apart, as many at once as have the same, cut and laid on the rest.
+void rasterize(ns::NSVGrasterizer *r, ns::NSVGimage *img, float tx, float ty, float scale, std::vector<uint8_t> &to, int w, int h, const MaskOf &mask_of) {
     bool any = false;
-    for (const ns::NSVGshape *s = img->shapes; s != nullptr; s = s->next) any = any || s->clipCount > 0;
+    for (const ns::NSVGshape *s = img->shapes; s != nullptr; s = s->next) any = any || s->clipCount > 0 || s->maskCount > 0;
     if (!any) {
         ns::nsvgRasterize(r, img, tx, ty, scale, to.data(), w, h, w * 4);
         return;
@@ -92,7 +117,12 @@ void rasterize(ns::NSVGrasterizer *r, ns::NSVGimage *img, float tx, float ty, fl
         }
         return cut;
     };
-    const auto same = [](const ns::NSVGshape *a, const ns::NSVGshape *b) { return a->clipCount == b->clipCount && std::equal(a->clips, a->clips + a->clipCount, b->clips); };
+    const auto same = [](const ns::NSVGshape *a, const ns::NSVGshape *b) { 
+        if (a->clipCount != b->clipCount || a->maskCount != b->maskCount || !std::equal(a->clips, a->clips + a->clipCount, b->clips)) return false;
+        for (int i = 0; i < a->maskCount; ++i)
+            if (std::strcmp(a->maskIds[i], b->maskIds[i]) != 0) return false;
+        return true;
+    };
     std::vector<uint8_t> layer(bytes);
     for (ns::NSVGshape *from = img->shapes; from != nullptr;) {
         ns::NSVGshape *last = from;
@@ -107,6 +137,9 @@ void rasterize(ns::NSVGrasterizer *r, ns::NSVGimage *img, float tx, float ty, fl
             const auto &cut = cut_of(from->clips[i]);
             for (size_t at = 3; at < bytes; at += 4) layer[at] = static_cast<uint8_t>((layer[at] * cut[at] + 127) / 255);
         }
+        for (int i = 0; i < from->maskCount; ++i)
+            if (const auto &mask = mask_of(from->maskIds[i]); !mask.empty())
+                for (size_t at = 0; at < bytes; at += 4) layer[at + 3] = static_cast<uint8_t>((layer[at + 3] * mask[at / 4] + 127) / 255);
         for (size_t at = 0; at < bytes; at += 4) {
             const uint32_t a = layer[at + 3], under = to[at + 3] * (255 - a) / 255, all = a + under;
             if (a == 0) continue;
@@ -161,7 +194,32 @@ std::shared_ptr<Svg> Svg::parse(std::string source) {
     return svg;
 }
 
-std::shared_ptr<const Image> Svg::raster(int w, int h, Color current, Fill fill, Color fill_color, float density) const {
+std::shared_ptr<Svg> Svg::in_box(float w, float h) const {
+    const size_t end = root_tag_end(source_), open = lower(source_).find("<svg");
+    if (end == std::string::npos || lower(source_.substr(open, end - open)).find("viewbox") != std::string::npos) return nullptr;
+    std::string s = source_.substr(0, open + 4), rest = source_.substr(open + 4, end - open - 4);
+    // (what it says of its size is the layout's)
+    for (const char *name : {"width", "height"})
+        for (size_t i = lower(rest).find(name); i != std::string::npos; i = lower(rest).find(name, i + 1)) {
+            const size_t is = rest.find_first_not_of(" \t\r\n", i + std::strlen(name));
+            if (i == 0 || std::isspace(static_cast<unsigned char>(rest[i - 1])) == 0 || is == std::string::npos || rest[is] != '=') continue;
+            const size_t from = rest.find_first_not_of(" \t\r\n", is + 1);
+            if (from == std::string::npos || (rest[from] != '"' && rest[from] != '\'')) break;
+            const size_t to = rest.find(rest[from], from + 1);
+            if (to != std::string::npos) rest.erase(i, to + 1 - i);
+            break;
+        }
+    char size[120];
+    std::snprintf(size, sizeof size, " width=\"%.2f\" height=\"%.2f\" viewBox=\"0 0 %.2f %.2f\"", w, h, w, h);
+    return parse(s + size + rest + source_.substr(end));
+}
+
+bool Svg::text_in_mask(const std::string &source) {
+    const size_t from = source.find("<mask"), text = from == std::string::npos ? from : source.find("<text", from);
+    return text != std::string::npos && source.find("</mask", text) != std::string::npos;
+}
+
+std::shared_ptr<const Image> Svg::raster(int w, int h, Color current, Fill fill, Color fill_color, float density, const canvas::TextSource *text) const {
     w = std::clamp(w, 1, kMaxSide);
     h = std::clamp(h, 1, kMaxSide);
     const auto pack = [](Color c) { return static_cast<uint32_t>(c.r) << 24 | c.g << 16 | c.b << 8 | c.a; };
@@ -169,7 +227,7 @@ std::shared_ptr<const Image> Svg::raster(int w, int h, Color current, Fill fill,
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = cache_.find(key);
-        if (it != cache_.end()) return it->second;
+        if (it != cache_.end() && text == nullptr) return it->second;
     }
 
     // currentColor, then the root's fill (last among its attributes, so it wins over one in the markup:
@@ -193,22 +251,41 @@ std::shared_ptr<const Image> Svg::raster(int w, int h, Color current, Fill fill,
         }
     }
 
-    std::shared_ptr<const Image> out;
-    if (ns::NSVGimage *img = parse_copy(s)) {
+    // The picture of a document, and those of the masks in it.
+    std::function<std::shared_ptr<Image>(const std::string &, int)> picture = [&](const std::string &doc, int depth) -> std::shared_ptr<Image> {
+        ns::NSVGimage *img = parse_copy(doc);
+        if (img == nullptr) return nullptr;
+        std::shared_ptr<Image> pic;
         if (ns::NSVGrasterizer *r = ns::nsvgCreateRasterizer()) {
-            auto pic = std::make_shared<Image>();
+            pic = std::make_shared<Image>();
             pic->width = w;
             pic->height = h;
             pic->density = density;
             pic->rgba.assign(static_cast<size_t>(w) * h * 4, 0);
             const float iw = img->width > 0 ? img->width : width_, ih = img->height > 0 ? img->height : height_;
             const float scale = std::min(w / iw, h / ih);
-            rasterize(r, img, (w - iw * scale) / 2, (h - ih * scale) / 2, scale, pic->rgba, w, h);
+            std::map<std::string, std::vector<uint8_t>> masks;
+            rasterize(r, img, (w - iw * scale) / 2, (h - ih * scale) / 2, scale, pic->rgba, w, h, [&](const std::string &id) -> const std::vector<uint8_t> & {
+                const auto [it, fresh] = masks.try_emplace(id);
+                bool alpha = false;
+                const std::string only = fresh && depth < 3 ? only_mask(s, id, &alpha) : std::string();
+                std::shared_ptr<const Image> mask = only.empty() ? nullptr : picture(only, depth + 1);
+                if (mask && text != nullptr && has_text(only)) mask = lettered(mask, only, width_, height_, current, Fill::Keep, {}, *text);
+                if (!mask) return it->second;
+                it->second.resize(mask->rgba.size() / 4);
+                for (size_t i = 0; i < it->second.size(); ++i) {
+                    const uint8_t *c = &mask->rgba[i * 4];
+                    it->second[i] = alpha ? c[3] : static_cast<uint8_t>(std::lround((0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]) * c[3] / 255));
+                }
+                return it->second;
+            });
             ns::nsvgDeleteRasterizer(r);
-            out = std::move(pic);
         }
         ns::nsvgDelete(img);
-    }
+        return pic;
+    };
+    std::shared_ptr<const Image> out = picture(s, 0);
+    if (text != nullptr) return out;
     std::lock_guard<std::mutex> lock(mutex_);
     if (cache_.size() >= kMaxCached) cache_.clear();
     cache_[key] = out;

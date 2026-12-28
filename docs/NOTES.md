@@ -112,7 +112,8 @@ or stop the page when a URL it wants appears.
 * **SVG:** inline `<svg>` elements, SVG files in `<img>` and CSS backgrounds,
   and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
   transforms; `currentColor` and the CSS `fill` apply). `<clipPath>`s cut
-  shapes. SVG files are drawn again when shown larger than before. No masks or filters.
+  shapes, `<mask>`s too: each is a picture of its own (`only_mask` in `svg.cpp`). An `<svg>` without a `viewBox`
+  has the page's units (`Svg::in_box`). SVG files are drawn again when shown larger than before. No `<use>` or filters.
 * **Web components:** custom elements (upgrades and lifecycle callbacks),
   shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
   and `adoptedStyleSheets` (each tree's styles are its own; `:host`, `::slotted()` and
