@@ -484,7 +484,7 @@ struct Browser::Impl {
     void teardown(Frame *frame);  // frees the document and context; the Frame object stays
     void reload(Frame *frame);  // location.reload(): the same document again, no history entry
     void navigate(Frame *frame, const std::string &url, std::shared_ptr<const FormPost> post = nullptr,
-                  std::shared_ptr<const std::string> html = nullptr);
+                  std::shared_ptr<const std::string> html = nullptr, const std::string &by = {});  // by: the origin that asks
     void setup_context(Frame *frame);
     void start_worker(Frame *worker, const std::string &url, const std::string &code);
     void end_worker(Frame *parent, int id);

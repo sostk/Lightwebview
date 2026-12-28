@@ -1031,7 +1031,9 @@
         if (/^\s*javascript:/i.test(href)) {
           try { (0, eval)(decodeURIComponent(href.replace(/^\s*javascript:/i, ''))); } catch (e) { reportError(e); }
         } else {
-          location.assign(el.href);  // a #fragment stays in this document
+          const url = typeof el.href === 'string' ? el.href : native.resolve(href) || href, where = targetOf(el.getAttribute('target'));
+          if (where !== undefined) native.navigate(url, 'GET', '', '', where);
+          else location.assign(url);  // a #fragment stays in this document
         }
         return;
       }
@@ -1273,6 +1275,13 @@
     }
     return out;
   }
+  // Where a link or a form's answer goes, for native.navigate: undefined is this window, which stands in for a new one too.
+  const targetOf = (name) => {
+    name = toStr(name).trim();
+    if (!name || /^_(self|blank)$/i.test(name)) return undefined;
+    if (/^_(top|parent)$/i.test(name)) return name.toLowerCase();
+    return [...document.querySelectorAll('iframe,frame')].find((f) => f.getAttribute('name') === name) || name;
+  };
   function sendForm(form, by) {
     const say = (name) => (by && by.getAttribute('form' + name)) || form.getAttribute(name) || '';
     const list = formFields(form, by), params = new URLSearchParams(list);
@@ -1280,13 +1289,13 @@
     const action = say('action') ? native.resolve(say('action')) || '' : native.url();
     if (/^javascript:/i.test(action)) { G.setTimeout(() => (0, eval)(decodeURIComponent(action.slice(11))), 0); return; }
     if (method === 'dialog') { form.closest('dialog')?.close(); return; }
-    if (method !== 'post') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href); return; }
+    if (method !== 'post') { const u = new URL(action); u.search = params.toString(); native.navigate(u.href, 'GET', '', '', targetOf(say('target'))); return; }
     const enctype = say('enctype').toLowerCase();
     let body;
     if (enctype === 'multipart/form-data') { const fd = new FormData(); for (const [k, v] of list) fd.append(k, v); body = bodyOf(fd); }
     else if (enctype === 'text/plain') body = { data: list.map(([k, v]) => `${k}=${v}`).join('\r\n') + '\r\n', type: 'text/plain' };
     else body = { data: params.toString(), type: 'application/x-www-form-urlencoded' };
-    native.navigate(action, 'POST', body.data, body.type);
+    native.navigate(action, 'POST', body.data, body.type, targetOf(say('target')));
   }
   const complain = (el) => { el.focus(); native.showMessage(el, el.validationMessage); };
   html('HTMLFormElement', ['form'], (p) => {
@@ -2761,7 +2770,7 @@
   define(G, 'frameElement', () => native.frameElement());
   define(G, 'origin', () => native.origin(), (v) => value(G, 'origin', v));
   define(G, 'length', () => (document ? document.querySelectorAll('iframe,frame').length : 0));
-  W('opener', null); W('name', ''); W('closed', false); W('status', '');
+  W('opener', null); W('name', native.frameName()); W('closed', false); W('status', '');
   W('TextTrackList', TextTrackList); W('TextTrack', TextTrack); W('TextTrackCue', TextTrackCue); W('VTTCue', VTTCue);
   W('TextTrackCueList', TextTrackCueList);
   W('Event', Event); W('CustomEvent', CustomEvent); W('MessageEvent', MessageEvent); W('ProgressEvent', ProgressEvent);
@@ -3270,7 +3279,13 @@
   W('alert', (m) => native.log('info', `alert: ${toStr(m)}`));
   W('confirm', (m) => { native.log('info', `confirm: ${toStr(m)}`); return true; });
   W('prompt', (m, d) => { native.log('info', `prompt: ${toStr(m)}`); return d === undefined ? '' : String(d); });
-  W('open', (url) => { if (url) native.media(String(url), 'other'); return null; });
+  W('open', (url, name) => {
+    const where = targetOf(name === undefined ? '' : name);
+    if (url && where instanceof Element) { native.navigate(String(url), 'GET', '', '', where); return where.contentWindow; }
+    if (url && (/^_(top|parent)$/.test(where) || /^\s*_self\s*$/i.test(toStr(name)))) { native.navigate(String(url), 'GET', '', '', where); return G; }
+    if (url) native.media(String(url), 'other');
+    return null;
+  });
   W('close', () => {});
   W('getSelection', () => theSelection);
   // What the renderer makes of its styles, each time it is asked (the object follows the element). Without

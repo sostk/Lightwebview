@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>links and forms that load into a frame</title>
+<iframe name=one id=one></iframe><iframe name=two src="targets-in.html?start"></iframe>
+<a id=l href="targets-in.html?link" target=one>x</a><form id=f action="targets-in.html" target=two><input name=q value="a b"></form>
+<script>
+const L=(...a)=>console.log(...a),$=(i)=>document.getElementById(i),wait=(f)=>new Promise((r)=>addEventListener('message',function g(e){if(e.data[0]==='in'){removeEventListener('message',g);r(e.data.slice(1).join(' '))}}));
+(async()=>{L('at first',await wait());let w=wait();$('l').click();L('link',await w);w=wait();$('f').submit();L('form',await w);
+ // as Facebook's pixel does it: a frame and a form made for it, sent at once
+ const d=document.createElement('div');d.style.display='none';const i=document.createElement('iframe');i.name='px';i.src='about:blank';d.append(i);const f=document.createElement('form');f.method='get';f.action='targets-in.html';f.target='px';f.innerHTML='<input name=ev value=PageView>';d.append(f);document.body.append(d);w=wait();f.submit();L('pixel',await w);
+ w=wait();const r=open('targets-in.html?opened','one');L('open',await w,r===$('one').contentWindow);
+ w=wait();document.querySelector('[name=two]').contentWindow.postMessage('up','*');L('from another',await w);
+ L('still here',location.pathname.endsWith('targets.html'),document.title);})();
+</script>

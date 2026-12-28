@@ -1,0 +1,7 @@
+at first two ?start
+link one ?link
+form two ?q=a+b
+pixel px ?ev=PageView
+open one ?opened true
+from another one ?sideways
+still here true links and forms that load into a frame

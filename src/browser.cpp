@@ -252,7 +252,7 @@ namespace {
 enum Native {
     N_REQUEST, N_REQUEST_SYNC, N_SET_TIMER, N_CLEAR_TIMER, N_RESOLVE, N_ATOB, N_BTOA, N_UTF8_ENCODE, N_UTF8_DECODE,
     N_RANDOM, N_NOW, N_FRAME_MS, N_LOG, N_GET_COOKIE, N_SET_COOKIE, N_URL, N_NAVIGATE, N_RELOAD, N_FRAME_WINDOW, N_WINDOW_AT, N_WINDOW_SAME_ORIGIN, N_WINDOW_VIEW, N_REAL_WINDOW, N_WINDOW_PROPERTIES, N_ORIGIN, N_OBSERVE_MUTATIONS, N_PARENT, N_TOP, N_POST,
-    N_FRAME_ELEMENT, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
+    N_FRAME_ELEMENT, N_FRAME_NAME, N_CURRENT_SCRIPT, N_MEDIA, N_REFERRER, N_ACTIVE_WINDOW,
     N_MEDIA_COMMAND, N_LAYOUT_RECT, N_COMPUTED_STYLE, N_TAKES_STYLE, N_SCRIPT_ASYNC, N_SCROLL_TO, N_SCROLL_POSITION, N_LOAD_IMAGE, N_KEEP_IMAGE, N_IMAGE_CLEAN, N_SET_CANVAS,
     N_ELEMENT_SCROLL, N_SCROLL_ELEMENT, N_SCROLLED_WITHIN, N_SCROLL_INTO_VIEW, N_VISIBLE_BOX, N_WHEEL_LISTENED, N_SET_LAYER, N_ANIMATE,
     N_MSE_SUPPORTED, N_MSE_OPEN, N_MSE_ADD, N_MSE_APPEND, N_MSE_REMOVE, N_MSE_ABORT, N_MSE_DURATION, N_MSE_END, N_MSE_BUFFERED,
@@ -930,13 +930,31 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
             const std::string url = f->resolve(arg(0));
             if (url.empty()) return JS_ThrowTypeError(ctx, "invalid URL");
             if (url.rfind("javascript:", 0) == 0) return JS_UNDEFINED;
+            // (..., where): another frame than this: an <iframe>, "_top", "_parent", or the name of one elsewhere.
+            const std::string origin = url_origin(f->url);
+            if (argc >= 5 && !JS_IsUndefined(argv[4])) {
+                Frame *to = f;
+                if (lxb_dom_node_t *n = node_of(b, argv[4])) {
+                    Frame *of = frame_of_node(n);
+                    to = of != nullptr ? b->child_frame(of, n) : nullptr;
+                    if (to == nullptr) return JS_UNDEFINED;  // (it left the page, or there are too many)
+                } else {
+                    const std::string where = arg(4);
+                    if (where == "_top") to = b->main;
+                    else if (where == "_parent") to = f->parent != nullptr ? f->parent : f;
+                    else
+                        for (const auto &one : b->frames)
+                            if (one->element != nullptr && one->doc != nullptr && attr(one->element, "name") == where) to = one.get();
+                }
+                f = to;
+            }
             if (f == b->main && b->interactive) {
                 if (b->opt.on_navigation && !b->opt.on_navigation(url)) return JS_UNDEFINED;
                 b->leave_for_new();
             }
             std::shared_ptr<const Browser::Impl::FormPost> post;
             if (argc >= 4 && arg(1) == "POST") post = std::make_shared<const Browser::Impl::FormPost>(Browser::Impl::FormPost{arg(2), arg(3)});
-            b->navigate(f, url, std::move(post));
+            b->navigate(f, url, std::move(post), nullptr, origin);
             return JS_UNDEFINED;
         }
         case N_RELOAD:
@@ -1316,6 +1334,10 @@ JSValue native(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int m
         case N_FRAME_ELEMENT:
             if (f->parent == nullptr || f->element == nullptr || f->parent->ctx == nullptr) return JS_NULL;
             return b->wrap(f->parent, f->element);
+        case N_FRAME_NAME: {
+            const std::string name = f->element != nullptr ? attr(f->element, "name") : std::string();
+            return JS_NewStringLen(ctx, name.data(), name.size());
+        }
         case N_CURRENT_SCRIPT:
             return f->current_script != nullptr ? b->wrap(f, f->current_script) : JS_NULL;
         case N_MEDIA: {  // (url, kind): a player gave a URL to the media stack (e.g. video.src)
@@ -1553,6 +1575,7 @@ const JSCFunctionListEntry kNative[] = {
     JS_CFUNC_MAGIC_DEF("topWindow", 0, native, N_TOP),
     JS_CFUNC_MAGIC_DEF("post", 1, native, N_POST),
     JS_CFUNC_MAGIC_DEF("frameElement", 0, native, N_FRAME_ELEMENT),
+    JS_CFUNC_MAGIC_DEF("frameName", 0, native, N_FRAME_NAME),
     JS_CFUNC_MAGIC_DEF("clone", 1, native, N_CLONE),
     JS_CFUNC_MAGIC_DEF("workerStart", 2, native, N_WORKER_START),
     JS_CFUNC_MAGIC_DEF("classId", 1, native, N_CLASS_ID),
@@ -2422,12 +2445,12 @@ void Browser::Impl::teardown(Frame *f) {
 }
 
 void Browser::Impl::navigate(Frame *f, const std::string &url, std::shared_ptr<const FormPost> form,
-                             std::shared_ptr<const std::string> html) {
+                             std::shared_ptr<const std::string> html, const std::string &by) {
     // As a task, so the script that asked finishes first; later script work in that document is dropped.
     Frame *parent = f->parent;
     lxb_dom_node_t *element = f->element;
     // A form's POST goes to the server with the origin of the document that sent it.
-    const std::string origin = form ? url_origin(f->url) : std::string();
+    const std::string origin = !form ? std::string() : by.empty() ? url_origin(f->url) : by;
     post(f, [this, f, url, parent, element, form, origin, html] {
         ++f->navigation;
         teardown(f);
