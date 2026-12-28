@@ -113,7 +113,9 @@ or stop the page when a URL it wants appears.
   and `data:` SVG URLs, drawn with nanosvg (paths, shapes, gradients, strokes,
   transforms; `currentColor` and the CSS `fill` apply). `<clipPath>`s cut
   shapes, `<mask>`s too: each is a picture of its own (`only_mask` in `svg.cpp`). An `<svg>` without a `viewBox`
-  has the page's units (`Svg::in_box`). SVG files are drawn again when shown larger than before. No `<use>` or filters.
+  has the page's units (`Svg::in_box`). SVG files are drawn again when shown larger than before. A `<use>` is what it stands for, put in
+  its place: by the page's tree in inline drawings (`View::add_shapes`; made again when a sprite comes later, `uses_changed`),
+  by the text in files (`expand_uses`), and from other files (`Page::Impl::sprite`). No filters.
 * **Web components:** custom elements (upgrades and lifecycle callbacks),
   shadow DOM drawn in place with `<slot>`s filled, constructable style sheets
   and `adoptedStyleSheets` (each tree's styles are its own; `:host`, `::slotted()` and

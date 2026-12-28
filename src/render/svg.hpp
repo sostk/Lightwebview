@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SVG documents drawn as images: inline <svg> elements and SVG files (img, CSS backgrounds), with nanosvg.
-// nanosvg draws paths, basic shapes, gradients, transforms and presentation attributes; it has no <use>,
+// nanosvg draws paths, basic shapes, gradients, transforms and presentation attributes; it has no
 // <style> sheets or filters, which then draw nothing. <text> is drawn after it (svg_text.cpp).
 #pragma once
 
@@ -18,6 +18,11 @@ namespace lwv::render {
 // The value of a transform attribute.
 canvas::Matrix svg_transform(const std::string &value);
 
+// The element of an SVG document with an id, as text; a <symbol> as an <svg>. Empty: there is none.
+std::string svg_element(const std::string &document, const std::string &id);
+// Each <use> of a document replaced by what it stands for.
+std::string expand_uses(const std::string &document);
+
 class Svg {
  public:
     // Null if the source is not an SVG document nanosvg can read.
@@ -32,6 +37,8 @@ class Svg {
     bool sized() const { return sized_; }
 
     enum class Fill { Keep, None, Color };
+    // Whether the root element says what its units are.
+    bool has_view() const { return view_; }
     // An <svg> of a page without a viewBox: its units are the page's, in a box of any size. Null: it has one.
     std::shared_ptr<Svg> in_box(float w, float h) const;
     // The picture at w x h pixels, letterboxed as preserveAspectRatio="xMidYMid meet" does. currentColor
@@ -51,7 +58,7 @@ class Svg {
  private:
     std::string source_;
     float width_ = 300, height_ = 150;
-    bool sized_ = true;
+    bool sized_ = true, view_ = false;
     mutable std::mutex mutex_;
     mutable std::map<std::tuple<int, int, uint32_t, int, uint32_t>, std::shared_ptr<const Image>> cache_;
 };

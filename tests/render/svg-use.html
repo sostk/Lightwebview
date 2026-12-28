@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:10px;background:#fff} .i{width:60px;height:60px;margin:4px;background:#eee} .red{fill:#d00} symbol path{stroke-width:2} .late{color:#080}</style>
+<svg style="display:none"><symbol id="tri" viewBox="0 0 24 24"><path d="M12 2L22 22H2Z"/></symbol><symbol id="cur" viewBox="0 0 24 24"><path d="M4 4H20V20H4Z" fill="currentColor"/></symbol><symbol id="nest" viewBox="0 0 20 20"><use href="#cur" width="10" height="10"/><use href="#tri" x="10" y="10" width="10" height="10"/></symbol></svg>
+<svg class="i"><use href="#tri"/></svg>
+<svg class="i red"><use xlink:href="#tri"></use></svg>
+<svg class="i" style="color:#06c"><use href="#cur"/></svg>
+<svg class="i" viewBox="0 0 24 24" style="color:#a0a"><use href="#cur" x="12" y="12" width="12" height="12"/><circle id="dot" cx="5" cy="5" r="4" fill="#fa0"/><use href="#dot" x="10"/></svg>
+<svg class="i" style="color:#a0a"><use href="#nest"/></svg>
+<svg class="i late" id=l><use href="#later"/></svg>
+<svg class="i" style="color:#088"><use href="svg-use.svg#box"/></svg>
+<img src="svg-use.svg" style="background:#eee">
+<svg class="i" viewBox="0 0 60 60"><svg x="10" y="10" width="40" height="40" viewBox="0 0 4 4"><rect width="100%" height="50%" fill="#333"/></svg></svg>
+<svg class="i"><use href="#self" /><g id="self"><use href="#self"/><rect width="10" height="10"/></g></svg>
+<svg class="i" id=sw><use href="#tri"/></svg>
+<script>
+setTimeout(()=>{const s=document.createElement('div');s.innerHTML='<svg style="display:none"><symbol id="later" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/></symbol></svg>';document.body.prepend(s);
+sw.firstElementChild.setAttribute('href','#cur')},300);
+</script>

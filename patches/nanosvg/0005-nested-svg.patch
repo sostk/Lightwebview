@@ -1,0 +1,135 @@
+# Nested <svg>s, viewports of their own; what is in a <symbol> is only drawn where it is used. Marked as altered in the source.
+
+--- a/src/nanosvg.h
++++ b/src/nanosvg.h
+@@ -486,6 +486,12 @@
+ 	float dpi;
+ 	char pathFlag;
+ 	char defsFlag;
++	struct {					// what is around each nested <svg>
++		float minx, miny, width, height;
++		int alignX, alignY, alignType;
++	} around[16];
++	int nested;					// how many <svg> it is in, but for the first
++	char begun;
+ 	int maskDepth;				// in a <mask>, whose shapes are no part of the picture
+ 	char only;					// lwv-only on the <svg>: a picture of what is in <lwv-mask>
+ 	char onlyIn;
+@@ -2839,6 +2845,63 @@
+ 	}
+ }
+ 
++static float nsvg__viewAlign(float content, float container, int type)
++{
++	if (type == NSVG_ALIGN_MIN)
++		return 0;
++	else if (type == NSVG_ALIGN_MAX)
++		return container - content;
++	// mid
++	return (container - content) * 0.5f;
++}
++
++// Altered: an <svg> in the picture, a viewport of its own (what leaves it is not cut).
++static void nsvg__startNested(NSVGparser* p, const char** attr)
++{
++	int i, k = p->nested++;
++	float w = p->viewWidth, h = p->viewHeight, x = 0, y = 0, sx = 1, sy = 1, t[6], iw = p->image->width, ih = p->image->height;
++	nsvg__pushAttr(p);
++	if (k >= 16) return;
++	p->around[k].minx = p->viewMinx; p->around[k].miny = p->viewMiny;
++	p->around[k].width = p->viewWidth; p->around[k].height = p->viewHeight;
++	p->around[k].alignX = p->alignX; p->around[k].alignY = p->alignY; p->around[k].alignType = p->alignType;
++	for (i = 0; attr[i]; i += 2) {
++		if (strcmp(attr[i], "width") == 0 && strcmp(attr[i+1], "auto") != 0) w = nsvg__parseCoordinate(p, attr[i+1], 0.0f, p->viewWidth);
++		if (strcmp(attr[i], "height") == 0 && strcmp(attr[i+1], "auto") != 0) h = nsvg__parseCoordinate(p, attr[i+1], 0.0f, p->viewHeight);
++		if (strcmp(attr[i], "x") == 0) x = nsvg__parseCoordinate(p, attr[i+1], 0.0f, p->viewWidth);
++		if (strcmp(attr[i], "y") == 0) y = nsvg__parseCoordinate(p, attr[i+1], 0.0f, p->viewHeight);
++	}
++	p->viewMinx = p->viewMiny = p->viewWidth = p->viewHeight = 0;
++	p->alignX = p->alignY = NSVG_ALIGN_MID;
++	p->alignType = NSVG_ALIGN_MEET;
++	nsvg__parseSVG(p, attr);
++	p->image->width = iw;
++	p->image->height = ih;
++	if (p->viewWidth > 0 && p->viewHeight > 0) {
++		sx = w / p->viewWidth;
++		sy = h / p->viewHeight;
++		if (p->alignType == NSVG_ALIGN_MEET) sx = sy = nsvg__minf(sx, sy);
++		if (p->alignType == NSVG_ALIGN_SLICE) sx = sy = nsvg__maxf(sx, sy);
++		x += nsvg__viewAlign(p->viewWidth*sx, w, p->alignType == NSVG_ALIGN_NONE ? NSVG_ALIGN_MIN : p->alignX) - p->viewMinx*sx;
++		y += nsvg__viewAlign(p->viewHeight*sy, h, p->alignType == NSVG_ALIGN_NONE ? NSVG_ALIGN_MIN : p->alignY) - p->viewMiny*sy;
++	} else {
++		p->viewWidth = w;
++		p->viewHeight = h;
++	}
++	t[0] = sx; t[1] = 0; t[2] = 0; t[3] = sy; t[4] = x; t[5] = y;
++	nsvg__xformPremultiply(nsvg__getAttr(p)->xform, t);
++}
++
++static void nsvg__endNested(NSVGparser* p)
++{
++	int k = --p->nested;
++	nsvg__popAttr(p);
++	if (k >= 16) return;
++	p->viewMinx = p->around[k].minx; p->viewMiny = p->around[k].miny;
++	p->viewWidth = p->around[k].width; p->viewHeight = p->around[k].height;
++	p->alignX = p->around[k].alignX; p->alignY = p->around[k].alignY; p->alignType = p->around[k].alignType;
++}
++
+ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char type)
+ {
+ 	int i;
+@@ -2955,7 +3018,7 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
+-	if (strcmp(el, "mask") == 0) {
++	if (strcmp(el, "mask") == 0 || strcmp(el, "symbol") == 0) {
+ 		p->maskDepth++;
+ 	} else if (strcmp(el, "lwv-mask") == 0) {
+ 		p->onlyIn = 1;
+@@ -3043,7 +3106,16 @@
+ 	} else if (strcmp(el, "defs") == 0) {
+ 		p->defsFlag = 1;
+ 	} else if (strcmp(el, "svg") == 0) {
++		if (p->begun) {
++			nsvg__startNested(p, attr);
++			return;
++		}
++		p->begun = 1;
+ 		nsvg__parseSVG(p, attr);
++		if (p->viewWidth == 0 && p->viewHeight == 0) {
++			p->viewWidth = p->image->width;
++			p->viewHeight = p->image->height;
++		}
+ 	} else if (strcmp(el, "style") == 0) {
+ 		p->styleFlag = 1;
+ 	}
+@@ -3053,7 +3125,9 @@
+ {
+ 	NSVGparser* p = (NSVGparser*)ud;
+ 
+-	if (strcmp(el, "mask") == 0) {
++	if (strcmp(el, "svg") == 0) {
++		if (p->nested > 0 && (!p->defsFlag || p->clipFlag || p->onlyIn)) nsvg__endNested(p);
++	} else if (strcmp(el, "mask") == 0 || strcmp(el, "symbol") == 0) {
+ 		if (p->maskDepth > 0) p->maskDepth--;
+ 	} else if (strcmp(el, "lwv-mask") == 0) {
+ 		if (p->onlyIn) nsvg__popAttr(p);
+@@ -3187,16 +3261,6 @@
+ 	}
+ }
+ 
+-static float nsvg__viewAlign(float content, float container, int type)
+-{
+-	if (type == NSVG_ALIGN_MIN)
+-		return 0;
+-	else if (type == NSVG_ALIGN_MAX)
+-		return container - content;
+-	// mid
+-	return (container - content) * 0.5f;
+-}
+-
+ static void nsvg__scaleGradient(NSVGgradient* grad, float tx, float ty, float sx, float sy)
+ {
+ 	float t[6];

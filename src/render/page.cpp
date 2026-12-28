@@ -274,6 +274,9 @@ struct Page::Impl {
     std::map<std::string, std::string> css;
     std::set<std::string> css_loading, css_failed;
     void fetch_sheet(Frame *f, const std::string &full);
+    // SVG files that a <use> takes something from; empty while loading, or when there is none.
+    std::map<std::string, std::string> sprites;
+    const std::string *sprite(Frame *f, const std::string &url);
     void fetch_sheets(Frame *f);
     // Those that came, on whatever thread, until the engine takes them.
     struct Sheets {
@@ -1303,6 +1306,9 @@ class View : public litehtml::document_container {
     }
     void node_gone(lxb_dom_node_t *n) {
         slid_.erase(n);
+        uses_missing_.erase(n);
+        uses_.erase(n);
+        used_.erase(n);
         scrolls_.erase(n);
         scrollers_.erase(n);
         if (n == computed_node_) computed_node_ = nullptr;
@@ -2316,7 +2322,7 @@ class View : public litehtml::document_container {
         }
         // Twice the CSS size: sharp at the 1.5x a 1280 px page is shown at on a 1920 px screen.
         std::shared_ptr<Svg> own = page_.svgs[id - 1];
-        if (std::fabs(own->width() - pw) > 0.5f || std::fabs(own->height() - ph) > 0.5f) {
+        if (!own->has_view()) {
             if (page_.svgs_in_boxes.size() > 300) page_.svgs_in_boxes.clear();
             auto &in = page_.svgs_in_boxes[{id, std::lround(pw * 4), std::lround(ph * 4)}];
             if (!in && !(in = own->in_box(pw, ph))) in = own;
@@ -3985,6 +3991,14 @@ class View : public litehtml::document_container {
     void build();
     void add_children(lxb_dom_node_t *parent, const litehtml::element::ptr &into, bool in_pre);
     void add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, const litehtml::string_map &attrs);
+    // <use>: the inline <svg>s that have some, those of which something is not there (yet), and the elements used.
+    std::unordered_set<lxb_dom_node_t *> uses_, uses_missing_, used_;
+    void uses_changed(std::vector<lxb_dom_node_t *> &wanted) const;
+ public:
+    void sprite_came() {
+        for (lxb_dom_node_t *n : std::vector<lxb_dom_node_t *>(uses_missing_.begin(), uses_missing_.end())) page_.b.children_changed(frame_, n);
+    }
+ private:
     litehtml::element::ptr make_element(lxb_dom_node_t *node, bool in_pre);  // with its subtree; null if not shown
     // Rebuilds only what changed since the last build (Frame::changes); false if it cannot (build() then).
     bool update();
@@ -4421,6 +4435,7 @@ bool View::update() {
             }
         }
     }
+    if (!uses_.empty()) uses_changed(wanted);
     std::set<litehtml::element *> seen;
     std::vector<std::pair<lxb_dom_node_t *, litehtml::element::ptr>> anchors;
     bool styles_touched = false;  // a change in <head>, a <style> or a <link>: the styles may differ
@@ -4832,6 +4847,49 @@ static litehtml::string_map attributes(lxb_dom_node_t *node) {
     return attrs;
 }
 
+// What a <use> stands for: the element with that id in the same tree.
+static lxb_dom_node_t *used_by(lxb_dom_node_t *use, const std::string &id) {
+    lxb_dom_node_t *root = use;
+    while (root->parent != nullptr) root = root->parent;
+    for (lxb_dom_node_t *n = root; n != nullptr;) {
+        if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && attr(n, "id") == id) return n;
+        if (n->first_child != nullptr) {
+            n = n->first_child;
+            continue;
+        }
+        while (n != root && n->next == nullptr) n = n->parent;
+        n = n != root ? n->next : nullptr;
+    }
+    return nullptr;
+}
+static std::string use_href(lxb_dom_node_t *use) { return has_attr(use, "href") ? attr(use, "href") : attr(use, "xlink:href"); }
+
+// The <svg>s to be made again as what they use changed, or came.
+void View::uses_changed(std::vector<lxb_dom_node_t *> &wanted) const {
+    bool other = false, more = false;
+    for (const auto &[node, change] : frame_->changes) {
+        more = more || change.children || change.subtree || std::find(change.attrs.begin(), change.attrs.end(), "id") != change.attrs.end();
+        for (lxb_dom_node_t *n = node; n != nullptr && !other; n = n->parent) other = used_.count(n) != 0;
+    }
+    if (other) wanted.insert(wanted.end(), uses_.begin(), uses_.end());
+    else if (more)
+        for (lxb_dom_node_t *svg : uses_missing_) {
+            bool came = false;
+            for (lxb_dom_node_t *n = svg; n != nullptr && !came;) {
+                if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && tag_name(n) == "use")
+                    if (const std::string href = use_href(n); href.size() > 1 && href[0] == '#') came = used_by(n, href.substr(1)) != nullptr;
+                if (n->first_child != nullptr) {
+                    n = n->first_child;
+                    continue;
+                }
+                while (n != svg && n->next == nullptr) n = n->parent;
+                n = n != svg ? n->next : nullptr;
+            }
+            if (came) wanted.push_back(svg);
+        }
+    std::erase_if(wanted, [](lxb_dom_node_t *n) { return !is_connected(n); });
+}
+
 // An inline <svg>: drawn whole from its markup, whose shapes are also elements of their own below it, for the
 // page's style sheets to paint them (litehtml's el_svg puts the two together). A change inside builds the
 // <svg> again: its shapes are not in el_of_.
@@ -4851,30 +4909,89 @@ void View::add_shapes(lxb_dom_node_t *svg, const litehtml::element::ptr &e, cons
         }
         source += litehtml::element::svg_style_mark + mark + ";>";
     };
-    std::function<void(lxb_dom_node_t *, const litehtml::element::ptr &, int, bool)> inside = [&](lxb_dom_node_t *n, const litehtml::element::ptr &into, int depth, bool text) {
+    uses_.erase(svg), uses_missing_.erase(svg);
+    std::vector<lxb_dom_node_t *> using_now;  // what is being put in a <use>'s place, which may use more
+    std::function<void(lxb_dom_node_t *, const litehtml::element::ptr &, int, bool)> inside, put, use;
+    const auto shape_of = [&](const std::string &tag, const std::string &as_tag, const litehtml::string_map &as, const litehtml::element::ptr &into) -> litehtml::element::ptr {
+        auto shape = doc_->create_element(as_tag.c_str(), as);
+        if (!shape) return nullptr;
+        start_tag(tag, as, std::to_string(shapes.size()));
+        shapes.push_back(shape);
+        into->appendChild(shape);
+        for (const char *paint : {"fill", "stroke", "stop-color", "color", "stroke-width", "fill-opacity", "stroke-opacity", "opacity", "stop-opacity", "stroke-dasharray", "stroke-dashoffset"})
+            if (const auto it = as.find(paint); it != as.end() && it->second.find("var(") != std::string::npos) shape->attribute_hint(paint, it->second);
+        return shape;
+    };
+    use = [&](lxb_dom_node_t *c, const litehtml::element::ptr &into, int depth, bool) {
+        const std::string href = use_href(c);
+        const size_t hash = href.find('#');
+        uses_.insert(svg);
+        if (hash == std::string::npos || source.size() > (size_t{2} << 20)) return;
+        const std::string id = href.substr(hash + 1);
+        lxb_dom_node_t *target = hash == 0 ? used_by(c, id) : nullptr;
+        std::string text;  // of one in another file
+        if (hash > 0) {
+            const std::string *file = page_.sprite(frame_, frame_->resolve(href.substr(0, hash)));
+            if (file != nullptr) text = svg_element(*file, id);
+        }
+        if (target == nullptr && text.empty()) {
+            uses_missing_.insert(svg);
+            return;
+        }
+        litehtml::string_map as = attributes(c), size;
+        const auto number = [&](const char *n) { const auto it = as.find(n); return it != as.end() ? std::strtod(it->second.c_str(), nullptr) : 0.0; };
+        if (const double x = number("x"), y = number("y"); x != 0 || y != 0) as["transform"] += " translate(" + std::to_string(x) + " " + std::to_string(y) + ")";
+        for (const char *n : {"width", "height"})
+            if (const auto it = as.find(n); it != as.end()) size[n] = it->second;
+        for (const char *n : {"x", "y", "width", "height", "href", "xlink:href"}) as.erase(n);
+        const auto group = shape_of("g", "g", as, into);
+        if (!group) return;
+        if (target == nullptr) {
+            if (text.compare(0, 4, "<svg") == 0 && !size.empty()) {
+                std::string of = "<svg";
+                for (const auto &[n, v] : size) of += " " + n + "=\"" + v + "\"";
+                text = of + text.substr(4);
+            }
+            for (char ch : text)
+                if (ch != litehtml::element::svg_style_mark) source += ch;
+        } else if (std::find(using_now.begin(), using_now.end(), target) == using_now.end()) {
+            used_.insert(target);
+            using_now.push_back(target);
+            const std::string tag = tag_name(target);
+            if (tag == "symbol" || tag == "svg") {
+                litehtml::string_map own = attributes(target);
+                own.erase("id");
+                for (const auto &[n, v] : size) own[n] = v;
+                if (const auto box = shape_of("svg", "g", own, group)) inside(target, box, depth + 1, false);
+                source += "</svg>";
+            } else {
+                put(target, group, depth + 1, false);
+            }
+            using_now.pop_back();
+        }
+        source += "</g>";
+    };
+    put = [&](lxb_dom_node_t *c, const litehtml::element::ptr &into, int depth, bool text) {
+        size_t len = 0;
+        const lxb_char_t *q = lxb_dom_element_qualified_name(lxb_dom_interface_element(c), &len);
+        if (q == nullptr) return;
+        const std::string tag(reinterpret_cast<const char *>(q), len);
+        if (tag == "script" || tag == "foreignObject") return;
+        if (tag == "style") {
+            source += serialize(c, true);
+            return;
+        }
+        if (tag == "use") return use(c, into, depth, text);
+        const litehtml::string_map as = attributes(c);
+        const auto shape = shape_of(tag, tag == "a" || tag == "title" || tag == "image" || tag == "svg" ? "g" : tag, as, into);
+        if (!shape) return;
+        inside(c, shape, depth + 1, text || tag == "text");
+        source += "</" + tag + '>';
+    };
+    inside = [&](lxb_dom_node_t *n, const litehtml::element::ptr &into, int depth, bool text) {
         for (lxb_dom_node_t *c = n->first_child; c != nullptr; c = c->next) {
             if (text && c->type == LXB_DOM_NODE_TYPE_TEXT) source += serialize(c, true);
-            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || depth > 200) continue;
-            size_t len = 0;
-            const lxb_char_t *q = lxb_dom_element_qualified_name(lxb_dom_interface_element(c), &len);
-            if (q == nullptr) continue;
-            const std::string tag(reinterpret_cast<const char *>(q), len);
-            if (tag == "script" || tag == "foreignObject") continue;
-            if (tag == "style") {
-                source += serialize(c, true);
-                continue;
-            }
-            const litehtml::string_map as = attributes(c);
-            auto shape = doc_->create_element(tag == "a" || tag == "title" || tag == "image" ? "g" : tag.c_str(), as);
-            if (!shape) continue;
-            start_tag(tag, as, std::to_string(shapes.size()));
-            const bool words = text || tag == "text";
-            shapes.push_back(shape);
-            into->appendChild(shape);
-            for (const char *paint : {"fill", "stroke", "stop-color", "color", "stroke-width", "fill-opacity", "stroke-opacity", "opacity", "stop-opacity", "stroke-dasharray", "stroke-dashoffset"})
-                if (const auto it = as.find(paint); it != as.end() && it->second.find("var(") != std::string::npos) shape->attribute_hint(paint, it->second);
-            inside(c, shape, depth + 1, words);
-            source += "</" + tag + '>';
+            if (c->type == LXB_DOM_NODE_TYPE_ELEMENT && depth <= 200) put(c, into, depth, text);
         }
     };
     start_tag("svg", attrs, "r");
@@ -5264,6 +5381,22 @@ void Page::Impl::fetch_sheet(Frame *f, const std::string &full) {
                     [this, still](HttpResponse &) {
                         if (!still.expired()) take_sheets();
                     });
+}
+
+const std::string *Page::Impl::sprite(Frame *f, const std::string &url) {
+    if (url.rfind("http", 0) != 0) return nullptr;
+    const auto [it, fresh] = sprites.try_emplace(url);
+    if (!fresh) return it->second.empty() ? nullptr : &it->second;
+    HttpRequest req;
+    req.url = url;
+    req.headers.emplace_back("Accept", "image/svg+xml,*/*;q=0.5");
+    if (!f->referrer().empty()) req.headers.emplace_back("Referer", f->referrer());
+    b.fetch_async(f, RequestKind::Other, req, [this, still = std::weak_ptr<bool>(alive), url](HttpResponse &r) {
+        if (still.expired() || r.status < 200 || r.status >= 300) return;
+        sprites[url] = r.body;
+        for (const auto &[of, v] : views) v->sprite_came();
+    });
+    return nullptr;
 }
 
 void Page::Impl::take_sheets() {

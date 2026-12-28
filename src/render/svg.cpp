@@ -164,6 +164,7 @@ bool Svg::sniff(const std::string &bytes) {
 }
 
 std::shared_ptr<Svg> Svg::parse(std::string source) {
+    if (source.find("<use") != std::string::npos) source = expand_uses(source);
     ns::NSVGimage *img = parse_copy(source);
     if (img == nullptr) return nullptr;
     auto svg = std::make_shared<Svg>();
@@ -190,8 +191,149 @@ std::shared_ptr<Svg> Svg::parse(std::string source) {
         };
         svg->sized_ = tag.find("viewbox") == std::string::npos || says("width") || says("height");
     }
+    if (end != std::string::npos) svg->view_ = lower(source.substr(open, end - open)).find("viewbox") != std::string::npos;
     svg->source_ = std::move(source);
     return svg;
+}
+
+// --- <use> --------------------------------------------------------------------------------------------
+
+namespace {
+
+struct Tag {
+    size_t start = 0, end = 0;  // from its '<' to past its '>'
+    std::string name;
+    bool closes = false, closed = false;  // </name>, <name/>
+    std::vector<std::pair<std::string, std::string>> attrs;
+    const std::string *get(const char *attr) const {
+        for (const auto &[n, v] : attrs)
+            if (n == attr) return &v;
+        return nullptr;
+    }
+};
+// The next tag from `at` on; false: there is none.
+bool next_tag(const std::string &s, size_t at, Tag *out) {
+    for (;;) {
+        at = s.find('<', at);
+        if (at == std::string::npos) return false;
+        if (s.compare(at, 4, "<!--") == 0) at = s.find("-->", at);
+        else if (s.compare(at, 9, "<![CDATA[") == 0) at = s.find("]]>", at);
+        else if (s.compare(at, 2, "<!") == 0 || s.compare(at, 2, "<?") == 0) at = s.find('>', at);
+        else break;
+        if (at == std::string::npos) return false;
+    }
+    *out = Tag{};
+    out->start = at;
+    size_t i = at + 1;
+    if (i < s.size() && s[i] == '/') out->closes = true, ++i;
+    const auto space = [&](size_t k) { return std::isspace(static_cast<unsigned char>(s[k])) != 0; };
+    while (i < s.size() && !space(i) && s[i] != '>' && s[i] != '/') out->name += s[i++];
+    while (i < s.size() && s[i] != '>') {
+        if (space(i) || s[i] == '/') {
+            out->closed = s[i++] == '/';
+            continue;
+        }
+        out->closed = false;
+        std::string name, value;
+        while (i < s.size() && !space(i) && s[i] != '=' && s[i] != '>' && s[i] != '/') name += s[i++];
+        while (i < s.size() && space(i)) ++i;
+        if (i < s.size() && s[i] == '=') {
+            ++i;
+            while (i < s.size() && space(i)) ++i;
+            if (i < s.size() && (s[i] == '"' || s[i] == '\'')) {
+                const size_t to = s.find(s[i], i + 1);
+                if (to == std::string::npos) return false;
+                value = s.substr(i + 1, to - i - 1);
+                i = to + 1;
+            } else {
+                while (i < s.size() && !space(i) && s[i] != '>') value += s[i++];
+            }
+        }
+        if (name.empty()) ++i;
+        else out->attrs.emplace_back(std::move(name), std::move(value));
+    }
+    if (i >= s.size()) return false;
+    out->end = i + 1;
+    return true;
+}
+std::string write_tag(const std::string &name, const std::vector<std::pair<std::string, std::string>> &attrs) {
+    std::string out = "<" + name;
+    for (const auto &[n, v] : attrs) {
+        const char quote = v.find('"') == std::string::npos ? '"' : '\'';
+        out += ' ' + n + '=' + quote + v + quote;
+    }
+    return out + '>';
+}
+// Where the element that begins with a tag ends, past its closing tag.
+size_t element_end(const std::string &s, const Tag &first, size_t *inside_end) {
+    *inside_end = first.end;
+    if (first.closed) return first.end;
+    int depth = 1;
+    Tag t;
+    for (size_t at = first.end; next_tag(s, at, &t); at = t.end) {
+        if (t.name != first.name || t.closed) continue;
+        depth += t.closes ? -1 : 1;
+        if (depth == 0) return *inside_end = t.start, t.end;
+    }
+    return *inside_end = s.size();
+}
+
+}  // namespace
+
+std::string svg_element(const std::string &document, const std::string &id) {
+    Tag t;
+    for (size_t at = 0; next_tag(document, at, &t); at = t.end) {
+        const std::string *is = t.closes ? nullptr : t.get("id");
+        if (is == nullptr || *is != id) continue;
+        size_t inside = 0;
+        const size_t end = element_end(document, t, &inside);
+        if (t.name != "symbol") return document.substr(t.start, end - t.start);
+        return write_tag("svg", t.attrs) + document.substr(t.end, inside - t.end) + "</svg>";
+    }
+    return {};
+}
+
+std::string expand_uses(const std::string &document) {
+    constexpr size_t kMost = size_t{4} << 20;
+    size_t made = 0;  // (one that uses one that uses ... may be without end)
+    std::function<std::string(const std::string &, int)> expand = [&](const std::string &s, int depth) {
+        std::string out;
+        size_t done = 0;
+        Tag t;
+        for (size_t at = 0; next_tag(s, at, &t); at = std::max(t.end, done)) {
+            if (t.name != "use" || t.closes) continue;
+            size_t inside = 0;
+            const size_t end = element_end(s, t, &inside);
+            out.append(s, done, t.start - done);
+            done = end;
+            const std::string *href = t.get("href");
+            if (href == nullptr) href = t.get("xlink:href");
+            if (href == nullptr || href->size() < 2 || (*href)[0] != '#' || depth > 6 || made > kMost) continue;
+            std::string what = svg_element(document, href->substr(1));
+            made += what.size();
+            if (what.empty()) continue;
+            std::string place;
+            std::vector<std::pair<std::string, std::string>> of;
+            for (const auto &[n, v] : t.attrs) {
+                if (n == "transform") place = v + place;
+                else if (n != "x" && n != "y" && n != "width" && n != "height" && n != "href" && n != "xlink:href" && n != "id") of.emplace_back(n, v);
+            }
+            const auto number = [&](const char *n) { return t.get(n) != nullptr ? std::strtod(t.get(n)->c_str(), nullptr) : 0.0; };
+            if (number("x") != 0 || number("y") != 0) place += " translate(" + std::to_string(number("x")) + " " + std::to_string(number("y")) + ")";
+            if (!place.empty()) of.emplace_back("transform", place);
+            if (Tag first; what.compare(0, 4, "<svg") == 0 && next_tag(what, 0, &first)) {  // as large as the <use> says
+                for (const char *n : {"width", "height"}) {
+                    if (t.get(n) == nullptr) continue;
+                    std::erase_if(first.attrs, [n](const auto &a) { return a.first == n; });
+                    first.attrs.emplace_back(n, *t.get(n));
+                }
+                what = write_tag("svg", first.attrs) + (first.closed ? "</svg>" : what.substr(first.end));
+            }
+            out += write_tag("g", of) + expand(what, depth + 1) + "</g>";
+        }
+        return out.append(s, done, std::string::npos);
+    };
+    return expand(document, 0);
 }
 
 std::shared_ptr<Svg> Svg::in_box(float w, float h) const {
