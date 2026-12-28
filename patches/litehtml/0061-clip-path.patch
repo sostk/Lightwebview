@@ -1,0 +1,679 @@
+clip-path: inset(), rect(), xywh(), circle(), ellipse(), polygon(), path(), url() and boxes, computed, hit and in transitions; the container cuts what is drawn.
+
+diff --git a/include/litehtml/clip_shape.h b/include/litehtml/clip_shape.h
+new file mode 100644
+--- /dev/null
++++ b/include/litehtml/clip_shape.h
+@@ -0,0 +1,69 @@
++#ifndef LITEHTML_CLIP_SHAPE_H
++#define LITEHTML_CLIP_SHAPE_H
++
++#include "css_length.h"
++#include "types.h"
++#include <array>
++#include <string>
++#include <vector>
++
++namespace litehtml
++{
++    // https://drafts.csswg.org/css-masking-1/#the-clip-path
++    struct clip_shape
++    {
++        enum shape_kind
++        {
++            none,
++            box,     // the reference box, with the element's corners
++            inset,   // top, right, bottom, left; and with round: the corners' radii across, then down
++            circle,  // radius, x, y
++            ellipse, // radius across, radius down, x, y
++            polygon, // x, y of each
++            path,    // text
++            url      // text
++        };
++        enum reference
++        {
++            border,
++            padding,
++            content,
++            margin,
++            fill,
++            stroke,
++            view
++        };
++        // Radii that are words
++        static constexpr int closest_side  = 0;
++        static constexpr int farthest_side = 1;
++
++        shape_kind    kind     = none;
++        reference     of       = border;
++        bool          even_odd = false;
++        bool          placed   = false; // circle, ellipse: says where
++        length_vector lengths;
++        std::string   text;
++
++        bool operator==(const clip_shape& other) const
++        {
++            return kind == other.kind && of == other.of && even_odd == other.even_odd && placed == other.placed && text == other.text &&
++                   std::equal(lengths.begin(), lengths.end(), other.lengths.begin(), other.lengths.end(),
++                              [](const css_length& a, const css_length& b) { return a.same(b); });
++        }
++        static bool between(const clip_shape& a, const clip_shape& b, double part, clip_shape& out);
++    };
++
++    // The shape where it is, for the container.
++    struct clip_outline
++    {
++        clip_shape::shape_kind            kind     = clip_shape::none;
++        bool                              even_odd = false;
++        position                          box;       // the reference box
++        position                          at;        // inset (and box): what is left; ellipse (and circle): around it
++        std::array<float, 8>              corners{}; // from the top left clockwise, each across and down
++        std::vector<std::array<float, 2>> points;
++        std::string                       text;
++    };
++} // namespace litehtml
++
++#endif // LITEHTML_CLIP_SHAPE_H
+--- a/include/litehtml/css_look.h
++++ b/include/litehtml/css_look.h
+@@ -2,6 +2,7 @@
+ #define LITEHTML_CSS_LOOK_H
+ 
+ #include "box_shadow.h"
++#include "clip_shape.h"
+ #include "css_length.h"
+ #include "web_color.h"
+ #include <algorithm>
+@@ -19,6 +20,7 @@
+         web_color         colour;
+         int               word = 0; // visibility
+         box_shadow_vector shadows;
++        clip_shape        clip;
+ 
+         bool operator==(const css_look& other) const
+         {
+@@ -27,6 +29,7 @@
+                        a.inset == b.inset && a.of_text == b.of_text && (a.of_text || a.color == b.color);
+             };
+             return length.same(other.length) && down.same(other.down) && colour == other.colour && word == other.word &&
++                   clip == other.clip &&
+                    std::equal(shadows.begin(), shadows.end(), other.shadows.begin(), other.shadows.end(), same);
+         }
+     };
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -65,6 +65,7 @@
+         css_length       m_z_index     = 0;
+         float            m_opacity     = 1.0f;
+         std::string      m_filter;                 // empty: none
++        clip_shape       m_clip_path;
+         bool             m_static_inline = false; // out of flow, and inline before that
+         // Steps of transform_step lengths (style::parse_transform); an empty list is transform:none.
+         length_vector           m_transform;
+@@ -99,13 +100,14 @@
+             "background-color", "border-left-color", "border-right-color", "border-top-color", "border-bottom-color",
+             "color", "visibility",
+             "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+-            "box-shadow"};
++            "box-shadow", "clip-path"};
+         static constexpr size_t look_colours    = 18; // the first that is one; those before are lengths
+         static constexpr size_t look_color      = 23;
+         static constexpr size_t look_visibility = 24;
+         static constexpr size_t look_corners    = 25;
+         static constexpr size_t look_shadow     = 29;
+-        static constexpr size_t look_count      = 30;
++        static constexpr size_t look_clip       = 30;
++        static constexpr size_t look_count      = 31;
+         look own_look(size_t i) const // the style's, whatever is shown
+         {
+             return m_gliding ? m_gliding->own[i] : look_at(i);
+@@ -356,6 +358,10 @@
+             return m_z_index.is_predefined();
+         }
+ 
++        const clip_shape& get_clip_path() const
++        {
++            return m_clip_path;
++        }
+         const std::string& get_filter() const
+         {
+             return m_filter;
+--- a/include/litehtml/document_container.h
++++ b/include/litehtml/document_container.h
+@@ -131,6 +131,10 @@
+         // testing or focus.
+         virtual void push_mask(litehtml::uint_ptr /*hdc*/, const std::vector<mask_layer>& /*layers*/) {}
+         virtual void pop_mask(litehtml::uint_ptr /*hdc*/) {}
++        // clip-path: of what is drawn between the two, only what is in the shape is seen; and whether a point is in it.
++        virtual void push_clip_path(litehtml::uint_ptr /*hdc*/, const clip_outline& /*shape*/) {}
++        virtual void pop_clip_path(litehtml::uint_ptr /*hdc*/) {}
++        virtual bool in_clip_path(const clip_outline& /*shape*/, float /*x*/, float /*y*/) { return true; }
+ 
+         // What is drawn between the two goes through a CSS filter (the text of the property's value).
+         // What is drawn until pop_transform is shaped by the matrix (a, b, c, d) about a point; the clippings are
+--- a/include/litehtml/render_item.h
++++ b/include/litehtml/render_item.h
+@@ -396,6 +396,9 @@
+         // corner; false when it only moves it, which is in pos(). back: it is seen from behind.
+         // The last two: moved by how much, which only one in motion is (its transform is not the one laid out).
+         bool shape_matrix(std::array<float, 8>& out, bool* back = nullptr) const;
++        // clip-path, with the content box at (x, y); false: it has none.
++        bool clip_path(pixel_t x, pixel_t y, clip_outline& out) const;
++        bool cut_away(pixel_t x, pixel_t y) const; // a point its shape leaves out
+         // A point (from the parent's content box) as it is in the box before it is shaped; false: nothing of it shows.
+         bool unshape(pixel_t& x, pixel_t& y) const;
+         bool is_viewport_fixed() const;
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -162,7 +162,7 @@
+         _transition_, _transition_property_, _transition_duration_, _transition_delay_, _transition_timing_function_,
+ 
+         _text_overflow_, _overflow_wrap_, _word_wrap_, _word_break_, _line_clamp_, _box_orient_, _place_items_, _place_content_,
+-        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, )
++        _place_self_, _text_shadow_, _text_fill_color_, _object_fit_, _object_position_, _container_, _container_name_, _property_, _clip_path_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+--- a/include/litehtml/style.h
++++ b/include/litehtml/style.h
+@@ -3,6 +3,7 @@
+ 
+ #include "pointers.h"
+ #include "background.h"
++#include "clip_shape.h"
+ #include "css_length.h"
+ #include "css_grid.h"
+ #include "css_position.h"
+@@ -45,7 +46,7 @@
+     struct property_value
+         : variant<invalid, inherit, initial, int, int_vector, css_length, length_vector, float, web_color, color_vector,
+                   std::vector<image>, std::string, std::vector<std::string>, size_vector, css_token_vector,
+-                  grid_track_list, grid_track_size, grid_line, grid_template_areas, css_quotes, svg_paint>
++                  grid_track_list, grid_track_size, grid_line, grid_template_areas, css_quotes, svg_paint, clip_shape>
+     {
+         bool                     m_important = false;
+         bool                     m_has_var   = false; // css_token_vector, parsing is delayed because of var()
+@@ -143,6 +144,7 @@
+         void inherit_property(string_id name, bool important);
+         // To every longhand of a property (all: of every property known).
+         void set_everywhere(string_id name, const property_value& value);
++        static bool parse_clip_path(const css_token_vector& value, clip_shape& shape);
+         static bool parse_transform(string_id name, const css_token_vector& value, length_vector& steps);
+ 
+         void parse_background(const css_token_vector& tokens, const std::string& baseurl, bool important,
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -551,6 +551,11 @@
+     {
+         m_filter.clear();
+     }
++    m_clip_path = el->get_property<clip_shape>(_clip_path_, false, {}, offset(m_clip_path));
++    for(auto& length : m_clip_path.lengths)
++    {
++        doc->cvt_units(length, m_font_metrics, 0_px);
++    }
+     if(m_motion && m_motion->slid)
+     {
+         m_motion.reset();
+@@ -724,6 +729,32 @@
+     }
+ }
+ 
++bool litehtml::clip_shape::between(const clip_shape& a, const clip_shape& b, double part, clip_shape& out)
++{
++    // An inset without corners has none of any size.
++    clip_shape from = a, to = b;
++    if(from.kind == inset && to.kind == inset && from.lengths.size() != to.lengths.size())
++    {
++        from.lengths.resize(12, css_length(0));
++        to.lengths.resize(12, css_length(0));
++    }
++    if(from.kind != to.kind || is_one_of(from.kind, none, box, path, url) || from.of != to.of ||
++       from.even_odd != to.even_odd || from.lengths.size() != to.lengths.size())
++    {
++        return false;
++    }
++    out = to;
++    for(size_t i = 0; i < from.lengths.size(); i++)
++    {
++        const bool least = from.kind == inset ? i >= 4 : from.kind == circle ? i < 1 : from.kind == ellipse && i < 2;
++        if(!css_length::between(from.lengths[i], to.lengths[i], part, least, out.lengths[i]))
++        {
++            return false;
++        }
++    }
++    return true;
++}
++
+ const litehtml::css_length* litehtml::css_properties::look_length(size_t i) const
+ {
+     const css_length* all[] = {&m_css_width, &m_css_height, &m_css_min_width, &m_css_min_height, &m_css_max_width,
+@@ -777,6 +808,9 @@
+     } else if(i == look_shadow)
+     {
+         out.shadows = m_box_shadows;
++    } else if(i == look_clip)
++    {
++        out.clip = m_clip_path;
+     } else
+     {
+         out.word = m_visibility;
+@@ -799,6 +833,9 @@
+     } else if(i == look_shadow)
+     {
+         m_box_shadows = to.shadows;
++    } else if(i == look_clip)
++    {
++        m_clip_path = to.clip;
+     } else
+     {
+         m_visibility = static_cast<visibility>(to.word);
+@@ -932,6 +969,12 @@
+             }
+             out.shadows.push_back(mid);
+         }
++    } else if(i == look_clip)
++    {
++        if(!clip_shape::between(from.clip, to.clip, part, out.clip))
++        {
++            return std::nullopt;
++        }
+     } else
+     {
+         if(from.word != visibility_visible && to.word != visibility_visible)
+@@ -1636,7 +1679,7 @@
+     add_int("container_type", static_cast<int>(m_container_type));
+     add("z_index", m_z_index.to_string());
+     // what makes a stacking context, which layout gathers
+-    add_int("context", m_opacity < 1.0f || !m_filter.empty() || !m_mask.is_empty());
++    add_int("context", m_opacity < 1.0f || !m_filter.empty() || !m_mask.is_empty() || m_clip_path.kind != clip_shape::none);
+     add_int("transform_count", static_cast<int>(m_transform.size()));
+     for(const auto& length : m_transform)
+     {
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -92,6 +92,12 @@
+             mask.get_layers(pos, el->src_el().get(), el, layers);
+             container->push_mask(hdc, layers);
+         }
++        litehtml::clip_outline outline;
++        const bool cut = el->creates_stacking_context() && el->clip_path(x + el->pos().x, y + el->pos().y, outline);
++        if(cut)
++        {
++            container->push_clip_path(hdc, outline);
++        }
+         const std::string& filter   = el->src_el()->css().get_filter();
+         const bool         filtered = !filter.empty() && el->creates_stacking_context();
+         if(filtered)
+@@ -108,6 +114,10 @@
+         {
+             container->pop_filter(hdc);
+         }
++        if(cut)
++        {
++            container->pop_clip_path(hdc);
++        }
+         if(masked)
+         {
+             container->pop_mask(hdc);
+@@ -1076,6 +1086,95 @@
+            supports_atomic_painting(css());
+ }
+ 
++bool litehtml::render_item::clip_path(pixel_t x, pixel_t y, clip_outline& out) const
++{
++    const clip_shape& shape = css().get_clip_path();
++    if(shape.kind == clip_shape::none || !supports_atomic_painting(css()))
++    {
++        return false;
++    }
++    position box(x, y, m_pos.width, m_pos.height);
++    if(!is_one_of(shape.of, clip_shape::content, clip_shape::fill))
++    {
++        box += m_padding;
++        if(shape.of != clip_shape::padding)
++        {
++            box += m_borders;
++        }
++        if(shape.of == clip_shape::margin)
++        {
++            box += m_margins;
++        }
++    }
++    out.kind     = shape.kind;
++    out.even_odd = shape.even_odd;
++    out.box = out.at = box;
++    out.text         = shape.text;
++    const auto& v    = shape.lengths;
++    const auto  across = [&](size_t i) { return static_cast<float>(v[i].calc_percent(box.width)); };
++    const auto  down   = [&](size_t i) { return static_cast<float>(v[i].calc_percent(box.height)); };
++    const float w = box.width.value(), h = box.height.value();
++    if(shape.kind == clip_shape::box)
++    {
++        const auto r = css().get_borders().radius.calc_percents(box.width, box.height);
++        out.kind     = clip_shape::inset;
++        out.corners  = {static_cast<float>(r.top_left_x), static_cast<float>(r.top_left_y), static_cast<float>(r.top_right_x),
++                        static_cast<float>(r.top_right_y), static_cast<float>(r.bottom_right_x), static_cast<float>(r.bottom_right_y),
++                        static_cast<float>(r.bottom_left_x), static_cast<float>(r.bottom_left_y)};
++    } else if(shape.kind == clip_shape::inset && v.size() >= 4)
++    {
++        float top = down(0), right = across(1), bottom = down(2), left = across(3);
++        // More than there is, from two sides: as much less of each that nothing is left
++        const auto fit = [](float& a, float& b, float all) {
++            if(a + b > all && a + b > 0)
++            {
++                const float k  = all / (a + b);
++                a             *= k;
++                b             *= k;
++            }
++        };
++        fit(top, bottom, h);
++        fit(left, right, w);
++        out.at.x      += left;
++        out.at.y      += top;
++        out.at.width   = std::max(0.0f, w - left - right);
++        out.at.height  = std::max(0.0f, h - top - bottom);
++        for(size_t i = 0; i < 4 && v.size() == 12; i++)
++        {
++            out.corners[2 * i]     = across(4 + i);
++            out.corners[2 * i + 1] = down(8 + i);
++        }
++    } else if((shape.kind == clip_shape::circle && v.size() == 3) || (shape.kind == clip_shape::ellipse && v.size() == 4))
++    {
++        const bool  round = shape.kind == clip_shape::circle;
++        const size_t at   = round ? 1 : 2;
++        const float cx = across(at), cy = down(at + 1);
++        const float near_x = std::min(std::abs(cx), std::abs(w - cx)), far_x = std::max(std::abs(cx), std::abs(w - cx));
++        const float near_y = std::min(std::abs(cy), std::abs(h - cy)), far_y = std::max(std::abs(cy), std::abs(h - cy));
++        float       rx, ry;
++        if(round)
++        {
++            rx = !v[0].is_predefined() ? static_cast<float>(v[0].calc_percent(std::sqrt((w * w + h * h) / 2)))
++                 : v[0].predef() == clip_shape::closest_side ? std::min(near_x, near_y)
++                                                             : std::max(far_x, far_y);
++            ry = rx;
++        } else
++        {
++            rx = !v[0].is_predefined() ? across(0) : v[0].predef() == clip_shape::closest_side ? near_x : far_x;
++            ry = !v[1].is_predefined() ? down(1) : v[1].predef() == clip_shape::closest_side ? near_y : far_y;
++        }
++        out.kind = clip_shape::ellipse;
++        out.at   = position(box.x + cx - rx, box.y + cy - ry, std::max(0.0f, 2 * rx), std::max(0.0f, 2 * ry));
++    } else if(shape.kind == clip_shape::polygon)
++    {
++        for(size_t i = 0; i + 1 < v.size(); i += 2)
++        {
++            out.points.push_back({box.x.value() + across(i), box.y.value() + down(i + 1)});
++        }
++    }
++    return true;
++}
++
+ bool litehtml::render_item::shape_matrix(std::array<float, 8>& out, bool* back) const
+ {
+     if(back)
+@@ -1957,6 +2056,10 @@
+     {
+         return true;
+     }
++    if(css.get_clip_path().kind != clip_shape::none && supports_atomic_painting(css))
++    {
++        return true;
++    }
+     return false;
+ }
+ 
+@@ -2850,6 +2953,10 @@
+     {
+         return nullptr;
+     }
++    if(cut_away(x, y))
++    {
++        return nullptr;
++    }
+ 
+     std::map<int, bool> z_indexes;
+ 
+@@ -2968,9 +3075,16 @@
+     return true;
+ }
+ 
++bool litehtml::render_item::cut_away(pixel_t x, pixel_t y) const
++{
++    clip_outline outline;
++    return css().get_clip_path().kind != clip_shape::none && clip_path(m_pos.x, m_pos.y, outline) &&
++           !src_el()->get_document()->container()->in_clip_path(outline, x.value(), y.value());
++}
++
+ bool litehtml::render_item::is_point_inside(pixel_t x, pixel_t y) const
+ {
+-    if(!unshape(x, y))
++    if(!unshape(x, y) || cut_away(x, y))
+     {
+         return false;
+     }
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -480,6 +480,205 @@
+     // `value` is a list of component values with all whitespace tokens removed, including those inside component values
+     // A transform as steps of css_properties::transform_step lengths: how far it moves (x, y), then a turn, scale or
+     // slant (a, b, c, d), then -1 when it shows the back.
++    // "calc(100% - ...)" and the like
++    static css_length length_of(const std::string& text)
++    {
++        css_length length;
++        const auto tokens = normalize(text, f_componentize | f_remove_whitespace);
++        if(!tokens.empty())
++        {
++            length.from_token(tokens[0], f_length_percentage);
++        }
++        return length;
++    }
++
++    // https://drafts.csswg.org/css-masking-1/#the-clip-path  https://drafts.csswg.org/css-shapes-1/#supported-basic-shapes
++    bool style::parse_clip_path(const css_token_vector& value, clip_shape& shape)
++    {
++        static const char* const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
++        const css_token*         basic   = nullptr;
++        bool                     boxed   = false;
++        for(const auto& tok : value)
++        {
++            const auto word = tok.ident();
++            const auto box  = std::find(std::begin(boxes), std::end(boxes), word);
++            if(!word.empty() && box != std::end(boxes) && !boxed)
++            {
++                shape.of = static_cast<clip_shape::reference>(box - std::begin(boxes));
++                boxed    = true;
++            } else if((tok.type == CV_FUNCTION || tok.type == URL) && !basic)
++            {
++                basic = &tok;
++            } else
++            {
++                return false;
++            }
++        }
++        if(!basic)
++        {
++            shape.kind = clip_shape::box;
++            return boxed;
++        }
++        if(basic->type == URL)
++        {
++            shape.kind = clip_shape::url;
++            shape.text = basic->str();
++            return !boxed;
++        }
++        const auto        function = lowcase(basic->name());
++        css_token_vector  args     = basic->value;
++        auto&             lengths  = shape.lengths;
++        const auto        length   = [&](const css_token& tok, int more = 0) {
++            css_length one;
++            if(!one.from_token(tok, f_length_percentage | more))
++            {
++                return false;
++            }
++            lengths.push_back(one);
++            return true;
++        };
++        if(function == "url")
++        {
++            shape.kind = clip_shape::url;
++            shape.text = args.size() == 1 ? args[0].str() : "";
++            return !boxed && args.size() == 1 && args[0].type == STRING;
++        }
++        if(function == "path" || function == "polygon")
++        {
++            if(args.size() >= 2 && is_one_of(args[0].ident(), "nonzero", "evenodd") && args[1].type == COMMA)
++            {
++                shape.even_odd = args[0].ident() == "evenodd";
++                args.erase(args.begin(), args.begin() + 2);
++            }
++            if(function == "path")
++            {
++                shape.kind = clip_shape::path;
++                shape.text = args.size() == 1 ? args[0].str() : "";
++                return args.size() == 1 && args[0].type == STRING;
++            }
++            shape.kind = clip_shape::polygon;
++            for(size_t i = 0; i < args.size(); i++)
++            {
++                if(i % 3 == 2 ? args[i].type != COMMA : !length(args[i]))
++                {
++                    return false;
++                }
++            }
++            return args.size() % 3 == 2;
++        }
++        if(is_one_of(function, "inset", "rect", "xywh"))
++        {
++            shape.kind = clip_shape::inset;
++            const auto       round = std::find_if(args.begin(), args.end(), [](const css_token& tok) { return tok.ident() == "round"; });
++            css_token_vector sides(args.begin(), round);
++            const auto       four = [](std::vector<css_token>& all) {
++                if(all.empty() || all.size() > 4)
++                {
++                    return false;
++                }
++                if(all.size() < 2)
++                {
++                    all.push_back(all[0]);
++                }
++                if(all.size() < 3)
++                {
++                    all.push_back(all[0]);
++                }
++                if(all.size() < 4)
++                {
++                    all.push_back(all[1]);
++                }
++                return true;
++            };
++            if(function == "inset")
++            {
++                if(!four(sides) || !std::all_of(sides.begin(), sides.end(), [&](const css_token& tok) { return length(tok); }))
++                {
++                    return false;
++                }
++            } else
++            {
++                std::string text[4];
++                css_length  any;
++                if(sides.size() != 4)
++                {
++                    return false;
++                }
++                for(size_t i = 0; i < 4; i++)
++                {
++                    const bool open = function == "rect" && sides[i].ident() == "auto";
++                    if(!open && !any.from_token(sides[i], f_length_percentage))
++                    {
++                        return false;
++                    }
++                    text[i] = open ? (i == 0 || i == 3 ? "0%" : "100%") : sides[i].get_repr(true);
++                }
++                if(function == "rect")
++                {
++                    lengths = {length_of("calc(" + text[0] + ")"), length_of("calc(100% - " + text[1] + ")"),
++                               length_of("calc(100% - " + text[2] + ")"), length_of("calc(" + text[3] + ")")};
++                } else
++                {
++                    lengths = {length_of("calc(" + text[1] + ")"), length_of("calc(100% - " + text[0] + " - " + text[2] + ")"),
++                               length_of("calc(100% - " + text[1] + " - " + text[3] + ")"), length_of("calc(" + text[0] + ")")};
++                }
++            }
++            if(round == args.end())
++            {
++                return true;
++            }
++            const auto       slash = std::find_if(round, args.end(), [](const css_token& tok) { return tok.ch == '/'; });
++            css_token_vector across(round + 1, slash), down(slash == args.end() ? slash : slash + 1, args.end());
++            if(slash == args.end())
++            {
++                down = across;
++            }
++            if(!four(across) || !four(down))
++            {
++                return false;
++            }
++            const auto radius = [&](const css_token& tok) { return length(tok, f_positive); };
++            return std::all_of(across.begin(), across.end(), radius) && std::all_of(down.begin(), down.end(), radius);
++        }
++        if(function == "circle" || function == "ellipse")
++        {
++            const size_t radii = function == "circle" ? 1 : 2;
++            shape.kind         = radii == 1 ? clip_shape::circle : clip_shape::ellipse;
++            const auto   at    = std::find_if(args.begin(), args.end(), [](const css_token& tok) { return tok.ident() == "at"; });
++            const auto   given = static_cast<size_t>(at - args.begin());
++            if(given != 0 && given != radii)
++            {
++                return false;
++            }
++            for(size_t i = 0; i < radii; i++)
++            {
++                const std::string word = i < given ? args[i].ident() : "closest-side";
++                if(is_one_of(word, "closest-side", "farthest-side"))
++                {
++                    lengths.push_back(css_length::predef_value(word == "closest-side" ? clip_shape::closest_side : clip_shape::farthest_side));
++                } else if(!length(args[i], f_positive))
++                {
++                    return false;
++                }
++            }
++            css_length x(50, css_units_percentage), y(50, css_units_percentage);
++            if(at != args.end())
++            {
++                const css_token_vector where(at + 1, args.end());
++                int                    index = 0;
++                shape.placed                 = true;
++                if(!parse_bg_position(where, index, x, y, true) || index != static_cast<int>(where.size()))
++                {
++                    return false;
++                }
++            }
++            lengths.push_back(x);
++            lengths.push_back(y);
++            return true;
++        }
++        return false;
++    }
++
+     bool style::parse_transform(string_id name, const css_token_vector& value, length_vector& steps)
+     {
+         const float degree = 3.14159265358979f / 180;
+@@ -904,6 +1103,16 @@
+                 return;
+             }
+ 
++        case _clip_path_:
++            {
++                clip_shape shape;
++                if(is_one_of(ident, "none", "initial", "unset") || parse_clip_path(value, shape))
++                {
++                    add_parsed_property(name, property_value(shape, important));
++                }
++                return;
++            }
++
+         case _backface_visibility_:
+             if(is_one_of(ident, "visible", "hidden", "initial", "unset"))
+             {

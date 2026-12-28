@@ -15,6 +15,9 @@
 
 namespace lwv::render {
 
+// The value of a transform attribute.
+canvas::Matrix svg_transform(const std::string &value);
+
 class Svg {
  public:
     // Null if the source is not an SVG document nanosvg can read.

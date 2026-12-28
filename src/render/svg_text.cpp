@@ -403,4 +403,6 @@ std::shared_ptr<const Image> Svg::lettered(const std::shared_ptr<const Image> &p
     return out;
 }
 
+canvas::Matrix svg_transform(const std::string &value) { return transform(value); }
+
 }  // namespace lwv::render

@@ -1,0 +1,34 @@
+none => none true
+inset(10px) => inset(10px) true
+inset(1px 2px) => inset(1px 2px) true
+inset(1px 2px 3px) => inset(1px 2px 3px) true
+inset(1em 5% 3px 4px round 5px) => inset(16px 5% 3px 4px round 5px) true
+inset(0 round 1px 2px 3px 4px / 5px) => inset(0px round 1px 2px 3px 4px / 5px) true
+inset(0 round 0) => inset(0px) true
+circle() => circle() true
+circle(40px) => circle(40px) true
+circle(closest-side at left top) => circle(at 0% 0%) true
+circle(farthest-side at right 20px bottom 10px) => circle(farthest-side at calc(100% - 20px) calc(100% - 10px)) true
+ellipse(10px 20%) => ellipse(10px 20%) true
+ellipse() => ellipse() true
+ellipse(closest-side farthest-side at 10px) => ellipse(closest-side farthest-side at 10px 50%) true
+polygon(0 0, 100% 0, 50% 100%) => polygon(0px 0px, 100% 0px, 50% 100%) true
+polygon(evenodd, 0 0, calc(100% - 10px) 0, 50% 100%) => polygon(evenodd, 0px 0px, calc(100% - 10px) 0px, 50% 100%) true
+polygon(nonzero, 0 0, 1px 1px) => polygon(0px 0px, 1px 1px) true
+path("M 0 0 L 10 10") => path("M 0 0 L 10 10") true
+path(evenodd, "M 0 0 L 10 10 Z") => path(evenodd, "M 0 0 L 10 10 Z") true
+url(#star) => url("#star") true
+border-box => border-box true
+padding-box => padding-box true
+circle(10px) content-box => circle(10px) content-box true
+margin-box circle(10px at 0 0) => circle(10px at 0px 0px) margin-box true
+rect(1px 20px 30px 4px) => inset(1px calc(100% - 20px) calc(100% - 30px) 4px) true
+xywh(1px 2px 30px 40px) => inset(2px calc(100% - 31px) calc(100% - 42px) 1px) true
+circle(-1px) => none false
+polygon(0) => none false
+inset() => none false
+path(M0 0) => none false
+banana => none false
+hits true false false true true false true false false true false false
+on its way true
+end clip-path inset(0px)

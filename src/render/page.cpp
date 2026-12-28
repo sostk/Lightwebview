@@ -262,6 +262,7 @@ struct Page::Impl {
     struct Turned {
         std::vector<std::shared_ptr<const Image>> sources;  // whose addresses are in its name
         std::shared_ptr<const Image> image;
+    size_t turned_bytes = 0;
     };
     std::map<std::string, Turned> turned;  // pictures of what a transform turns, by all that makes them
     std::map<std::string, std::shared_ptr<const Image>> shadows;  // pictures of box shadows (their alpha), by shape
@@ -1850,6 +1851,44 @@ class View : public litehtml::document_container {
         set("flex-direction", word(litehtml::flex_direction_strings, c.get_flex_direction()));
         set("flex-wrap", word(litehtml::flex_wrap_strings, c.get_flex_wrap()));
         set("flex-grow", number(c.get_flex_grow()));
+        {
+            const auto &shape = c.get_clip_path();
+            const auto &v = shape.lengths;
+            const auto at = [&](size_t i) { return length(v[i], ""); };
+            const auto four = [&](size_t i) {
+                const std::string a = at(i), b = at(i + 1), d = at(i + 2), e = at(i + 3);
+                return b != e ? a + " " + b + " " + d + " " + e : a != d ? a + " " + b + " " + d : a != b ? a + " " + b : a;
+            };
+            const auto radius = [&](size_t i) { return !v[i].is_predefined() ? at(i) : v[i].predef() == litehtml::clip_shape::closest_side ? std::string("closest-side") : std::string("farthest-side"); };
+            const auto where = [&](size_t i) { return shape.placed ? (radius(0) == "closest-side" && (i == 1 || radius(1) == "closest-side") ? "at " : " at ") + at(i) + " " + at(i + 1) : std::string(); };
+            const std::string rule = shape.even_odd ? "evenodd, " : "";
+            std::string all;
+            switch (shape.kind) {
+                case litehtml::clip_shape::none: all = "none"; break;
+                case litehtml::clip_shape::box: break;
+                case litehtml::clip_shape::inset:
+                    all = "inset(" + four(0);
+                    if (v.size() == 12)
+                        if (const std::string across = four(4), down = four(8); across != "0px" || down != "0px") all += " round " + (across == down ? across : across + " / " + down);
+                    all += ")";
+                    break;
+                case litehtml::clip_shape::circle: all = "circle(" + (radius(0) == "closest-side" ? "" : radius(0)) + where(1) + ")"; break;
+                case litehtml::clip_shape::ellipse: {
+                    const std::string both = radius(0) + " " + radius(1);
+                    all = "ellipse(" + (both == "closest-side closest-side" ? "" : both) + where(2) + ")";
+                    break;
+                }
+                case litehtml::clip_shape::polygon:
+                    for (size_t i = 0; i + 1 < v.size(); i += 2) all += (i > 0 ? ", " : "") + at(i) + " " + at(i + 1);
+                    all = "polygon(" + rule + all + ")";
+                    break;
+                case litehtml::clip_shape::path: all = "path(" + rule + "\"" + shape.text + "\")"; break;
+                case litehtml::clip_shape::url: all = "url(\"" + shape.text + "\")"; break;
+            }
+            static const char *const boxes[] = {"", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+            const std::string box = shape.kind == litehtml::clip_shape::box && shape.of == litehtml::clip_shape::border ? "border-box" : boxes[shape.of];
+            set("clip-path", all.empty() ? box : box.empty() ? all : all + " " + box);
+        }
         set("flex-shrink", number(c.get_flex_shrink()));
         set("flex-basis", item ? length(c.get_flex_basis(), "auto") : "auto");
         set("z-index", c.get_z_index() != 0 ? std::to_string(c.get_z_index()) : "auto");
@@ -2694,6 +2733,167 @@ class View : public litehtml::document_container {
             const auto one = [&](int cx, int cy) {
                 const uint8_t *c = &image->rgba[(static_cast<size_t>(cy) * image->width + cx) * 4];
                 return luminance ? (0.2125f * c[0] + 0.7154f * c[1] + 0.0721f * c[2]) * c[3] / 65025.0f : c[3] / 255.0f;
+    // clip-path: of what was drawn between push_clip_path and pop_clip_path, what is all in the shape stays as it is,
+    // what is all outside goes, and the rest is drawn on a picture through it (videos and canvases, and what an upright
+    // box cuts, are only clipped).
+    struct Cut {
+        canvas::Path path;
+        bool even_odd = false;
+        Box bounds{0, 0, 0, 0};
+        std::vector<canvas::Path::Contour> lines;
+        void ready() {
+            lines = path.flatten({});
+            double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            for (const auto &line : lines)
+                for (const auto &p : line.points) x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
+            if (x1 > x0 && y1 > y0) bounds = Box{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0), static_cast<float>(y1 - y0)};
+        }
+        bool has(double x, double y) const {
+            int turns = 0;
+            for (const auto &line : lines)
+                for (size_t i = 0; i < line.points.size(); ++i) {
+                    const auto &a = line.points[i], &b = line.points[(i + 1) % line.points.size()];
+                    if ((a.y <= y) == (b.y <= y)) continue;
+                    if (a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y) > x) turns += a.y <= y ? 1 : -1;
+                }
+            return even_odd ? (turns & 1) != 0 : turns != 0;
+        }
+        // Whether a line of it goes through a box.
+        bool crosses(const Box &q) const {
+            const double x0 = q.x + 0.05, y0 = q.y + 0.05, x1 = q.x + q.w - 0.05, y1 = q.y + q.h - 0.05;
+            for (const auto &line : lines)
+                for (size_t i = 0; i < line.points.size(); ++i) {
+                    const auto &a = line.points[i], &b = line.points[(i + 1) % line.points.size()];
+                    double from = 0, to = 1;
+                    const auto side = [&](double d, double room) {  // Liang-Barsky
+                        if (std::abs(d) < 1e-12) return room >= 0;
+                        const double t = room / d;
+                        if (d < 0) from = std::max(from, t);
+                        else to = std::min(to, t);
+                        return from <= to;
+                    };
+                    const double dx = b.x - a.x, dy = b.y - a.y;
+                    if (side(-dx, a.x - x0) && side(dx, x1 - a.x) && side(-dy, a.y - y0) && side(dy, y1 - a.y)) return true;
+                }
+            return false;
+        }
+    };
+    // The shape of a <clipPath> element: false if it is none.
+    bool cut_by(const std::string &ref, const Box &box, Cut *out) const {
+        if (ref.empty() || ref[0] != '#' || frame_->doc == nullptr) return false;
+        lxb_dom_node_t *root = lxb_dom_interface_node(frame_->doc), *found = nullptr;
+        const std::string id = ref.substr(1);
+        const auto next = [](lxb_dom_node_t *n, const lxb_dom_node_t *top, bool in) {
+            if (in && n->first_child != nullptr) return n->first_child;
+            while (n != top && n->next == nullptr) n = n->parent;
+            return n == top ? nullptr : n->next;
+        };
+        for (lxb_dom_node_t *n = root; n != nullptr && found == nullptr; n = next(n, root, true))
+            if (n->type == LXB_DOM_NODE_TYPE_ELEMENT && tag_name(n) == "clippath" && attr(n, "id") == id) found = n;
+        if (found == nullptr) return false;
+        canvas::Matrix m{1, 0, 0, 1, box.x, box.y};
+        if (attr(found, "clipPathUnits") == "objectBoundingBox") m = m.times({box.w, 0, 0, box.h, 0, 0});
+        if (has_attr(found, "transform")) m = m.times(svg_transform(attr(found, "transform")));
+        for (lxb_dom_node_t *n = found->first_child; n != nullptr; n = n->next) {
+            if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+            const std::string tag = tag_name(n);
+            const auto num = [&](const char *name) { return static_cast<double>(std::strtof(attr(n, name).c_str(), nullptr)); };
+            canvas::Path one;
+            if (tag == "path") {
+                one.svg(attr(n, "d"));
+            } else if (tag == "rect") {
+                double rx = num("rx"), ry = has_attr(n, "ry") ? num("ry") : rx;
+                if (!has_attr(n, "rx")) rx = ry;
+                rx = std::min(rx, num("width") / 2), ry = std::min(ry, num("height") / 2);
+                if (rx > 0 && ry > 0) one.round_rect({}, num("x"), num("y"), num("width"), num("height"), {canvas::Point{rx, ry}, {rx, ry}, {rx, ry}, {rx, ry}});
+                else one.rect({}, num("x"), num("y"), num("width"), num("height"));
+            } else if (tag == "circle" || tag == "ellipse") {
+                const bool round = tag == "circle";
+                one.ellipse({}, num("cx"), num("cy"), num(round ? "r" : "rx"), num(round ? "r" : "ry"), 0, 0, 2 * 3.14159265358979, false);
+            } else if (tag == "polygon" || tag == "polyline") {
+                one.svg("M" + attr(n, "points") + "Z");
+            } else {
+                continue;
+            }
+            out->even_odd = out->even_odd || attr(n, "clip-rule") == "evenodd";
+            out->path.add(one, has_attr(n, "transform") ? m.times(svg_transform(attr(n, "transform"))) : m);
+        }
+        return true;
+    }
+    bool make_cut(const litehtml::clip_outline &shape, Cut *out) const {
+        const Box at = box_of(shape.at), box = box_of(shape.box);
+        out->even_odd = shape.even_odd;
+        switch (shape.kind) {
+            case litehtml::clip_shape::inset: {
+                const auto &c = shape.corners;
+                if (at.w <= 0 || at.h <= 0) break;
+                if (std::all_of(c.begin(), c.end(), [](float v) { return v <= 0; })) out->path.rect({}, at.x, at.y, at.w, at.h);
+                else out->path.round_rect({}, at.x, at.y, at.w, at.h, {canvas::Point{c[0], c[1]}, {c[2], c[3]}, {c[4], c[5]}, {c[6], c[7]}});
+                break;
+            }
+            case litehtml::clip_shape::ellipse:
+                if (at.w > 0 && at.h > 0) out->path.ellipse({}, at.x + at.w / 2, at.y + at.h / 2, at.w / 2, at.h / 2, 0, 0, 2 * 3.14159265358979, false);
+                break;
+            case litehtml::clip_shape::polygon:
+                for (const auto &p : shape.points) out->path.empty() ? out->path.move({p[0], p[1]}) : out->path.line({p[0], p[1]});
+                out->path.close();
+                break;
+            case litehtml::clip_shape::path: {
+                canvas::Path one;
+                one.svg(shape.text);
+                out->path.add(one, {1, 0, 0, 1, box.x, box.y});
+                break;
+            }
+            case litehtml::clip_shape::url:
+                if (!cut_by(shape.text, box, out)) return false;
+                break;
+            default: return false;
+        }
+        out->ready();
+        return true;
+    }
+    bool in_clip_path(const litehtml::clip_outline &shape, float x, float y) override {
+        Cut cut;
+        return !make_cut(shape, &cut) || cut.has(x, y);
+    }
+    void push_clip_path(litehtml::uint_ptr, const litehtml::clip_outline &shape) override {
+        cuts_.push_back({out_ != nullptr ? out_->size() : 0, shape});
+    }
+    void pop_clip_path(litehtml::uint_ptr) override {
+        if (cuts_.empty()) return;
+        const auto [start, shape] = std::move(cuts_.back());
+        cuts_.pop_back();
+        Cut cut;
+        if (out_ == nullptr || start >= out_->size() || !make_cut(shape, &cut)) return;
+        std::vector<Op> ops = take_from(start);
+        if (cut.bounds.w <= 0 || cut.bounds.h <= 0) return;
+        const bool upright = shape.kind == litehtml::clip_shape::inset && std::all_of(shape.corners.begin(), shape.corners.end(), [](float v) { return v <= 0; });
+        const RoundBox round{cut.bounds, shape.corners};
+        for (Op &op : ops) {
+            Box seen = extent(op);
+            if (op.clipped && !intersect(seen, op.clip)) continue;
+            if (seen.w <= 0 || seen.h <= 0) continue;
+            if (!cut.crosses(seen)) {
+                if (cut.has(seen.x + seen.w / 2, seen.y + seen.h / 2)) out_->push_back(std::move(op));
+                continue;
+            }
+            if (op.clipped) { if (!intersect(op.clip, cut.bounds)) continue; }
+            else op.clipped = true, op.clip = cut.bounds;
+            if (upright || op.kind == Op::Kind::Video || op.live) {
+                out_->push_back(std::move(op));
+                continue;
+            }
+            if (shape.kind == litehtml::clip_shape::inset && (op.kind == Op::Kind::Fill || op.kind == Op::Kind::Image) && op.radius <= 0) {
+                this->cut(&op, {round});
+                out_->push_back(std::move(op));
+                continue;
+            }
+            Op made = turned({op}, {}, [](const Box &q) { return q; }, nullptr, &cut);
+            if (!made.image) continue;
+            made.fixed = op.fixed, made.stick = op.stick;
+            out_->push_back(std::move(made));
+        }
+    }
             };
             const float fx = px - static_cast<float>(x0), fy = py - static_cast<float>(y0);
             return (one(x0, y0) * (1 - fx) + one(x1, y0) * fx) * (1 - fy) + (one(x0, y1) * (1 - fx) + one(x1, y1) * fx) * fy;
@@ -2863,7 +3063,7 @@ class View : public litehtml::document_container {
     // (draw_again) when nothing around it does something to it as well.
     void push_motion(litehtml::uint_ptr, const litehtml::element::ptr &el, const std::array<float, 8> &matrix, float opacity,
                      const std::array<const litehtml::clipping *, 4> &outer) override {
-        const bool alone = frame_ == page_.b.main && in_motion_.empty() && shapes_.empty() && masks_.empty() && filters_.empty() && this->opacity() >= 1;
+        const bool alone = frame_ == page_.b.main && in_motion_.empty() && shapes_.empty() && masks_.empty() && cuts_.empty() && filters_.empty() && this->opacity() >= 1;
         in_motion_.push_back({el, opacity, alone});
         shapes_.push_back({out_ != nullptr ? out_->size() : 0, matrix, outer, frame_clip_});
         opacity_.push_back(this->opacity());
@@ -3007,12 +3207,11 @@ class View : public litehtml::document_container {
         flush();
     }
     template <class Bounds>
-    Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer) {
+    Op turned(const std::vector<Op> &ops, const canvas::Matrix &m, Bounds bounds, const litehtml::clipping *outer, const Cut *cut = nullptr) {
         Op made;
         made.kind = Op::Kind::Image;
         made.color = Color{255, 255, 255, 255};
         Box all{0, 0, 0, 0};
-        const auto extent = [](const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; };
         for (const Op &op : ops) {
             Box q = extent(op);
             if (op.clipped && !intersect(q, op.clip)) continue;
@@ -3025,6 +3224,7 @@ class View : public litehtml::document_container {
             Box r = box_of(cl->pos());
             if (!cl->clips_x()) r.x = -1e9f, r.w = 2e9f;
             if (!cl->clips_y()) r.y = -1e9f, r.h = 2e9f;
+    static Box extent(const Op &op) { return op.kind == Op::Kind::Text ? Box{op.box.x - 2, op.box.y - op.box.h, op.box.w + 4, op.box.h * 1.5f} : op.box; }
             if (!intersect(all, r)) return made;
         }
         if (all.w <= 0 || all.h <= 0) return made;
@@ -3047,11 +3247,23 @@ class View : public litehtml::document_container {
             for (float v : {op.radius, op.width, op.spacing, op.scale, op.uv.x, op.uv.y, op.uv.w, op.uv.h}) add(v);
             const Image *of = op.image.get();
             key.append(reinterpret_cast<const char *>(&of), sizeof of);
+        if (cut != nullptr) {
+            if (!intersect(all, cut->bounds)) return made;
+            // (of one very large, what is near the screen)
+            if (std::max(all.w, all.h) > 2048 && !anchors_.back().fixed && !intersect(all, box_of(window_))) return made;
+        }
             key.append(reinterpret_cast<const char *>(&op.font), sizeof op.font);
             key += op.text, key += '\0';
             if (op.image) sources.push_back(op.image);
         }
-        if (page_.turned.size() > 200) page_.turned.clear();
+        if (cut != nullptr) {
+            key += cut->even_odd ? "evenodd" : "cut";
+            for (const auto &line : cut->lines) {
+                for (const auto &p : line.points) add(static_cast<float>(p.x) - all.x), add(static_cast<float>(p.y) - all.y);
+                key += ';';
+            }
+        }
+        if (page_.turned.size() > 200 || page_.turned_bytes > (size_t{64} << 20)) page_.turned.clear(), page_.turned_bytes = 0;
         auto &kept = page_.turned[key];
         if (!kept.image) {
             kept.sources = std::move(sources);
@@ -3076,6 +3288,7 @@ class View : public litehtml::document_container {
                 st.fill = paint;
                 const auto rounded = [&](canvas::Path &p, const Box &q, double r) {
                     r = std::clamp<double>(r, 0, std::min(q.w, q.h) / 2);
+            if (cut != nullptr) on.clip(cut->path, place, cut->even_odd);
                     if (r > 0) p.round_rect({}, q.x, q.y, q.w, q.h, {canvas::Point{r, r}, {r, r}, {r, r}, {r, r}});
                     else p.rect({}, q.x, q.y, q.w, q.h);
                 };
@@ -3143,6 +3356,7 @@ class View : public litehtml::document_container {
         if (filter.empty()) return;
         for (size_t i = start; i < out_->size(); ++i) {
             Op &op = (*out_)[i];
+            page_.turned_bytes += img->rgba.size();
             if (op.kind == Op::Kind::Video || op.live) continue;
             const bool tinted = op.color.r < 255 || op.color.g < 255 || op.color.b < 255;  // a shape in a colour
             if (op.kind == Op::Kind::Image && !tinted) {
@@ -3776,6 +3990,7 @@ class View : public litehtml::document_container {
         std::vector<Op> ops;          // as it is laid out, not faded
         Anchor anchor;
         Box within;                   // what clips it
+    std::vector<std::pair<size_t, litehtml::clip_outline>> cuts_;
         std::array<float, 2> at{};    // the point it turns about
         bool seen = true, round = false;
     };
