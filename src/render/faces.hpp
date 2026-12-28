@@ -14,6 +14,7 @@ namespace lwv::render {
 
 struct FaceRule {
     std::string family;  // lower case
+    std::string name;    // as written
     int weight_low = 400, weight_high = 400;
     bool italic = false;
     std::vector<std::pair<uint32_t, uint32_t>> ranges;  // unicode-range; empty: everything

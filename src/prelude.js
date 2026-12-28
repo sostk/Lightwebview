@@ -2233,7 +2233,6 @@
   for (const [prop, sel] of [['scripts', 'script'], ['images', 'img'], ['links', 'a[href],area[href]'], ['forms', 'form'], ['embeds', 'embed'], ['plugins', 'embed'], ['anchors', 'a[name]']]) {
     define(D, prop, function () { return liveOf(() => this._querySelectorAll(sel)); });
   }
-  define(D, 'fonts', () => ({ ready: Promise.resolve(), check: () => true, load: () => Promise.resolve([]), add() {}, forEach() {}, status: 'loaded' }));
   value(D, 'getElementsByName', function (n) { n = `[name="${String(n).replace(/["\\]/g, '\\$&')}"]`; return liveOf(() => this._querySelectorAll(n), 'NodeList'); });
   value(D, 'writeln', function (...s) { this.write(...s, '\n'); });
   value(D, 'open', function () { return this; });
@@ -6503,8 +6502,127 @@
   // Constructable style sheets and adoptedStyleSheets.
   const sheetOwners = new WeakMap();  // sheet -> Set of documents and shadow roots using it
   const adoptedOf = new WeakMap();    // document or shadow root -> its adoptedStyleSheets array
+  // document.fonts: the @font-face rules of the style sheets, and those scripts add. A font is loaded by a text that
+  // needs it; how many are on their way comes with each layout (hooks.laidOut).
+  const addedFonts = new Set();
+  const fontRules = () => [...addedFonts].map((f) => f._rule).join('');
+  class FontFace {
+    constructor(family, source, about = {}) {
+      if (arguments.length < 2) throw new TypeError(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
+      const data = typeof source !== 'string';
+      this.family = toStr(family); this.style = 'normal'; this.weight = 'normal'; this.stretch = 'normal'; this.unicodeRange = 'U+0-10FFFF'; this.featureSettings = 'normal'; this.display = 'auto';
+      this.variationSettings = 'normal'; this.ascentOverride = this.descentOverride = this.lineGapOverride = 'normal'; this.sizeAdjust = '100%';
+      for (const k in about) if (k in this && about[k] !== undefined) this[k] = toStr(about[k]);
+      value(this, '_source', data ? `url(data:font/ttf;base64,${bytesToBase64(bytesOf(source))})` : source);
+      value(this, '_state', { status: 'unloaded' });
+      value(this, 'loaded', new Promise((ok, no) => { this._state.ok = ok; this._state.no = no; }));
+      this.loaded.catch(() => {});
+      if (data) this.load();
+    }
+    get status() { return this._state.status; }
+    get _rule() {
+      const name = this.family.replace(/^(["'])([^]*)\1$/, '$2').replace(/["\\]/g, '\\$&');
+      let s = `@font-face{font-family:"${name}";src:${this._source};font-style:${this.style};font-weight:${this.weight};font-display:${this.display}`;
+      if (this.unicodeRange !== 'U+0-10FFFF') s += `;unicode-range:${this.unicodeRange}`;
+      if (this.sizeAdjust !== '100%') s += `;size-adjust:${this.sizeAdjust}`;
+      return s + '}';
+    }
+    load() {
+      const s = this._state;
+      if (s.status !== 'unloaded') return this.loaded;
+      s.status = 'loading';
+      const url = /url\(\s*(["']?)([^]*?)\1\s*\)/.exec(this._source);
+      const done = () => { s.status = 'loaded'; s.ok(this); }, fail = () => { s.status = 'error'; s.no(new DOMException('A network error occurred.', 'NetworkError')); };
+      if (!url || url[2].startsWith('data:')) Promise.resolve().then(url || /local\(/.test(this._source) ? done : fail);
+      else G.fetch(url[2]).then((r) => (r.ok ? r.arrayBuffer().then(done) : fail()), fail);
+      return this.loaded;
+    }
+  }
+  const bytesToBase64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return native.btoa(s); };
+  eventClass('FontFaceSetLoadEvent', Event, { fontfaces: [] });
+  const fontWaits = [], fontsTold = new Set();
+  let fontsComing = 0, fontsReady, fontsSettled = false, settleFonts, fontCanvas;
+  const waitForFonts = () => { fontsSettled = false; fontsReady = new Promise((ok) => { settleFonts = () => { fontsSettled = true; ok(document.fonts); }; }); };
+  waitForFonts();
+  const sheetFonts = () => {  // as FontFaces, which say how far they are
+    const all = native.fontFaces() || [], out = [];
+    for (let i = 1; i < all.length; i += 4) {
+      if ([...addedFonts].some((f) => f.family.replace(/["']/g, '') === all[i])) continue;
+      const f = new FontFace(all[i], 'local("")', { weight: all[i + 1], style: all[i + 2] });
+      f._state.status = all[i + 3];
+      if (all[i + 3] === 'loaded') f._state.ok(f);
+      out.push(f);
+    }
+    return out;
+  };
+  const fontNames = (font) => {
+    if (!fontCanvas) fontCanvas = document.createElement('canvas').getContext('2d');
+    fontCanvas.font = '10px a'; fontCanvas.font = font;
+    const m = /px(?:\/\S+)?\s+([^]+)$/.exec(fontCanvas.font);
+    if (fontCanvas.font === '10px a' && !/^\s*10px\s+a\s*$/.test(font)) throw new DOMException(`Could not resolve '${font}' as a font.`, 'SyntaxError');
+    return (m ? m[1] : '').split(',').map((n) => n.trim().replace(/^["']|["']$/g, '').toLowerCase());
+  };
+  class FontFaceSet extends EventTarget {
+    get status() { return fontsComing > 0 ? 'loading' : 'loaded'; }
+    get ready() {
+      if (!fontsSettled && fontsComing === 0 && readyState !== 'loading') {
+        const all = native.fontFaces();
+        if (!all || +all[0] === 0) settleFonts();
+      }
+      if (!fontsSettled) native.setTimer(() => { if (!fontsSettled) settleFonts(); }, 5000, false, []);
+      return fontsReady;
+    }
+    get size() { return this._all().length; }
+    _all() { return [...sheetFonts(), ...addedFonts]; }
+    add(f) { if (!(f instanceof FontFace)) throw new TypeError("Failed to execute 'add' on 'FontFaceSet': parameter 1 is not of type 'FontFace'."); if (!addedFonts.has(f)) { addedFonts.add(f); pushAdopted(document); } return this; }
+    delete(f) { const had = addedFonts.delete(f); if (had) pushAdopted(document); return had; }
+    clear() { addedFonts.clear(); pushAdopted(document); }
+    has(f) { return addedFonts.has(f); }
+    forEach(fn, self) { for (const f of this._all()) fn.call(self, f, f, this); }
+    values() { return this._all().values(); }
+    keys() { return this._all().values(); }
+    entries() { return this._all().map((f) => [f, f]).values(); }
+    [Symbol.iterator]() { return this.values(); }
+    check(font, text = ' ') { const names = fontNames(toStr(font)); return this._all().every((f) => !names.includes(f.family.replace(/["']/g, '').toLowerCase()) || f.status === 'loaded'); }
+    load(font, text = ' ') {
+      let names;
+      try { names = fontNames(toStr(font)); } catch (e) { return Promise.reject(e); }
+      const mine = () => this._all().filter((f) => names.includes(f.family.replace(/["']/g, '').toLowerCase()));
+      const asked = mine();
+      if (!asked.length) return Promise.resolve([]);
+      fontCanvas.measureText(toStr(text) || ' ');  // (a text needs it)
+      const all = native.fontFaces();
+      if (!all || +all[0] === 0) return Promise.resolve(mine().filter((f) => f.status === 'loaded'));
+      fontsNow(+all[0]);
+      return new Promise((ok) => fontWaits.push(() => ok(mine().filter((f) => f.status === 'loaded'))));
+    }
+  }
+  for (const type of ['loading', 'loadingdone', 'loadingerror']) FontFaceSet.prototype['on' + type] = null;
+  W('FontFace', FontFace); W('FontFaceSet', FontFaceSet);
+  const documentFonts = Object.create(FontFaceSet.prototype);
+  define(D, 'fonts', () => documentFonts);
+  const fontsNow = (n) => {
+    const before = fontsComing;
+    fontsComing = n;
+    if (n > 0 && before === 0) {
+      if (fontsSettled) waitForFonts();
+      dispatch(documentFonts, new G.FontFaceSetLoadEvent('loading'));
+    } else if (n === 0 && before > 0) {
+      // (those that came since it was last told)
+      const all = sheetFonts().filter((f) => { const k = f.family + '|' + f.weight + '|' + f.style + '|' + f.status; return f.status !== 'unloaded' && !fontsTold.has(k) && fontsTold.add(k); });
+      const bad = all.filter((f) => f.status === 'error'), good = all.filter((f) => f.status === 'loaded');
+      for (const done of fontWaits.splice(0)) done();
+      native.post(() => {
+        if (good.length) dispatch(documentFonts, new G.FontFaceSetLoadEvent('loadingdone', { fontfaces: good }));
+        if (bad.length) dispatch(documentFonts, new G.FontFaceSetLoadEvent('loadingerror', { fontfaces: bad }));
+        if (fontsComing === 0 && !fontsSettled) settleFonts();
+      });
+      return;
+    }
+    if (n === 0 && !fontsSettled && readyState !== 'loading') settleFonts();
+  };
   const pushAdopted = (owner) => {
-    owner._setAdoptedCss((owner === document ? [...registered.values()].join('') : '') + (adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n'));
+    owner._setAdoptedCss((owner === document ? [...registered.values()].join('') + fontRules() : '') + (adoptedOf.get(owner) || []).filter((s) => !s.disabled).map((s) => s._text).join('\n'));
   };
   // A sheet's text as the texts of its rules. Braces and semicolons inside strings, comments and url()
   // are not the sheet's own.
@@ -8088,7 +8206,7 @@
       mediaChanged();
     },
     // After the page was laid out or scrolled: this document's viewport, what is on screen of it.
-    laidOut([w, h, x, y, seenW, seenH, scrolled]) {
+    laidOut([w, h, x, y, seenW, seenH, scrolled, fonts]) {
       w = Math.round(w); h = Math.round(h);
       seenPart = [x, y, seenW, seenH];
       if (!native.isTop && (w !== vw || h !== vh)) {
@@ -8096,6 +8214,7 @@
         dispatch(G, new Event('resize'));
         mediaChanged();
       }
+      if (fonts !== undefined) fontsNow(fonts);
       if (scrolled) {
         dispatch(document, new Event('scroll', { bubbles: true }));
         dispatch(document, new Event('scrollend', { bubbles: true }));

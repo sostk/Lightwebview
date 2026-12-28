@@ -170,7 +170,9 @@ or stop the page when a URL it wants appears.
   (GPOS pairs, or an old `kern` table) becomes a plain `kern` table for Latin, Greek and Cyrillic; the optical size axis
   follows the font size, in steps that share a font. Ligatures (GSUB: "fi", and icon fonts that spell an icon's name) get a
   character of their own in the made font, and `each_run` puts it in the text's place. Not yet: kerning with a space (words are
-  measured one by one), axes other than these two, CFF2, `document.fonts` (its promises resolve at once), `new FontFace()`.
+  measured one by one), axes other than these two, CFF2.
+  `document.fonts` tells of the fonts of the style sheets and those added by scripts (rules of the document's adopted sheets);
+  how many are on their way comes with each `laidOut`. `getComputedStyle()` of shapes in an inline `<svg>` comes from `shape_els_`.
   Letters are placed one by one, as the layout measured them: the kit draws at whole pixel sizes.
 
 Not yet: text selection, seeking from the media controls,

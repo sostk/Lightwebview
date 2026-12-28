@@ -105,7 +105,8 @@ void read_face(const std::string &block, const std::function<std::string(const s
             return std::strtof(low.c_str(), nullptr) / 100;
         };
         if (name == "font-family") {
-            f.family = lower(unquote(value));
+            f.name = unquote(value);
+            f.family = lower(f.name);
         } else if (name == "font-style") {
             f.italic = low.rfind("italic", 0) == 0 || low.rfind("oblique", 0) == 0;
         } else if (name == "font-weight") {

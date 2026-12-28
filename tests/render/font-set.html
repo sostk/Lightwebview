@@ -1,0 +1,21 @@
+<!DOCTYPE html><meta charset=utf-8><style>@font-face{font-family:Com;src:url(fonts/comfortaa.woff2);font-weight:300 700}@font-face{font-family:Unused;src:url(fonts/serif.woff)}@font-face{font-family:Gone;src:url(fonts/gone.woff2)}
+p{font:20px Com,monospace;display:inline-block}</style><p id=p>some text here</p><script>
+const say=(...a)=>console.log(...a), F=document.fonts;
+say(F instanceof FontFaceSet, F instanceof EventTarget, F.size, [...F].map(f=>f.family).join(), F===document.fonts);
+const t=F.ready;say('same ready',t===F.ready);
+F.addEventListener('loadingdone',e=>{say('loadingdone',e.constructor.name,e.fontfaces.map(f=>f.family).join())});
+(async()=>{
+  const s=await F.ready;say('ready',s===F,F.status,p.offsetWidth>100,F.check('16px Com'),F.check('16px Unused'),F.check('16px Nothing'));
+  const a=await F.load('16px Unused','x');say('load',a.length,a[0]&&a[0].family,F.check('16px Unused'));
+  say('none',(await F.load('16px Nothing')).length);
+  await F.load('what is this').catch(e=>say('bad',e.name));
+  const f=new FontFace('Mine','url(fonts/source-code-pro.woff2)',{weight:'900'});say(f.family,f.weight,f.status,f.style);
+  const g=await f.load();say('loaded',g===f,f.status);
+  const before=p.offsetWidth;F.add(f);say(F.has(f),F.size);p.style.font='900 20px Mine';await F.ready;await F.load('900 20px Mine');say('used',p.offsetWidth!==before,F.check('900 20px Mine'));
+  const b=await(await fetch('fonts/dm-sans.woff2')).arrayBuffer();const h=new FontFace('Bytes',b);await h.loaded;F.add(h);say('bytes',h.status);
+  await new FontFace('No','url(fonts/none.woff2)').load().catch(e=>say('error',e.name));
+  say(F.delete(f),F.has(f),F.delete(f));
+  try{new FontFace('x')}catch(e){say(e.name)}
+  try{F.add({})}catch(e){say(e.name)}
+})();
+</script>

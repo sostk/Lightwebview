@@ -1969,6 +1969,15 @@ class View : public litehtml::document_container {
         litehtml::css_token_vector value;
         return found != el_of_.end() && found->second->get_custom_property(litehtml::_id(name), value) ? litehtml::get_repr(value, 0, -1, true) : std::string();
     }
+    void list_faces(std::vector<std::string> &out) const {
+        for (const FaceRule &f : faces_) {
+            const auto it = page_.web_fonts.find(f.source_key());
+            using State = Page::Impl::WebFont::State;
+            const State is = it != page_.web_fonts.end() ? it->second.state : State::None;
+            out.insert(out.end(), {f.name, std::to_string(f.weight_low) + (f.weight_high != f.weight_low ? " " + std::to_string(f.weight_high) : ""), f.italic ? "italic" : "normal",
+                                   is == State::Ready ? "loaded" : is == State::Loading ? "loading" : is == State::Failed ? "error" : "unloaded"});
+        }
+    }
     std::vector<double> line_boxes(lxb_dom_node_t *node) const {
         std::vector<double> out;
         const auto it = el_of_.find(node);
@@ -6365,6 +6374,13 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
         }
         return out;
     };
+    p->b.font_faces = [p](Frame *f) {
+        p->lay_out_for_script(f);
+        const auto it = p->views.find(f);
+        std::vector<std::string> out{std::to_string(p->fonts_pending)};
+        if (it != p->views.end()) it->second->list_faces(out);
+        return out;
+    };
     p->b.line_boxes = [p](Frame *f, lxb_dom_node_t *n) {
         p->lay_out_for_script(f, n);
         const auto it = p->views.find(f);
@@ -6493,7 +6509,7 @@ Page::Page(Browser &browser, Fonts &fonts, ImageDecoder &images) : impl_(std::ma
             const auto v = p->b.frame_view(f);
             JSValue a = JS_NewArray(f->ctx);
             uint32_t n = 0;
-            for (double d : {v.w, v.h, v.x, v.y, v.seen_w, v.seen_h, scrolled && f == p->b.main ? 1.0 : 0.0}) JS_SetPropertyUint32(f->ctx, a, n++, JS_NewFloat64(f->ctx, d));
+            for (double d : {v.w, v.h, v.x, v.y, v.seen_w, v.seen_h, scrolled && f == p->b.main ? 1.0 : 0.0, static_cast<double>(p->fonts_pending)}) JS_SetPropertyUint32(f->ctx, a, n++, JS_NewFloat64(f->ctx, d));
             p->b.active = f;
             p->b.call_hook(f, "laidOut", a);
             if (f->ctx != nullptr) JS_FreeValue(f->ctx, a);
@@ -6574,6 +6590,7 @@ Page::~Page() {
     impl_->b.takes_style = nullptr;
     impl_->b.custom_property = nullptr;
     impl_->b.line_boxes = nullptr;
+    impl_->b.font_faces = nullptr;
     impl_->b.laid_out = nullptr;
     impl_->b.new_document = nullptr;
     impl_->b.wait_for_styles = nullptr;

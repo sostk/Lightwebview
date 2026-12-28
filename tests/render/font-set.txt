@@ -1,0 +1,17 @@
+true true 3 Com,Unused,Gone true
+same ready true
+loadingdone FontFaceSetLoadEvent Com
+ready true loaded true true false true
+load 1 Unused true
+none 0
+bad SyntaxError
+Mine 900 unloaded normal
+loadingdone FontFaceSetLoadEvent Unused
+loaded true loaded
+true 4
+used true true
+bytes loaded
+error NetworkError
+true false false
+TypeError
+TypeError
